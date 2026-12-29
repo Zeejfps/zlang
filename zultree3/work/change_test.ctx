@@ -58,10 +58,10 @@ namespace change_tests {
         let mut keep = work::make_keep{ heap = &h }
         let mut name: [3]u8 = ['a', 'b', 'c']
         let own = try work::keep_action{ keep = &keep, action = work::Action::delete_branches{ unwanted = [git::Unwanted{ local = name[..], remote = "origin", .. }] } }
-        let ask = try work::keep_ask{ keep = &keep, ask = work::Ask::diff{ source = git::Source::staged, path = name[..], from = null, options = git::DiffOptions{ .. } } }
+        let ask = try work::keep_ask{ keep = &keep, ask = work::Ask::sides{ source = git::Source::staged, path = name[..], from = null, most = 10 } }
         name[0] = 'x'
         @expect(&t, own is delete_branches{ unwanted == [git::Unwanted{ local = "abc", remote = "origin", .. }] })
-        @expect(&t, ask is diff{ path == "abc" })
+        @expect(&t, ask is sides{ path == "abc" })
         work::free_keep{ keep = &keep }
         @expect(&t, heap::count_live{ mem } == before)
     }

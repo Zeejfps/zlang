@@ -1,0 +1,227 @@
+// What a view keeps of a file beside its lines, and what it draws of one that has none to show, in the
+// file's place in the view: a quiet word of what it is, its pictures, a submodule's commits (diff_other.ctx), its
+// conflicts (conflict_pane.ctx), or a markdown file as what it says.
+//
+//   FileBody            made when the file's diff has been read, or it is in conflict
+//   show_file_buttons   the small buttons at the right end of its header
+//   show_file_body      what is under its header, for one without lines
+//
+// How high that is is measured when it was drawn, and guessed for the first time (guess_body_height).
+
+use std::{heap, list}
+
+namespace zultree3 {
+    // The first of the numbers that bodies have in place of a tab's, for their seats at Work.
+    const TAB_BODIES: u64 = 0x100000000000000
+
+    // `facts`: what its diff says beside its lines, null before that was read. `marks`: a hash of what of it is
+    // staged; `whole`: no part of it can be moved alone. `failed`: it couldn't be read, `why`. `insist`: its very large diff
+    // is shown all the same. `height`: of what the app draws of it, in logical units.
+    struct FileBody {
+        path: []mut u8, tab: u64,
+        facts: ?work::DiffFacts = null, marks: u64 = 0, whole: bool = false, failed: bool = false, why: git::Text,
+        insist: bool = false, height: f32 = 0.0,
+        old: ShownPicture = ShownPicture{ .. }, new: ShownPicture = ShownPicture{ .. }, pictures_of: u64 = 0,
+        preview: bool = false, page: ?*mut ui_md::Doc = null, page_of: u64 = 0, page_version: u32 = 0,
+        conflict: ConflictPane,
+    }
+
+    fn find_body { pane: *mut FilesPane, path: []u8 } -> ?*mut FileBody {
+        for b in list::items{ list = pane.bodies } { if b.path == path { return b } }
+        return null
+    }
+
+    fn make_body { mut app: App, pane: *mut FilesPane, path: []u8 } -> ?*mut FileBody {
+        if let old = find_body{ pane, path } { return old }
+        let heap = pane.heap
+        let own = store::copy_text{ heap, text = path } iferr { return null }
+        app.views.last_body = app.views.last_body + 1
+        let body = std::alloc::new(FileBody, heap::Heap){ realloc = heap::alloc, heap, value = FileBody{ path = own, tab = TAB_BODIES + app.views.last_body, why = git::make_text{ heap }, conflict = make_conflict_pane{ heap }, .. } } iferr {
+            store::free_text{ heap, text = own }
+            return null
+        }
+        list::push{ list = &pane.bodies, item = body } iferr {
+            free_body{ heap, body }
+            return null
+        }
+        return body
+    }
+
+    // Its textures are drop_body's to give back.
+    fn free_body { heap: *mut heap::Heap, body: *mut FileBody } {
+        store::free_text{ heap, text = body.path }
+        list::free{ list = &body.why }
+        free_conflict_pane{ of = &body.conflict }
+        if let page = body.page {
+            ui_md::free_doc{ doc = page }
+            std::alloc::free(ui_md::Doc, heap::Heap){ realloc = heap::alloc, heap, p = page }
+        }
+        std::alloc::free(FileBody, heap::Heap){ realloc = heap::alloc, heap, p = body }
+    }
+
+    fn drop_body { mut ui: ui::Ui, mut work: work::Work, heap: *mut heap::Heap, body: *mut FileBody } {
+        for which in [SEAT_SIDES, SEAT_MODULE, SEAT_CONFLICT, SEAT_COMMITS, SEAT_COMMITS + 1, SEAT_CHECK] { work::leave{ &work, seat = make_seat{ tab = body.tab, which } } }
+        free_shown_picture{ &ui, heap, shown = &body.old }
+        free_shown_picture{ &ui, heap, shown = &body.new }
+        free_body{ heap, body }
+    }
+
+    // Those of files that are no longer in the change.
+    fn drop_gone_bodies { mut ui: ui::Ui, mut app: App, pane: *mut FilesPane, files: []diffview::ChangeFile } -> ! {
+        if pane.bodies.len == 0 { return }
+        let mut there = std::map::make([]u8, bool){ realloc = heap::alloc, heap = pane.heap }
+        defer std::map::free{ m = &there }
+        for f in files { try std::map::put{ m = &there, key = f.path, value = true } }
+        let mut i: usize = 0
+        while i < pane.bodies.len {
+            let b = list::items{ list = pane.bodies }[i]
+            let path: []u8 = b.path
+            if std::map::has{ m = there, key = path } {
+                i = i + 1
+                continue
+            }
+            store::drop_at(*mut FileBody){ list = &pane.bodies, at = i }
+            drop_body{ &ui, work = &app.work, heap = pane.heap, body = b }
+        }
+    }
+
+    // ---- the header
+
+    fn show_file_buttons { mut ui: ui::Ui, mut app: App, pane: *mut FilesPane, of: FilesOf, file: usize } {
+        let t = ui.theme
+        let lang = ui.lang
+        let f = of.files[file]
+        let body = find_body{ pane, path = f.path } ifnull { return }
+        let small = get_small{ theme = t }
+        if get_file_source{ of, file } is conflicted {
+            show_conflict_buttons{ &ui, &app, pane, body, repo = of.repo }
+            return
+        }
+        let facts = body.facts ifnull { return }
+        // What its lines don't say: that its mode changed.
+        if facts.old_mode != facts.new_mode and facts.old_mode != 0 and facts.new_mode != 0 {
+            let mut a: [8]u8
+            let mut b: [8]u8
+            ui::write_fmt{ &ui, text = @fmt("{} → {}", write_mode{ mode = facts.old_mode, into = a[..] }, write_mode{ mode = facts.new_mode, into = b[..] }) }
+            let words = ui::take_text{ &ui }
+            let id = ui::make_id{ ui, name = "mode" }
+            let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = words, style = ui::TextStyle{ size = small, color = t.text_muted, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = row }
+            ui::describe_text{ &ui, id, role = ui::Role::label, label = "mode", value = 0.0, flags = 0, text = words }
+            ui::add_tooltip{ &ui, anchor = id, text = tr::diff_mode{ lang } }
+        }
+        if facts.old_lfs != null or facts.new_lfs != null {
+            let badge = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::fix{ size = 16.0 }, padding = ui::Insets{ left = 8.0, right = 8.0, .. }, align_y = ui::Align::center, fill = ui::get_info_surface{ theme = t }, radius = ui::round{ radius = 8.0 }, .. } }
+            ui::add_text{ &ui, text = tr::diff_lfs{ lang }, style = ui::TextStyle{ size = small, color = t.info, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = badge }
+        }
+        if can_preview{ path = f.path } and diffview::get_file_diff{ stack = pane.stack, path = f.path } != null and not diffview::is_file_folded{ stack = pane.stack, path = f.path } {
+            if add_flat_toggle{ &ui, name = "preview", icon = ui::lucide::book_open, tip = tr::diff_preview{ lang }, on = body.preview } {
+                body.preview = not body.preview
+                body.height = 200.0
+                if not body.preview { work::leave{ work = &app.work, seat = make_seat{ tab = body.tab, which = SEAT_SIDES } } }
+                note_change{ &app }
+            }
+        }
+    }
+
+    // As git writes it: `100755`.
+    fn write_mode { mode: u32, into: []mut u8 } -> []u8 {
+        let mut room = std::fixed::new{ buf = into }
+        let mut b = std::utf8::builder{ realloc = std::fixed::alloc, heap = &room }
+        std::utf8::push_fmt{ &b, text = @fmt("{:06o}", mode) } iferr { return into[..0] }
+        return into[..std::utf8::view{ b }.bytes.len]
+    }
+
+    // ---- what is under it
+
+    // `width` is in pixels.
+    fn show_file_body { mut ui: ui::Ui, mut app: App, pane: *mut FilesPane, of: FilesOf, file: usize, width: i32 } {
+        let lang = ui.lang
+        let path = of.files[file].path
+        let body = find_body{ pane, path } ifnull { return }
+        let col = begin_measured{ &ui }
+        let conflicted = get_file_source{ of, file } is conflicted
+        if conflicted { show_conflict_other{ &ui, &app, body, repo = of.repo, width } }
+        if body.failed { show_note{ &ui, icon = ui::lucide::circle_alert, title = tr::diff_failed{ lang }, hint = list::items{ list = body.why } } } else if let facts = body.facts {
+            show_other{ &ui, &app, body, repo = of.repo, source = if conflicted { git::Source::conflicted{ stage = git::Stage::base } } else { get_file_source{ of, file } }, from = if of.files[file].from.len > 0 { of.files[file].from } else { null }, facts, width }
+        }
+        ui::end{ &ui, scope = col }
+        if follow_height{ &ui, body } { diffview::put_file_other{ stack = &pane.stack, path, height = body.height } }
+    }
+
+    // What is drawn in it is as high as it needs, whatever room it was given.
+    fn begin_measured { mut ui: ui::Ui } -> ui::Scope { return ui::begin_element{ &ui, id = ui::make_id{ ui, name = "content" }, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, .. } } }
+
+    // Whether what was drawn is higher or lower than the room it has.
+    fn follow_height { mut ui: ui::Ui, body: *mut FileBody } -> bool {
+        let r = ui::get_rect{ ui, id = ui::make_id{ ui, name = "content" } } ifnull {
+            // It is known in the next frame.
+            ui::set_animating{ &ui }
+            return false
+        }
+        if r.h <= 0 or r.h == ui::to_pixels{ ui, length = body.height } { return false }
+        body.height = @as(f32, r.h) / ui::get_scale{ ui }
+        ui::set_animating{ &ui }
+        return true
+    }
+
+    // What its place is to be before it was ever drawn: a note's, or about a picture's.
+    fn guess_body_height { mut ui: ui::Ui, body: *mut FileBody, path: []u8 } -> f32 {
+        let t = ui.theme
+        let scale = ui::get_scale{ ui }
+        let line = @as(f32, ui::measure_line{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size } }.height) / scale
+        let small = @as(f32, ui::measure_line{ &ui, font = t.font, size = ui::to_font_size{ ui, size = get_small{ theme = t } } }.height) / scale
+        // As show_note and begin_quiet have it.
+        let note = 32.0 + 24.0 + 6.0 + line
+        let mut high = note
+        if body.failed { high = if body.why.len > 0 { note + 6.0 + small } else { note } } else if let facts = body.facts {
+            high = match find_diff_kind{ facts, path } {
+                lines | nothing | binary => note,
+                large => note + 6.0 + (if body.insist { small } else { t.control_height }),
+                lfs => note + (6.0 + small) * @as(f32, 1 + @as(i32, facts.old_lfs != null) + @as(i32, facts.new_lfs != null)),
+                picture => 260.0,
+                submodule => 24.0 + line,
+            }
+        }
+        if body.height == 0.0 { body.height = high }
+        return body.height
+    }
+
+    // ---- a markdown file as what it says
+
+    fn can_preview { path: []u8 } -> bool {
+        let dot = git::find_last_byte{ text = path, byte = '.' } ifnull { return false }
+        return store::is_same_word{ a = path[dot + 1..], b = "md" } or store::is_same_word{ a = path[dot + 1..], b = "markdown" }
+    }
+
+    fn show_page { mut ui: ui::Ui, mut app: App, body: *mut FileBody, of: FilesOf, file: usize } {
+        let lang = ui.lang
+        let heap = app.heap
+        let f = of.files[file]
+        let seen = work::ask{ work = &app.work, seat = make_seat{ tab = body.tab, which = SEAT_SIDES }, repo = of.repo, ask = work::Ask::sides{ source = get_file_source{ of, file }, path = f.path, from = if f.from.len > 0 { f.from } else { null }, most = FILE_MOST } }
+        let answer = see_data(work::Answer){ seen } ifnull {
+            show_wait{ &ui, slow = is_slow{ &ui, name = "page wait", waiting = true } }
+            return
+        }
+        let sides{ sides } = answer.* else { return }
+        let col = begin_measured{ &ui }
+        // Of a file that is gone, as it was.
+        let span: ?git::Span = if sides.new.found is bytes{ span = after } { after } else if sides.old.found is bytes{ span = before } { before } else { null }
+        if let own = span {
+            let page = body.page ifnull { std::alloc::new(ui_md::Doc, heap::Heap){ realloc = heap::alloc, heap, value = ui_md::make_doc{ heap } } iferr { return } }
+            if body.page == null { ui_md::set_colors{ doc = page, colors = ui_code::color_code_line } }
+            body.page = page
+            let version = get_version{ seen }
+            if body.page_of != version {
+                body.page_of = version
+                body.page_version = body.page_version +% 1
+            }
+            let done = ui_md::add_markdown{ &ui, id = "markdown", text = git::skip_mark{ bytes = git::view{ text = sides.text, span = own } }, version = body.page_version, doc = page, box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 14.0 }, .. } }
+            if let link = done.link { if git::starts_with{ text = link, prefix = "https://" } or git::starts_with{ text = link, prefix = "http://" } { wish_address{ &app, url = link } } }
+        } else { show_note{ &ui, icon = ui::lucide::file_text, title = tr::diff_nothing{ lang }, hint = "" } }
+        ui::end{ &ui, scope = col }
+        _ = follow_height{ &ui, body }
+    }
+}

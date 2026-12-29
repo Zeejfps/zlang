@@ -17,61 +17,66 @@ value "warned" 1
 shot {shot}-stopped.png
 click "dismiss"
 frames 2
-click "unstaged/files/#0"
+click "tree files/#0"
 frames 5
-text "conflict/mine" main
-text "conflict/theirs" side
-expect "conflict/resolve" disabled
-text "titles/#0/title" "Conflict 1 of 2"
-click "titles/#0/main"
+text "a.txt/conflict/mine" main
+text "a.txt/conflict/theirs" side
+expect "a.txt/conflict/resolve" disabled
+text "a.txt/titles/#0/title" "Conflict 1 of 2"
+click "a.txt/titles/#0/Take main"
 frames 3
-expect "titles/#0/title" checked
-text "titles/#0/title" "Conflict 1 of 2: main"
+expect "a.txt/titles/#0/title" checked
+text "a.txt/titles/#0/title" "Conflict 1 of 2: main"
 # It went on to the next. Back there it is taken back, and the other taken.
-click "previous conflict"
+click "a.txt/previous conflict"
 frames 3
-click "titles/#0/Undo"
+click "a.txt/titles/#0/Undo"
 frames 3
-expect "titles/#0/title" unchecked
-click "titles/#0/side"
+expect "a.txt/titles/#0/title" unchecked
+click "a.txt/titles/#0/Take side"
 frames 3
-# Another file is looked at meanwhile: the choice is there again after.
-click "unstaged/files/#1"
+# Folded meanwhile, the choice is there again after.
+click "a.txt/fold"
+frames 3
+click "tree files/#0"
 frames 5
-text "diff file" "b.txt"
-click "unstaged/files/#0"
-frames 5
-text "titles/#0/title" "Conflict 1 of 2: side"
+text "a.txt/titles/#0/title" "Conflict 1 of 2: side"
 shot {shot}-half.png
-# It opens at the one that has none.
-click "titles/#1/both"
+click "a.txt/next conflict"
 frames 3
-expect "conflict/resolve" enabled
-click "conflict/resolve"
+click "a.txt/titles/#1/Take both"
+frames 3
+expect "a.txt/conflict/resolve" enabled
+click "a.txt/conflict/resolve"
 frames 6
-# On to the next that is in conflict; the count in the panel is one less.
+# It is staged, and folded, and the count in the panel is one less.
 value "operation" 2
-text "diff file" "b.txt"
-click "conflict/mine"
+value "tree files/#0/check" 1
+value "a.txt/header" 0
+click "tree files/#1"
+frames 5
+click "b.txt/conflict/mine"
 frames 3
-expect "conflict/mine" checked
+expect "b.txt/conflict/mine" checked
 shot {shot}-whole.png
-click "conflict/resolve"
+click "b.txt/conflict/resolve"
 frames 6
+# What it comes to is what main has: it is no change any more.
 value "operation" 1
-text "diff file" "gone.txt"
+expect "tree files/#2"
 # Only one of the two can be ticked of a file that is deleted.
-click "conflict/mine"
+click "tree files/#2"
+frames 5
+click "gone.txt/conflict/mine"
 frames 2
-click "conflict/theirs"
+click "gone.txt/conflict/theirs"
 frames 3
-expect "conflict/mine" unchecked
+expect "gone.txt/conflict/mine" unchecked
 shot {shot}-deleted.png
-click "conflict/resolve"
+click "gone.txt/conflict/resolve"
 frames 6
 value "operation" 0
 shot {shot}-resolved.png
 click "commit"
 frames 8
-value "unstaged/title" 0
-value "staged/title" 0
+expect "amend"

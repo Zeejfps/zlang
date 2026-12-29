@@ -12,23 +12,17 @@ namespace diffview {
     // A place found: its row, side, line, and bytes of the line as drawn.
     struct DiffMatch { row: u32, side: u32, line: u32, at: u32, end: u32 }
 
-    // What is looked for (`text`, `len` bytes of it, the bar's field), whether the bar is open and is
-    // to take the focus, the places found and for which text and rows, the row to look in next (`next`: all
+    // What is looked for (`text`, `len` bytes of it, the bar's field), whether the bar is open,
+    // the places found and for which text and rows, the row to look in next (`next`: all
     // of them were looked in once it is past the last), and the one shown (`now`).
     struct DiffFind {
-        open: bool = false, take_focus: bool = false, text: [FIND_MOST]u8 = [0; FIND_MOST], len: usize = 0,
+        open: bool = false, text: [FIND_MOST]u8 = [0; FIND_MOST], len: usize = 0,
         found: list::List(DiffMatch, heap::Heap), now: ?u32 = null, for_text: u64 = 0, for_rows: u32 = 0, next: u32 = 0,
     }
 
     fn make_diff_find { heap: *mut heap::Heap } -> DiffFind { return DiffFind{ found = list::new(DiffMatch){ realloc = heap::alloc, heap }, .. } }
 
     fn free_diff_find { mut find: DiffFind } { list::free{ list = &find.found } }
-
-    // Opens the find bar, the focus in its field.
-    fn open_find { mut doc: DiffDoc } {
-        doc.find.open = true
-        doc.find.take_focus = true
-    }
 
     fn close_find { mut doc: DiffDoc } {
         doc.find.open = false
@@ -91,21 +85,6 @@ namespace diffview {
     fn is_same_word { a: []u8, b: []u8 } -> bool {
         for c at i in a { if to_lower{ c } != to_lower{ c = b[i] } { return false } }
         return true
-    }
-
-    // The place after the one shown (`step` 1) or before it (-1), round the ends; with none shown,
-    // the first at or after row `from`.
-    fn step_find { mut doc: DiffDoc, step: i32, from: u32 } {
-        let n = @as(i64, doc.find.found.len)
-        if n == 0 {
-            doc.find.now = null
-            return
-        }
-        if let now = doc.find.now {
-            doc.find.now = @as(u32, (@as(i64, now) + @as(i64, step) + n) % n)
-        } else {
-            doc.find.now = find_match_from{ doc, row = from } ifnull 0
-        }
     }
 
     // The first place found at or after row `row`.

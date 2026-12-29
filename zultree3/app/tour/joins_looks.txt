@@ -32,21 +32,20 @@ key escape
 frames 3
 key digit_4 alt
 frames 5
-click "unstaged/files/#1"
+click "tree files/#1"
 frames 6
 shot {shot}-narrow.png
-click "titles/#0/main"
+click "berth.ctx/conflict/mine"
 frames 4
 shot {shot}-taken.png
-click "conflict/theirs"
+click "berth.ctx/conflict/mine"
+frames 2
+click "berth.ctx/conflict/theirs"
 frames 3
 shot {shot}-whole.png
-click "conflict/theirs"
+click "berth.ctx/conflict/theirs"
 frames 2
-# In a tab of its own, side by side.
-click "open in tab"
-frames 6
-shot {shot}-tab.png
+# Side by side.
 key s alt
 frames 4
 shot {shot}-split.png

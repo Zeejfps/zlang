@@ -64,7 +64,7 @@ namespace zultree3 {
         ui::end{ &ui, scope = row }
     }
 
-    // As high as the commit box is with nothing in it, so that the lists above stay as they were when one
+    // As high as the commit box is with nothing in it, so that the files above stay as they were when one
     // takes the other's place.
     fn show_operation_panel { mut ui: ui::Ui, mut app: App, view: *mut View, ongoing: *work::Ongoing, width: f32, height: f32 } {
         let t = ui.theme

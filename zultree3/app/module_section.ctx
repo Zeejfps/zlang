@@ -1,4 +1,4 @@
-// The submodules that need something, over the lists of Changes: those that aren't initialised, each with a
+// The submodules that need something, over the files of Changes: those that aren't initialised, each with a
 // button for that, and in one line how many aren't at the commit the repository records. Such a one is among
 // the files too, by its name; and one in conflict is resolved there.
 

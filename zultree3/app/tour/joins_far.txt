@@ -28,10 +28,9 @@ click "edit remote/go"
 frames 6
 key digit_4 alt
 frames 5
-click "staged/files/#0"
+click "tree files/#1"
 key menu
 frames 3
 click "files menu/stash"
 frames 6
-value "staged/title" 0
-value "unstaged/title" 1
+text "staged" "0 of 1 files staged"

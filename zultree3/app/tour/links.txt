@@ -8,10 +8,11 @@ click "refs/#2"
 frames 4
 expect "commits/#7" selected
 expect "refs/#2" selected
-# Its file is shown in Diff, by a click; another commit has none picked.
-click "commit/files/#1"
+# Its file opens in place, by a click.
+value "src/pilot.ctx/header" 0
+click "src/pilot.ctx/header"
 frames 4
-text "diff file" "src/pilot.ctx"
+value "src/pilot.ctx/header" 1
 click "commits/#6/Commit"
 frames 4
 expect "commits/#6" selected
@@ -23,18 +24,22 @@ expect "commits/#8" selected
 click "refs/#14"
 frames 4
 expect "commits/#1" selected
-click "commit/files/#1"
+click "docs/plan.md/fold"
 frames 4
-text "diff file" "docs/plan.md"
-# The code's menu: side by side, and back by its keys.
-click "open in tab"
+value "docs/plan.md/header" 1
+click "commits/#1/Commit"
+key enter
 frames 4
 expect "#256/.close"
+key digit_3 alt
+frames 3
 click "commits/#3/Commit"
 key enter
 frames 4
 expect "#257/.close"
 # The same again is the same tab.
+key digit_3 alt
+frames 3
 click "commits/#3/Commit"
 key enter
 frames 4
@@ -92,9 +97,9 @@ value "refs/#0/fold" 0
 click "refs/#0/fold"
 frames 2
 text "refs/#2/name" pilots
-# Changes: a file of the working tree is shown in Diff too.
+# Changes: a file of the working tree is gone to, and opened, by a click in the tree.
 key digit_4 alt
 frames 5
-click "staged/files/#1"
+click "tree files/#1"
 frames 4
-text "diff file" "assets/old-logo.txt"
+value "assets/old-logo.txt/header" 1

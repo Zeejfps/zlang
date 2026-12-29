@@ -1,0 +1,75 @@
+// Staging, unstaging and discarding a part of a file from its diff in Changes: a hunk, or the lines picked. The
+// diff is of the last commit against the disk, whatever is staged, and a part of it is worked out against what the
+// index has by git/core/part.ctx: where the file is another than what is shown, nothing is done, and it is read again.
+//
+//   find_part_refusal    why no part of a file can be moved, said where the buttons would be
+//   act_on_part          one of the buttons was pressed
+//   get_part_guard       what a question about a discard is asked of, which it is held against until the answer
+
+use std::{heap, list}
+
+namespace zultree3 {
+    enum PartAct: u32 { stage, unstage, discard }
+
+    // Empty where they can. With blanks left out the lines shown aren't those that are there.
+    fn find_part_refusal { lang: l10n::Lang, settings: store::Settings, body: ?*mut FileBody } -> []u8 {
+        let b = body ifnull { return "" }
+        if not b.whole {
+            if settings.diff.blanks != store::Blanks::exact { return tr::diff_no_patch_blanks{ lang } }
+            return ""
+        }
+        let facts = b.facts ifnull { return "" }
+        return if facts.kept == git::Kept::taken_out { tr::part_taken_out{ lang } } else { tr::diff_no_patch{ lang } }
+    }
+
+    fn act_on_part { mut app: App, view: *mut View, file: usize, act: PartAct, pick: diffview::DiffPick } -> ! {
+        let changes = &view.changes
+        let f = list::items{ list = changes.lists.whole }[file]
+        let body = find_body{ pane = &changes.files, path = f.path } ifnull { return }
+        let facts = body.facts ifnull { return }
+        let doc = diffview::get_file_diff{ stack = changes.files.stack, path = f.path } ifnull { return }
+        note_change{ &app }
+        // A file git doesn't have goes to the trash whole, from where it can come back.
+        if act == PartAct::discard and f.check == diffview::Check::off and doc.facts.change == diffview::FileChange::created and diffview::covers_all{ doc = doc.*, pick } {
+            open_discard{ &app, view, which = [@as(u32, file)] }
+            return
+        }
+        let mut picked = list::new(git::LineRun){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &picked }
+        try work::list_picked{ doc = doc.*, pick, into = &picked }
+        let part = git::Part{ file = git::DiffFile{ path = f.path, from = f.from, kept = facts.kept }, options = get_diff_options{ settings = app.store.settings, insist = body.insist }, shown = facts.shown, picked = list::items{ list = picked } }
+        if act == PartAct::discard {
+            try open_discard_part{ &app, repo = view.repo, part, guard = get_part_guard{ body }, lines = pick is lines }
+            return
+        }
+        let ticket = ask_action{ &app, repo = view.repo, action = work::Action::move_part{ part, how = if act == PartAct::stage { git::PartMove::stage } else { git::PartMove::unstage } } } ifnull { return }
+        note_part_moved{ &app, view, ticket, path = f.path, on = act == PartAct::stage, left = has_left{ doc, pick, on = act == PartAct::stage } }
+        diffview::clear_picks{ doc }
+    }
+
+    // Whether some of the file's lines aren't as those picked will be.
+    fn has_left { doc: *mut diffview::DiffDoc, pick: diffview::DiffPick, on: bool } -> bool {
+        let marks = list::items{ list = doc.marks.lines }
+        for l at i in list::items{ list = doc.lines } {
+            if l.kind == diffview::LineKind::context { continue }
+            let own = match pick { hunk{ hunk } => l.hunk == hunk, lines => diffview::is_line_picked{ doc = doc.*, line = @as(u32, i) } }
+            if not own and (i >= marks.len or marks[i] != on) { return true }
+        }
+        return false
+    }
+
+    // Another once the file is another, or what is staged of it is.
+    fn get_part_guard { body: *mut FileBody } -> u64 {
+        let facts = body.facts ifnull { return 0 }
+        return facts.shown ^ (body.marks *% 1099511628211) | 1
+    }
+
+    // That of the file as Changes has it now; 0 where it hasn't.
+    fn find_part_guard { app: App, repo: u64, path: []u8 } -> u64 {
+        for v in list::items{ list = app.views.all } {
+            if v.repo != repo { continue }
+            if let body = find_body{ pane = &v.changes.files, path } { return get_part_guard{ body } }
+        }
+        return 0
+    }
+}

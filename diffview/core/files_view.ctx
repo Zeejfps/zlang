@@ -24,7 +24,7 @@ namespace diffview {
     // bytes of this one's (list_folder_files); `check_chosen`: the files selected are.
     union FilesAsk { none, picked{ file: u32 }, opened{ file: u32 }, menu{ target: ui::Id, keyed: bool }, action{ id: u32 }, check{ file: u32, folder: ?u32, on: bool }, check_chosen{ on: bool } }
 
-    // `current`: the file being read beside the list, which is marked, or the folded folder it is in.
+    // `current`: the marked file of the view beside the list, which is marked here too, or the folded folder it is in.
     struct FilesOpts { checks: bool = false, current: ?u32 = null, actions: []DiffAction = [], row_height: f32 = 24.0, box: ui::Box = ui::Box{ .. }, enabled: bool = true }
 
     // The room of a folder's arrow, and what is between it and the icon.
@@ -52,10 +52,12 @@ namespace diffview {
         for i in shown.first..shown.last {
             let r = list::items{ list = tree.rows }[i]
             let row = ui::begin_select_list_row{ &ui, list = shown, index = i, keys, select = &tree.select }
-            let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, align_y = ui::Align::center, .. } }
+            // At the row's own edge, clear of what is in it: the arrow, the box or the icon.
             if let c = opts.current { if is_row_of{ row = r, files, file = c } { ui::paint_rect{ &ui, rect = ui::Rect{ x = 0, y = 0, w = ui::to_pixels{ ui, length = 3.0 }, h = ui::to_pixels{ ui, length = opts.row_height } }, style = ui::RectStyle{ fill = t.accent, .. } } } }
+            let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, align_y = ui::Align::center, .. } }
             // In a tree what isn't a folder begins below the folders' icons, not below their arrows.
-            let more = if from.tree and r.kind != ChangeRowKind::folder { ARROW + ARROW_GAP } else { 0.0 }
+            // In a list an icon begins where an arrow does, and a box has room of its own around it.
+            let more = if from.tree and r.kind != ChangeRowKind::folder { ARROW + ARROW_GAP } else if from.tree or opts.checks { 0.0 } else { 2.0 }
             ui::add_tree_guides{ &ui, depth = r.depth, continues = r.continues, last = r.last, guides = ui::TreeGuides{ step = 16.0, at = 7.0, more, .. } }
             if r.depth == 0 and more > 0.0 {
                 let room = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = more }, .. } }

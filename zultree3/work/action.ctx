@@ -16,7 +16,6 @@ namespace work {
         stage{ paths: [][]u8 },
         unstage{ paths: [][]u8, base: git::Base },
         discard{ paths: [][]u8 },                       // untracked ones go to the system's trash
-        apply_patch{ patch: []u8, to: git::Target, reverse: bool },
         move_part{ part: git::Part, how: git::PartMove },       // of a diff of Source::uncommitted
         commit{ message: []u8, options: git::CommitOptions },
         // Branches
@@ -108,7 +107,6 @@ namespace work {
         deleted{ each: git::Deletions },
         committed{ how: git::Committed },
         discarded{ how: git::Discarded },
-        applied{ how: git::Applied },
         part_moved{ how: git::PartMoved },
         merged{ how: git::Merged },
         pulled{ how: git::Pulled },
@@ -154,7 +152,6 @@ namespace work {
             stage{ paths } => Action::stage{ paths = try keep_texts{ keep, texts = paths } },
             unstage{ paths, base } => Action::unstage{ paths = try keep_texts{ keep, texts = paths }, base },
             discard{ paths } => Action::discard{ paths = try keep_texts{ keep, texts = paths } },
-            apply_patch{ patch, to, reverse } => Action::apply_patch{ patch = try keep_text{ keep, text = patch }, to, reverse },
             move_part{ part, how } => Action::move_part{ part = try keep_part{ keep, part }, how },
             commit{ message, options } => Action::commit{ message = try keep_text{ keep, text = message }, options },
             create_branch{ name, start, checkout } => Action::create_branch{ name = try keep_text{ keep, text = name }, start = try keep_text{ keep, text = start }, checkout },
@@ -268,7 +265,6 @@ namespace work {
         match action {
             stage | unstage | stage_submodule => { note_each{ changes = &e.stale, sorts = [Sort::index], at = now } }
             discard => { note_each{ changes = &e.stale, sorts = [Sort::files, Sort::index, Sort::submodules], at = now } }
-            apply_patch{ to } => { note_each{ changes = &e.stale, sorts = [if to == git::Target::index { Sort::index } else { Sort::files }], at = now } }
             move_part{ how } => { note_each{ changes = &e.stale, sorts = [if how == git::PartMove::discard { Sort::files } else { Sort::index }], at = now } }
             commit | cherry_pick | revert => {
                 e.named = true

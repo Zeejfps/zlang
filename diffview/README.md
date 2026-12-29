@@ -1,12 +1,12 @@
 # diffview
 
-A diff, a list of changed files, and all files of a change under each other, for a program on `ui/`. Namespace `diffview`. It draws what it is given: no git, no files.
+A list of changed files, and all files of a change under each other, for a program on `ui/`. Namespace `diffview`. It draws what it is given: no git, no files.
 
 ## Files
 
-- `core/`: the package. `diff.ctx` reads a unified diff; `view.ctx` shows it, in one column or side by side; `patch.ctx`
-  writes the patch of the lines picked; `change_tree.ctx` and `files_view.ctx` are the list of files; `refresh.ctx` keeps
-  places and picks when a diff changes; `stack.ctx` is all files of a change in one scroll, each a header over its diff.
+- `core/`: the package. `diff.ctx` reads a unified diff; `view.ctx` draws its rows, in one column or side by side;
+  `change_tree.ctx` and `files_view.ctx` are the list of files; `refresh.ctx` keeps places and selections when a diff
+  changes; `stack.ctx` is all files of a change in one scroll, each a header over its diff, and what the program calls.
 - `core/strings/en.ftl`: its words (Fluent). `core/strings.ctx` is made from them and checked in. After an edit:
 
   ```
@@ -27,6 +27,8 @@ The files of a change (`stack.ctx`, whose top has the loop):
 - It starts no tasks. A diff is read and made ready away from the window's thread: `make_diff_doc`, `read_diff_text` or
   `set_diff_hunks`, `set_new_text` where the file's text was asked for, then `prepare_diff`, all on a DiffDoc that the task
   hands over whole.
+- What the program draws over all files, and over one file's lines, scrolls with them (`StackOpts.head`, `FileLook.lead`).
+- `set_file_look` also says whether parts of a file can be acted on, and why not, which is shown where the buttons would be.
 - Give the files in the order of the tree beside it, if there is one.
 - `set_diff_marks` says which hunks and lines are on (staged); actions go by it (`DiffAction.of`).
 

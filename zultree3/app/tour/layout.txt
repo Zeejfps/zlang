@@ -1,6 +1,6 @@
 frames 4
-expect "#5/.close"
-click "#5/.close"
+expect "#1/.close"
+click "#1/.close"
 frames 3
 click "#2/.close"
 frames 3

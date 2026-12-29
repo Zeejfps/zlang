@@ -44,7 +44,7 @@ frames 4
 text "status identity" Work
 key digit_4 alt
 frames 4
-click "unstaged/files/#0"
+click "tree files/#0"
 frames 1
 key enter
 frames 6
@@ -60,7 +60,7 @@ shot {shot}-menu.png
 click "identity menu/#4/profile"
 frames 4
 text "status identity" Home
-click "unstaged/files/#0"
+click "tree files/#0"
 frames 1
 key enter
 frames 6
@@ -80,7 +80,7 @@ frames 3
 click "identity menu/write identity"
 frames 6
 text "status identity" "Ann at Work <ann@work.example>"
-click "unstaged/files/#0"
+click "tree files/#0"
 frames 1
 key enter
 frames 6

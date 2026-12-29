@@ -1,21 +1,20 @@
 frames 4
 key digit_4 alt
 frames 4
-value "unstaged/title" 1
-click "unstaged/files/#0"
+text "staged" "0 of 1 files staged"
+click "tree files/#0"
 frames 4
 # Another program writes b.txt while it holds here.
 shot {root}/hold.png
-await "unstaged/title" "(2)"
-value "unstaged/title" 2
-expect "unstaged/files/#0" selected
+await "staged" "of 2"
+expect "tree files/#0" selected
 # Nothing goes on moving after.
 frames 2
 wake none
 # While it is asked whether to discard, the file changes.
-move 1200 560
+move 1200 153
 frames 2
-click "Discard"
+click "a.txt/#0/Discard"
 frames 3
 expect "discard part/go" enabled
 shot {root}/hold.png
@@ -24,9 +23,9 @@ expect "discard part/go" disabled
 shot {shot}-changed.png
 key escape
 frames 3
-move 1200 560
+move 1200 153
 frames 2
-click "Discard"
+click "a.txt/#0/Discard"
 frames 3
 click "discard part/go"
 frames 8

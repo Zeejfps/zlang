@@ -25,12 +25,11 @@ key escape
 frames 2
 key digit_4 alt
 frames 5
-click "unstaged/files/#0"
+click "tree files/#0"
 key delete
 frames 3
 click "discard/go"
 frames 5
-value "unstaged/title" 0
 # As one, staged for a commit of its own.
 click "refs/#1"
 key menu
@@ -45,4 +44,4 @@ frames 2
 value "merge option" 3
 click "merge/go"
 frames 6
-value "staged/title" 1
+value "staged" 1

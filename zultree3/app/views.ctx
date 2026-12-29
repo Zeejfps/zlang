@@ -1,9 +1,8 @@
-// What the panels show of each repo, kept while another is the active one, and what links them: the
-// commit picked in History is what Commit shows, the file picked last in Commit or in Changes is what
-// Diff shows, and a ref clicked in Branches is gone to in History.
+// What the panels show of each repo, kept while another is the active one, and what links them: a ref clicked in
+// Branches is gone to in History.
 //
 //   View                   all of it, of one repo; made when it is first asked for
-//   pick_commit, go_to_commit, pick_change     the user picked something
+//   pick_commit, go_to_commit     the user picked a commit
 //   follow_tabs, go        Back and Forward through the repo's content tabs
 //
 //   Pane, find_pane        what an opened tab keeps
@@ -26,9 +25,7 @@ namespace zultree3 {
     struct View {
         repo: u64,
         oid: ?git::Oid = null,              // the commit picked
-        commit: CommitPane, waited: f64 = 0.0,
-        change: FilePick,                   // the file picked last in Changes
-        on_change: bool = false,            // Diff shows that one, and not the commit's
+        commit: CommitPane,
         changes: ChangesPane,
         trail: Trail,
         // History: a key a row, and the commit's place in the history for each
@@ -45,11 +42,12 @@ namespace zultree3 {
     }
 
     // `told`: the stash the user was last told of that git had put aside, and `told_left` the one that was
-    // last offered to be made of what is aside still. `picks`: what was chosen in conflicts (conflict.ctx).
-    struct Views { told: ?git::Oid = null, told_left: ?git::Oid = null, picks: KeptPicks, heap: *mut heap::Heap, all: list::List(*mut View, heap::Heap), panes: list::List(*mut Pane, heap::Heap), diff: DiffPane, history_of: u64 = 0, branches_of: u64 = 0, changes_of: u64 = 0, changes_rect: ui::Rect = ui::Rect{ .. } }
+    // last offered to be made of what is aside still. `picks`: what was chosen in conflicts (conflict.ctx). `last_body`:
+    // the number the last FileBody was given. `foot`: where the commit box is in the window being drawn, null for nowhere.
+    struct Views { told: ?git::Oid = null, told_left: ?git::Oid = null, picks: KeptPicks, heap: *mut heap::Heap, all: list::List(*mut View, heap::Heap), panes: list::List(*mut Pane, heap::Heap), last_body: u64 = 0, history_of: u64 = 0, branches_of: u64 = 0, changes_of: u64 = 0, changes_height: i32 = 0, foot: ?ui::Rect = null, history_height: i32 = 0 }
 
     fn make_views { heap: *mut heap::Heap } -> Views {
-        return Views{ heap, picks = make_kept_picks{ heap }, all = list::new(*mut View){ realloc = heap::alloc, heap }, panes = list::new(*mut Pane){ realloc = heap::alloc, heap }, diff = make_diff_pane{ heap, tab = TAB_DIFF }, .. }
+        return Views{ heap, picks = make_kept_picks{ heap }, all = list::new(*mut View){ realloc = heap::alloc, heap }, panes = list::new(*mut Pane){ realloc = heap::alloc, heap }, .. }
     }
 
     const NO_REMOTE_ONLY: []u8 = "hide remote-only"
@@ -60,7 +58,7 @@ namespace zultree3 {
         if repo == 0 or store::find_repo{ store = app.store, repo } == null { return null }
         let heap = app.heap
         let view = std::alloc::new(View, heap::Heap){ realloc = heap::alloc, heap, value = View{
-            repo, commit = make_commit_pane{ heap, tab = TAB_COMMIT }, change = make_file_pick{ heap }, changes = make_changes_pane{ heap }, trail = make_trail{ heap },
+            repo, commit = make_commit_pane{ heap, tab = TAB_HISTORY }, changes = make_changes_pane{ heap }, trail = make_trail{ heap },
             keys = list::new(u64){ realloc = heap::alloc, heap }, rows = list::new(u32){ realloc = heap::alloc, heap }, select = ui::make_row_selection{ heap }, badges = make_badges{ heap }, refs = make_ref_tree{ heap },
             no_remote_only = store::get_note{ store = app.store, repo, key = NO_REMOTE_ONLY } != null, ..
         } } iferr { return null }
@@ -75,7 +73,6 @@ namespace zultree3 {
 
     fn free_view { heap: *mut heap::Heap, view: *mut View } {
         free_commit_pane{ pane = &view.commit }
-        free_file_pick{ pick = &view.change }
         free_changes_pane{ pane = &view.changes }
         free_trail{ trail = &view.trail }
         list::free{ list = &view.keys }
@@ -93,12 +90,12 @@ namespace zultree3 {
 
     // ---- an opened tab
 
-    struct Pane { tab: u64, commit: CommitPane, diff: DiffPane, waited: f64 = 0.0 }
+    struct Pane { tab: u64, commit: CommitPane }
 
     fn find_pane { mut app: App, tab: u64 } -> ?*mut Pane {
         for p in list::items{ list = app.views.panes } { if p.tab == tab { return p } }
         let heap = app.heap
-        let pane = std::alloc::new(Pane, heap::Heap){ realloc = heap::alloc, heap, value = Pane{ tab, commit = make_commit_pane{ heap, tab }, diff = make_diff_pane{ heap, tab }, .. } } iferr { return null }
+        let pane = std::alloc::new(Pane, heap::Heap){ realloc = heap::alloc, heap, value = Pane{ tab, commit = make_commit_pane{ heap, tab } } } iferr { return null }
         list::push{ list = &app.views.panes, item = pane } iferr {
             free_commit_pane{ pane = &pane.commit }
             std::alloc::free(Pane, heap::Heap){ realloc = heap::alloc, heap, p = pane }
@@ -113,7 +110,7 @@ namespace zultree3 {
         while i < app.work.seats.len {
             let seat = list::items{ list = app.work.seats }[i].seat
             let tab = seat / SEATS
-            if tab >= TAB_OPENED and find_opened{ tabs = app.tabs, tab } == null { work::leave{ work = &app.work, seat } } else { i = i + 1 }
+            if tab >= TAB_OPENED and tab < TAB_BODIES and find_opened{ tabs = app.tabs, tab } == null { work::leave{ work = &app.work, seat } } else { i = i + 1 }
         }
         i = 0
         while i < app.views.panes.len {
@@ -123,8 +120,8 @@ namespace zultree3 {
                 continue
             }
             store::drop_at(*mut Pane){ list = &app.views.panes, at = i }
+            clear_files_pane{ &ui, work = &app.work, pane = &pane.commit.view }
             free_commit_pane{ pane = &pane.commit }
-            free_diff_pane{ &ui, heap = app.heap, pane = &pane.diff }
             std::alloc::free(Pane, heap::Heap){ realloc = heap::alloc, heap = app.heap, p = pane }
         }
         i = 0
@@ -135,6 +132,7 @@ namespace zultree3 {
                 continue
             }
             store::drop_at(*mut View){ list = &app.views.all, at = i }
+            for own in [&view.commit.view, &view.changes.files] { clear_files_pane{ &ui, work = &app.work, pane = own } }
             free_view{ heap = app.heap, view }
         }
     }
@@ -157,13 +155,11 @@ namespace zultree3 {
 
     fn is_overdue_since { app: App, since: f64 } -> bool { return since > 0.0 and app.time - since >= @as(f64, QUIET) }
 
-    // Another commit is picked, with no file of it. `goal`: History goes to its row.
+    // Another commit is picked. `goal`: History goes to its row.
     fn pick_commit { mut app: App, view: *mut View, oid: git::Oid, goal: bool } {
         if goal { view.goal = Goal{ oid, since = app.time, .. } }
         if view.oid == oid { return }
         view.oid = oid
-        clear_file{ pane = &view.commit }
-        view.on_change = false
         if not goal { view.goal = null }
         note_change{ &app }
     }
@@ -172,18 +168,9 @@ namespace zultree3 {
     fn go_to_commit { mut app: App, repo: u64, oid: git::Oid } {
         let view = find_view{ &app, repo } ifnull { return }
         pick_commit{ &app, view, oid, goal = true }
+        bring_panel{ tabs = &app.tabs, tab = TAB_HISTORY }
         note_change{ &app }
     }
-
-    // A file of the working tree, or of the index, was picked in Changes.
-    fn pick_change { mut app: App, view: *mut View, file: PickedFile } {
-        set_file{ pick = &view.change, file }
-        view.on_change = true
-        bring_panel{ tabs = &app.tabs, tab = TAB_DIFF }
-        note_change{ &app }
-    }
-
-    fn get_shown_file { view: *mut View } -> ?PickedFile { return if view.on_change { view.change.file } else { view.commit.file.file } }
 
     // ---- back and forward
 

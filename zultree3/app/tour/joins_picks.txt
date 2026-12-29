@@ -19,7 +19,7 @@ text "operation" "Cherry-pick in progress"
 value "operation" 1
 click "dismiss"
 frames 2
-click "unstaged/files/#0"
+click "tree files/#0"
 frames 6
 text "conflict/mine" main
 text "conflict/theirs" side
@@ -28,7 +28,6 @@ click "abort"
 frames 3
 click "abort/go"
 frames 6
-value "unstaged/title" 0
 key digit_3 alt
 frames 5
 click "commits/#4/Commit"

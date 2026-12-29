@@ -2,23 +2,21 @@
 frames 4
 key digit_4 alt
 frames 6
-click "unstaged/files/#0"
+click "tree files/#0"
 frames 5
-move 1200 560
+move 1200 153
 frames 2
-click "Stage"
+click "a.txt/#0/Stage"
 frames 8
-value "staged/title" 0
-value "unstaged/title" 2
-text "diff file" "a.txt"
-# The hunk is there again, to be tried once more.
-move 1200 562
+value "a.txt/check" 0
+# To be tried once more.
+move 1200 155
 frames 2
-expect "Stage"
+expect "a.txt/#0/Stage"
 expect "#1/help"
 click "stage all"
 frames 1
 frames 8
-value "staged/title" 0
-value "unstaged/title" 2
+text "staged" "0 of 2 files staged"
+value "a.txt/header" 1
 shot {shot}.png

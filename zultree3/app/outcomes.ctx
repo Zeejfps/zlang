@@ -84,7 +84,6 @@ namespace zultree3 {
                 // The words are that name.
                 return make_wrong{ line = list::items{ list = text }, words = "" }
             }
-            applied{ how } => { return match how { done => End::quiet, no_match => make_wrong{ line = tr::patch_no_match{ lang }, words } } }
             part_moved{ how } => { return match how { done | nothing => End::quiet, no_match => make_wrong{ line = tr::patch_no_match{ lang }, words }, whole => make_wrong{ line = tr::diff_no_patch{ lang }, words } } }
             aborted{ how } => {
                 return match how {
@@ -421,7 +420,7 @@ namespace zultree3 {
         return match action {
             fetch => tr::failed_fetch{ lang }, pull => tr::failed_pull{ lang }, push | publish => tr::failed_push{ lang }, init => tr::failed_init{ lang }, remove_lock => tr::failed_lock{ lang }, clone => tr::failed_clone{ lang },
             stage => tr::failed_stage{ lang }, unstage => tr::failed_unstage{ lang }, discard => tr::failed_discard{ lang }, commit => tr::failed_commit{ lang },
-            apply_patch{ to, reverse } => if to == git::Target::disk { tr::failed_discard{ lang } } else if reverse { tr::failed_unstage{ lang } } else { tr::failed_stage{ lang } },
+            move_part{ how } => match how { stage => tr::failed_stage{ lang }, unstage => tr::failed_unstage{ lang }, discard => tr::failed_discard{ lang } },
             continue_operation => tr::failed_continue{ lang }, skip_operation => tr::failed_skip{ lang }, abort_operation | clear_operation => tr::failed_abort{ lang },
             checkout_branch | checkout_remote | checkout_commit | attach_head => tr::failed_checkout{ lang }, create_branch => tr::failed_create_branch{ lang }, move_branch => tr::failed_move_branch{ lang },
             fast_forward => tr::failed_forward{ lang }, delete_branches => tr::failed_delete{ lang },

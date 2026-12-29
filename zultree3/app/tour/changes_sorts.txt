@@ -1,78 +1,94 @@
-# The demonstration's harbor. Unstaged is 0 scratch 1 tides.csv 2 src 3 berth.ctx 4 README.md 5 todo.txt.
+# The demonstration's harbor. The tree is 0 assets 1 old-logo.txt 2 docs 3 wishes.txt 4 scratch 5 tides.csv 6 src 7 berth.ctx
+# 8 chart.ctx 9 warn.ctx 10 README.md 11 todo.txt.
 frames 4
 key digit_4 alt
 frames 6
-# One line of a file git doesn't have: it is on both sides, and its diff stays where it is.
-click "unstaged/files/#1"
+text "staged" "4 of 8 files staged"
+# One line of a file git doesn't have: it is staged in part.
+click "tree files/#5"
 frames 5
-text "diff file" "scratch/tides.csv"
-move 1050 567
+move 800 194
 frames 1
 down
 frames 1
 up
 frames 2
-click "Stage lines"
+click "tides.csv/line actions/Stage lines"
 frames 1
-value "staged/title" 5
-value "unstaged/title" 4
+value "tides.csv/check" 0.5
 frames 6
-value "staged/title" 5
-value "unstaged/title" 4
-text "diff file" "scratch/tides.csv"
+value "tides.csv/check" 0.5
+value "tree files/#4/check" 0.5
 # All of one: that is the file's own discarding, by the trash.
-click "unstaged/files/#5"
+click "tree files/#11"
 frames 5
-move 1200 548
+move 1200 153
 frames 2
-click "Discard"
+click "todo.txt/#0/Discard"
 frames 3
 expect "discard/discard files/#3/ticked" checked
 expect "discard/discard files/#0/ticked" unchecked
 key escape
 frames 3
-# A diff that leaves blanks out has no patch.
-click "unstaged/files/#3"
+# With blanks left out no part can be moved, which is said in its place.
+click "tree files/#7"
 frames 4
+# It is the marked one, and stays so past others and back.
+expect "berth.ctx/header" selected
+move 1200 400
+wheel -60
+frames 3
+wheel 90
+frames 3
+click "tree files/#7"
+frames 4
+move 1200 400
+wheel 3
+frames 3
+expect "berth.ctx/header" selected
+wheel -3
+frames 3
 key b alt
 frames 5
-move 1200 548
+move 1200 153
 frames 2
-click "Stage"
-frames 4
-expect "#1/dismiss"
-value "staged/title" 5
-click "#1/dismiss"
+expect "berth.ctx/#0/refusal"
+shot {shot}-refusal.png
 key b alt
-frames 4
-# Space goes to the diff of the folder's first file.
-click "unstaged/files/#0"
-frames 2
-key space
-frames 4
-text "diff file" "scratch/tides.csv"
-# An amend is there again when its repo is, with what was staged into it.
-click "amend"
-frames 6
-value "staged/title" 7
-click "unstaged/files/#4"
+frames 5
+expect "berth.ctx/#0/Stage"
+# A folder by the keys: staged with what is in it, and taken back.
+click "tree files/#4"
 frames 2
 key enter
 frames 6
-value "staged/title" 8
+value "scratch/tides.csv/check" 1
+key enter
+frames 6
+value "scratch/tides.csv/check" 0
+# An amend is there again when its repo is, with what was staged into it.
+click "amend"
+frames 6
+text "staged" "6 of 10 files staged"
+value ".gitignore/check" 1
+click ".gitignore/check"
+frames 6
+value ".gitignore/check" 0
+click ".gitignore/check"
+frames 6
+value ".gitignore/check" 1
 drop 100 400 "{root}/repos/it"
 frames 6
 expect "amend" disabled
-value "staged/title" 0
 click "repos/#1"
 frames 6
 expect "amend" checked
-value "staged/title" 8
+text "staged" "6 of 10 files staged"
 text "commit title" "Give the harbor an icon"
 click "amend"
 frames 5
-value "staged/title" 6
-# Folded, a folder stands for what is in it, and the next file is that after it.
+text "staged" "4 of 8 files staged"
+# The menu of the room below the rows: folded, a folder stands for what is in it.
 move 580 700
 frames 1
 down 1
@@ -80,10 +96,9 @@ up 1
 frames 3
 click "files menu/collapse all"
 frames 3
-click "unstaged/files/#0"
+click "tree files/#2"
 frames 2
 key enter
 frames 6
-value "unstaged/title" 2
-expect "unstaged/files/#1" selected
-text "diff file" "todo.txt"
+value "tree files/#2/check" 1
+text "staged" "5 of 8 files staged"

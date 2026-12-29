@@ -1,0 +1,87 @@
+# The commit picked is beside the table, its files folded; harbor's rows are 2 main 3 fbd9c8c ... 9 with two files.
+frames 5
+expect "commits/#2" selected
+value ".gitignore/header" 0
+text "parent" fbd9c8c
+click "copy hash"
+frames 3
+# Its parent is gone to by its hash.
+click "parent"
+frames 4
+expect "commits/#3" selected
+value "src/list.txt/header" 0
+click "src/list.txt/fold"
+frames 4
+value "src/list.txt/header" 1
+# Its keys are the table's again after a click there: another commit's files are folded, and begin at their top.
+click "commits/#8/Commit"
+key down
+frames 3
+expect "commits/#9" selected
+value "assets/old-logo.txt/header" 0
+click "fold files"
+frames 4
+value "assets/old-logo.txt/header" 1
+value "docs/notes.txt/header" 1
+click "whole"
+frames 3
+expect "whole" checked
+click "whole"
+frames 3
+click "fold files"
+frames 3
+value "docs/notes.txt/header" 0
+click "docs/notes.txt/header"
+frames 3
+value "docs/notes.txt/header" 1
+key f ctrl
+frames 2
+type "list"
+frames 4
+shot {shot}-find.png
+key escape
+frames 2
+# In a tab of its own it has the tree, which goes to a file and unfolds it.
+click "commits/#9/Commit"
+key enter
+frames 5
+click "tree files/#3"
+frames 4
+value "docs/notes.txt/header" 1
+value "assets/old-logo.txt/header" 0
+shot {shot}-own.png
+click "tree"
+frames 3
+expect "tree files/#1"
+click "tree"
+frames 3
+# The parent there is gone to in History.
+click "parent"
+frames 5
+expect "commits/#11" selected
+# The bar between them is moved, and stays where it was put in the next run.
+drag "history across/.bar1" -120 0
+frames 4
+shot {shot}-moved.png
+# Narrow, the commit goes under the table.
+key digit_1 alt
+key digit_2 alt
+resize 560 800
+frames 4
+shot {shot}-narrow.png
+expect "history down/.bar1"
+# The file clicked stays the marked one, however far one scrolls.
+click "README.md/header"
+frames 4
+value "README.md/header" 1
+expect "README.md/header" selected
+move 300 700
+wheel -20
+frames 3
+expect "README.md/header" selected
+wheel 40
+frames 3
+expect "README.md/header" selected
+click "fold files"
+frames 4
+value "README.md/header" 0

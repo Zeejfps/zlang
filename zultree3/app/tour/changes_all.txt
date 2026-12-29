@@ -1,0 +1,82 @@
+# Everything by the buttons for all, and several files at once. The tree is 0 a.txt 1 b.txt 2 c.txt.
+frames 4
+key digit_4 alt
+frames 5
+click "stage all"
+frames 1
+text "staged" "All files staged"
+expect "staged" checked
+expect "stage all" disabled
+frames 5
+click "unstage all"
+frames 6
+text "staged" "0 of 3 files staged"
+expect "unstage all" disabled
+# Two with Shift, by the button, and the third with the menu of a header, which isn't of them.
+click "tree files/#0"
+hold shift
+click "tree files/#1"
+hold
+frames 1
+click "stage selected"
+frames 5
+text "staged" "2 of 3 files staged"
+move 1200 122
+frames 1
+click "tree files/#2"
+frames 4
+move 1000 122
+frames 1
+down 1
+up 1
+frames 3
+shot {shot}-menu.png
+click "files menu/stage"
+frames 5
+text "staged" "All files staged"
+# Of a file among those selected it is of all of them.
+click "tree files/#0"
+hold ctrl
+click "tree files/#2"
+hold
+frames 2
+key menu
+frames 3
+click "files menu/unstage"
+frames 6
+text "staged" "1 of 3 files staged"
+value "b.txt/check" 1
+# As a list, and back.
+click "tree"
+frames 3
+expect "tree files/#2"
+click "tree"
+frames 3
+# All folded and unfolded, by the one button.
+click "fold files"
+frames 3
+value "a.txt/header" 1
+value "b.txt/header" 1
+click "fold files"
+frames 3
+value "a.txt/header" 0
+click "a.txt/header"
+frames 3
+value "a.txt/header" 1
+click "a.txt/fold"
+frames 3
+value "a.txt/header" 0
+# In a narrow tab the tree goes, and its buttons for all are over the files.
+key digit_1 alt
+key digit_2 alt
+resize 560 700
+frames 4
+shot {shot}-narrow.png
+click "stage all"
+frames 6
+text "staged" "All files staged"
+click "unstage all"
+frames 6
+click "a.txt/check"
+frames 6
+value "a.txt/check" 1

@@ -2,36 +2,38 @@
 frames 4
 key digit_4 alt
 frames 6
-click "unstaged/files/#0"
+click "tree files/#0"
 frames 6
-click "titles/#0/main"
+click "a.txt/titles/#0/Take main"
 frames 3
-click "titles/#1/side"
+click "a.txt/titles/#1/Take side"
 frames 3
-expect "conflict/resolve" enabled
+expect "a.txt/conflict/resolve" enabled
 # Another program writes the file while it holds here.
 shot {root}/hold.png
-click "conflict/resolve"
+click "a.txt/conflict/resolve"
 frames 20
 shot {shot}.png
 # Where that was seen, the choices are there still, over what is in the file now.
-click "conflict/resolve"
+click "a.txt/conflict/resolve"
 frames 10
-text "diff file" "b.txt"
+value "tree files/#0/check" 1
+click "tree files/#1"
+frames 5
 shot {root}/hold.png
 frames 10
 # No conflict is left in it: it can be marked.
-expect "conflict/resolve" enabled
-click "conflict/resolve"
+expect "b.txt/conflict/resolve" enabled
+click "b.txt/conflict/resolve"
 frames 6
 # The last is discarded, by the files' menu.
-click "unstaged/files/#0"
+click "tree files/#3"
 key menu
 frames 3
 shot {shot}-menu.png
 click "files menu/discard"
 frames 4
-expect "discard/discard files/#0/ticked" checked
+expect "discard/go" enabled
 click "discard/go"
 frames 6
 value "operation" 0

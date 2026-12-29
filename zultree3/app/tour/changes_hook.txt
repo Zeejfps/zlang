@@ -25,7 +25,6 @@ frames 2
 click "commit"
 frames 8
 text "commit title" ""
-value "staged/title" 0
 # The notice that it failed is gone, and what the hook said is there to read.
 expect "#2/details"
 expect "details"

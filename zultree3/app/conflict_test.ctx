@@ -54,7 +54,7 @@ namespace zultree3_tests {
         let sides = git::SideTexts{ ours = "", theirs = "", .. }
         let mut doc = diffview::make_diff_doc{ heap = &h, path = "a.txt", old_path = "" }
         try zultree3::read_conflict_text{ &of, text = CONFLICTED, sides, kept, file = 5 }
-        try zultree3::fill_conflict_doc{ doc = &doc, of, text = CONFLICTED }
+        try zultree3::fill_conflict_doc{ doc = &doc, of, text = CONFLICTED, before = null }
         @require(&t, doc.has_text and doc.hunks.len == 2 and doc.lines.len == 4)
         let hunks = list::items{ list = doc.hunks }
         @expect(&t, hunks[0].old_start == 3 and hunks[0].old_count == 1 and hunks[0].new_start == 3 and hunks[0].new_count == 2)
@@ -69,7 +69,7 @@ namespace zultree3_tests {
         // Once taken its lines are no change.
         try zultree3::keep_pick{ &kept, pick = zultree3::KeptPick{ repo = 1, file = 5, clash = list::items{ list = of.keys }[0], pick = git::Pick::ours } }
         try zultree3::read_conflict_text{ &of, text = CONFLICTED, sides, kept, file = 5 }
-        try zultree3::fill_conflict_doc{ doc = &doc, of, text = CONFLICTED }
+        try zultree3::fill_conflict_doc{ doc = &doc, of, text = CONFLICTED, before = null }
         @expect(&t, doc.lines.len == 2 and doc.added == 1 and doc.removed == 0 and doc.has_text)
         diffview::free_diff_doc{ &doc }
     }

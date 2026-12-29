@@ -57,8 +57,6 @@ tab-repos = Repos
 tab-branches = Branches
 tab-history = History
 tab-changes = Changes
-tab-commit = Commit
-tab-diff = Diff
 dock-empty = Every tab is closed
 dock-empty-hint = Bring them back from the View menu.
 
@@ -854,23 +852,19 @@ commit-gone = The commit isn't there
 # The heading of the files the commit changed.
 # @arg count: i64
 commit-files = Changes ({ $count })
-commit-no-files = No files changed
 files-toggle = Toggle list / tree view
+files-fold = Fold all files
+files-unfold = Unfold all files
 # Before the commit's whole hash.
 commit-hash = Commit:
 # Before its parents' hashes.
 commit-parents = Parents:
 commit-no-parents = (none)
+commit-go-parent = Go to this commit
 
 ## Changes.
-# @arg count: i64
-changes-unstaged = Unstaged ({ $count })
-# @arg count: i64
-changes-staged = Staged ({ $count })
 changes-none = Working tree clean
 changes-none-hint = Changes you make will appear here.
-changes-none-staged = Nothing staged yet
-changes-none-staged-hint = Stage changes to include them in your commit.
 changes-bare = A bare repository has no files to change
 changes-retry = Retry
 changes-stage = Stage
@@ -881,7 +875,6 @@ changes-discard-selected = Discard selected changes
 changes-stage-all = Stage All
 changes-unstage-all = Unstage All
 changes-discard-all = Discard All…
-changes-view = View in Diff
 # The keys' own names for what they do to the files selected.
 command-move-files = Stage or unstage the selected files
 command-discard-files = Discard the selected files
@@ -927,6 +920,10 @@ files-open-folder = Open Containing Folder
 files-open-terminal = Open in Terminal
 
 ## The commit box.
+# @arg count: i64
+# @arg total: i64
+staged-some = { $count } of { $total } files staged
+staged-all = All files staged
 commit-title-hint = Commit title
 commit-body-hint = Commit description
 commit-amend = Amend
@@ -1004,23 +1001,18 @@ discard-in-the-way = Something else is where { $path } goes, so that file was le
 discard-not-thrown = { $path } couldn't be moved to the trash, so nothing after it was discarded.
 
 ## Diff.
-diff-none = Select a file to view diff.
 diff-failed = Git couldn't read this diff
 diff-preview = Toggle preview
-diff-open-tab = Open in its own tab
 diff-lfs = Git LFS
 diff-find = Find
 diff-blanks = Ignore whitespace
-# @arg old: []u8
-# @arg new: []u8
-diff-renamed = Renamed: { $old } → { $new }
-# @arg old: []u8
-# @arg new: []u8
-diff-mode = Mode: { $old } → { $new }
+# Of the two modes in a file's header, in its tooltip.
+diff-mode = The file's mode has changed
 diff-stage-lines = Stage lines
 diff-unstage-lines = Unstage lines
 diff-discard-lines = Discard lines
 diff-no-patch = This file can't be staged by hunk
+part-taken-out = Its deletion is staged, and it is there all the same: stage or unstage the whole file
 diff-no-patch-blanks = The diff leaves whitespace out. Turn Ignore whitespace off first.
 patch-no-match = The file has changed since this diff was read, so nothing was done. The diff is read again.
 diff-nothing = No textual changes
@@ -1103,10 +1095,6 @@ conflict-large = This file is too long to show
 conflict-module = The submodule is at { $mine } or at { $theirs }
 conflict-link = A link, to one place or the other
 
-# Which diff of a file a tab shows, in its tooltip.
-diff-of-unstaged = not staged
-diff-of-staged = staged
-diff-of-conflict = in conflict
 
 ## The titles of the system's folder picker.
 pick-open = Open a repository

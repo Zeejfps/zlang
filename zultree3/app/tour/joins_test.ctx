@@ -339,7 +339,7 @@ namespace tour_tests {
         let light: [2][]u8 = ["--theme", "light"]
         let dark_large: [6][]u8 = ["--theme", "dark", "--scale", "1.5", "--size", "1100x700"]
         let light_large: [6][]u8 = ["--theme", "light", "--scale", "1.5", "--size", "1100x700"]
-        // Where the Diff tab is wide.
+        // Where the tab is wide.
         let wide: [4][]u8 = ["--theme", "dark", "--size", "1800x1000"]
         let looks: [5][][]u8 = [dark[..], light[..], dark_large[..], light_large[..], wide[..]]
         let mut runs: [5]?Running = [null; 5]

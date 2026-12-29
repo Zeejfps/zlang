@@ -1,7 +1,5 @@
-// What a view has picked, with its own copy of what names it, and the way back through the tabs one
-// was in. No window: picks_test.ctx tests it without one.
+// The way back through the tabs one was in. No window: trail_test.ctx tests it without one.
 //
-//   FilePick          a file
 //   Trail             the content tabs a repo was looked at in, for Back and Forward
 //   follow_trail      once a frame: the user is in this tab now
 //   step_trail        one back or one forward
@@ -9,35 +7,6 @@
 use std::{heap, list}
 
 namespace zultree3 {
-    // A path is from the repository's top folder; `from` is a renamed file's before.
-    struct PickedFile { source: git::Source, path: []u8, from: ?[]u8 }
-
-    struct FilePick { keep: work::Keep, file: ?PickedFile = null }
-
-    fn make_file_pick { heap: *mut heap::Heap } -> FilePick { return FilePick{ keep = work::make_keep{ heap }, .. } }
-
-    fn free_file_pick { mut pick: FilePick } {
-        work::free_keep{ keep = &pick.keep }
-        pick.file = null
-    }
-
-    // `file` may be of the pick's own texts. Without the memory for it no file is picked.
-    fn set_file { mut pick: FilePick, file: ?PickedFile } {
-        if pick.file == file { return }
-        let mut keep = work::make_keep{ heap = pick.keep.heap }
-        let own = keep_file{ keep = &keep, file } iferr null
-        work::free_keep{ keep = &pick.keep }
-        pick.keep = keep
-        pick.file = own
-    }
-
-    fn keep_file { keep: *mut work::Keep, file: ?PickedFile } -> !?PickedFile {
-        let f = file ifnull { return null }
-        return PickedFile{ source = f.source, path = try work::keep_text{ keep, text = f.path }, from = try work::keep_from{ keep, from = f.from } }
-    }
-
-    // ---- the trail
-
     // `here` is the tab the user is in, 0 before there is one; the tabs before it, the last one last,
     // and those that Back came from.
     struct Trail { here: u64 = 0, back: list::List(u64, heap::Heap), forward: list::List(u64, heap::Heap) }

@@ -20,14 +20,14 @@ text "operation" "Rebase in progress"
 value "operation" 1
 click "dismiss"
 frames 2
-click "unstaged/files/#0"
+click "tree files/#0"
 frames 5
-text "conflict/mine" main
-text "conflict/theirs" side
+text "a.txt/conflict/mine" main
+text "a.txt/conflict/theirs" side
 shot {shot}.png
-click "titles/#0/both"
+click "a.txt/titles/#0/Take both"
 frames 3
-click "conflict/resolve"
+click "a.txt/conflict/resolve"
 frames 6
 value "operation" 0
 click "continue"
@@ -37,7 +37,7 @@ shot {shot}-again.png
 click "dismiss"
 frames 2
 # By the files' menu, without looking.
-click "unstaged/files/#0"
+click "tree files/#0"
 key menu
 frames 3
 shot {shot}-files-menu.png
@@ -46,6 +46,5 @@ frames 6
 value "operation" 0
 click "continue"
 frames 8
-value "unstaged/title" 1
-value "staged/title" 0
+text "staged" "0 of 1 files staged"
 expect "amend"

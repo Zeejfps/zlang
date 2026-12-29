@@ -1,4 +1,4 @@
-# Nothing is waited for but what the test holds it at.
+# Nothing is waited for but what the test holds it at, so each step says what it needs.
 await "status branch" main
 wait 5
 click "repos/#1"
@@ -6,9 +6,11 @@ frames 2
 key menu
 frames 2
 click "repo menu/new worktree"
-frames 5
-key enter
+await "add worktree/worktree name" "it-worktree"
 frames 2
+expect "add worktree/go" enabled
+click "add worktree/go"
+await "add worktree/status" "Creating"
 shot {root}/hold.png
 frames 2
 key escape

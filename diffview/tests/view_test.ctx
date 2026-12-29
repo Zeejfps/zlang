@@ -15,13 +15,32 @@ namespace diffview_tests {
     const DROP: u32 = 8
     const VIEW_ACTIONS: [2]diffview::DiffAction = [diffview::DiffAction{ id = STAGE, label = "Stage", .. }, diffview::DiffAction{ id = DROP, label = "Discard", danger = true, .. }]
 
-    struct ViewScene { doc: diffview::DiffDoc, shape: diffview::DiffShape = diffview::DiffShape{ .. }, can_open: bool = false, ask: diffview::DiffAsk = diffview::DiffAsk::none }
+    // One file, as wide as the view: its rows begin at the view's top, under its header.
+    // `doc` is the stack's, null before it was given. `gives`: the file's text, once it is wanted. `texts`: how
+    // often it was.
+    struct ViewScene {
+        heap: *mut heap::Heap, stack: diffview::FileStack, doc: *mut diffview::DiffDoc, waits: bool = true, shape: diffview::DiffShape = diffview::DiffShape{ .. }, can_open: bool = false, wanted: bool = false, ask: diffview::StackAsk = diffview::StackAsk::none,
+    }
+
+    const VIEW_FILE: [1]diffview::ChangeFile = [diffview::ChangeFile{ path = "a.rs", .. }]
 
     fn show_view_scene { mut ui: ui::Ui, mut s: ViewScene } {
-        let ask = diffview::show_diff{ &ui, id = "diff", doc = &s.doc, opts = diffview::DiffOpts{ shape = s.shape, can_open = s.can_open, hunk_actions = VIEW_ACTIONS[..], line_actions = VIEW_ACTIONS[..], .. } }
+        let opts = diffview::StackOpts{ shape = s.shape, can_open = s.can_open, hunk_actions = VIEW_ACTIONS[..], line_actions = VIEW_ACTIONS[..], look = diffview::StackLook{ margin = 0.0, gap = 0.0, header = 28.0, .. }, .. }
+        let mut frame = diffview::begin_file_stack{ &ui, id = "diff", stack = &s.stack, version = 1, files = VIEW_FILE[..], opts, head = diffview::measure_no_head }
+        let ask = diffview::end_file_stack{ &ui, stack = &s.stack, &frame }
+        s.wanted = false
+        for w in diffview::list_wanted{ stack = s.stack } { if w.text and not s.doc.has_text { s.wanted = true } }
+        if s.waits {
+            s.waits = false
+            diffview::put_file_diff{ stack = &s.stack, path = "a.rs", doc = s.doc } iferr {}
+        }
         if ask is none { return }
         s.ask = ask
     }
+
+    fn ends_with { s: []u8, with: []u8 } -> bool { return s.len >= with.len and s[s.len - with.len..] == with }
+
+    fn free_view_scene { mut s: ViewScene } { diffview::free_file_stack{ stack = &s.stack } }
 
     struct ViewRig { ui: ui::Ui, d: ui_test::Driver }
 
@@ -35,7 +54,9 @@ namespace diffview_tests {
 
     fn step_view { mut rig: ViewRig, mut s: ViewScene, count: u32 } { ui_test::step_frames{ d = &rig.d, ui = &rig.ui, show = show_view_scene{ &s, _ }, count } }
 
-    fn make_view_scene { heap: *mut heap::Heap, text: []u8 } -> !ViewScene { return ViewScene{ doc = try read_doc{ heap, path = "a.rs", text }, .. } }
+    fn make_view_scene { heap: *mut heap::Heap, text: []u8 } -> !ViewScene { return try make_scene_of{ heap, doc = try read_doc{ heap, path = "a.rs", text } } }
+
+    fn make_scene_of { heap: *mut heap::Heap, doc: diffview::DiffDoc } -> !ViewScene { return ViewScene{ heap, stack = diffview::make_file_stack{ heap }, doc = try std::alloc::new(diffview::DiffDoc, heap::Heap){ realloc = heap::alloc, heap, value = doc }, .. } }
 
     // The pixel in the middle of row `row`, down.
     fn get_row_middle { s: ViewScene, row: usize } -> i32 { return list::items{ list = s.doc.view.rows }[row].y - s.doc.view.y + s.doc.view.line_h / 2 }
@@ -59,7 +80,7 @@ namespace diffview_tests {
 
     // Whether exactly these lines of the hunks are picked.
     fn has_picks { s: ViewScene, lines: []u32 } -> bool {
-        for l in lines { if not diffview::is_line_picked{ doc = s.doc, line = l } { return false } }
+        for l in lines { if not diffview::is_line_picked{ doc = s.doc.*, line = l } { return false } }
         return s.doc.picks.count == lines.len
     }
 
@@ -83,13 +104,13 @@ namespace diffview_tests {
         s.can_open = true
         let mut rig = try make_view_rig{ &arena, heap = &h, &s, dark, scale, width = 900, height = 420 }
         // A line picked, and its actions.
-        diffview::pick_line{ doc = &s.doc, line = 1, picked = true }
+        diffview::pick_line{ doc = s.doc, line = 1, picked = true }
         step_view{ rig = &rig, &s, count = 1 }
         let mut sink = ui_rec::make_sink{ bytes = dump.out }
         try write_frame{ &sink, ui = rig.ui, name = "a line picked" }
         @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name, actual = ui_rec::get_text{ sink }, scratch = dump.scratch })
         @expect(&t, rig.d.unclean == 0 and sink.lost == 0)
-        diffview::free_diff_doc{ doc = &s.doc }
+        free_view_scene{ &s }
     }
 
     #test
@@ -126,8 +147,8 @@ namespace diffview_tests {
         // The hunk under the pointer: its own actions, in its header.
         _ = ui_test::move_pointer{ ui = &rig.ui, x = 400, y = get_row_middle{ s, row = 10 } }
         step_view{ rig = &rig, &s, count = 2 }
-        @expect(&t, not has_node{ ui = rig.ui, path = "diff/#0/Discard" })
-        @expect(&t, click_view{ rig = &rig, &s, path = "diff/#1/Discard" })
+        @expect(&t, not has_node{ ui = rig.ui, path = "a.rs/#0/Discard" })
+        @expect(&t, click_view{ rig = &rig, &s, path = "a.rs/#1/Discard" })
         @expect(&t, s.ask is action{ id == DROP })
         if s.ask is action{ pick } { if pick is hunk{ hunk } { @expect(&t, hunk == 1) } else { @expect(&t, false) } }
         // Side by side, each gutter picks its own.
@@ -138,7 +159,7 @@ namespace diffview_tests {
         drag_rows{ rig = &rig, &s, x = 360, x_to = 360, from = 1, to = 4, mods = 0 }
         @expect(&t, has_picks{ s, lines = [3, 4, 5] })
         @expect(&t, rig.d.unclean == 0)
-        diffview::free_diff_doc{ doc = &s.doc }
+        free_view_scene{ &s }
     }
 
     #test
@@ -164,7 +185,7 @@ namespace diffview_tests {
         drag_rows{ rig = &rig, &s, x = 100, x_to = 200, from = 1, to = 2, mods = 0 }
         @expect(&t, ui::has_selection{ select = s.doc.view.select[0] } and not ui::has_selection{ select = s.doc.view.select[1] })
         @expect(&t, rig.d.unclean == 0)
-        diffview::free_diff_doc{ doc = &s.doc }
+        free_view_scene{ &s }
     }
 
     #test
@@ -174,26 +195,25 @@ namespace diffview_tests {
         let mut s = try make_view_scene{ heap = &h, text = GAP_DIFF }
         let mut rig = try make_view_rig{ &arena, heap = &h, &s, dark = true, scale = 1.0, width = 700, height = 400 }
         // A program that cannot give the text: nothing to open them.
-        @expect(&t, not has_node{ ui = rig.ui, path = "diff/#1/all" })
+        @expect(&t, not has_node{ ui = rig.ui, path = "a.rs/#1/all" })
         s.can_open = true
         step_view{ rig = &rig, &s, count = 2 }
-        @expect(&t, not has_node{ ui = rig.ui, path = "diff/#0/down" } and has_node{ ui = rig.ui, path = "diff/#1/up" })
-        @expect(&t, click_view{ rig = &rig, &s, path = "diff/#1/up" })
-        @expect(&t, s.ask is text)
-        s.ask = diffview::DiffAsk::none
+        @expect(&t, not has_node{ ui = rig.ui, path = "a.rs/#0/down" } and has_node{ ui = rig.ui, path = "a.rs/#1/up" })
+        @expect(&t, click_view{ rig = &rig, &s, path = "a.rs/#1/up" })
+        @expect(&t, s.wanted)
         let before = s.doc.view.rows.len
-        @expect(&t, try diffview::set_new_text{ doc = &s.doc, text = try write_gap_text{ heap = &h } })
+        @expect(&t, try diffview::set_new_text{ doc = s.doc, text = try write_gap_text{ heap = &h } })
         step_view{ rig = &rig, &s, count = 2 }
         // The lines asked for, and the header of what is after the last hunk; asked once.
-        @expect(&t, s.doc.view.rows.len == before + 20 + 1 and s.ask is none)
-        @expect(&t, click_view{ rig = &rig, &s, path = "diff/#0/all" })
-        @expect(&t, not has_node{ ui = rig.ui, path = "diff/#0/all" } and s.doc.view.rows.len == before + 20 + 2)
+        @expect(&t, s.doc.view.rows.len == before + 20 + 1 and not s.wanted)
+        @expect(&t, click_view{ rig = &rig, &s, path = "a.rs/#0/all" })
+        @expect(&t, not has_node{ ui = rig.ui, path = "a.rs/#0/all" } and s.doc.view.rows.len == before + 20 + 2)
         // The whole file: no headers.
         s.shape.whole = true
         step_view{ rig = &rig, &s, count = 2 }
         @expect(&t, s.doc.view.rows.len == 42)
         @expect(&t, rig.d.unclean == 0)
-        diffview::free_diff_doc{ doc = &s.doc }
+        free_view_scene{ &s }
     }
 
     // `count` lines, every third pair changed, in hunks of 30.
@@ -225,10 +245,13 @@ namespace diffview_tests {
             // Laid out once for its place on the screen, however it scrolls; coloured as far as it was seen.
             @expect(&t, s.doc.view.layouts == laid and laid <= 2 and rig.d.unclean == 0)
             @expect(&t, list::items{ list = s.doc.hunks }[0].started and not list::items{ list = s.doc.hunks }[s.doc.hunks.len - 1].started)
-            diffview::free_diff_doc{ doc = &s.doc }
+            free_view_scene{ &s }
         }
         @expect(&t, cmds[1] <= cmds[0] + 4)
     }
+
+    // The first line under the file's header, which is held at the view's top.
+    fn note_first_line { s: ViewScene } -> ?diffview::TopLine { return diffview::note_line_at{ doc = s.doc.*, y = s.doc.view.y + s.stack.measures.header } }
 
     #test
     fn the_first_line_in_view_stays_through_a_change_of_shape { mut t: Test, mut mem: Mem } -> ! {
@@ -238,17 +261,17 @@ namespace diffview_tests {
         let mut rig = try make_view_rig{ &arena, heap = &h, &s, dark = true, scale = 1.5, width = 700, height = 400 }
         // The changes, one after another.
         for _ in 0..25 {
-            _ = diffview::go_to_change{ doc = &s.doc, step = 1 }
+            diffview::go_to_next_change{ stack = &s.stack, step = 1 }
             step_view{ rig = &rig, &s, count = 2 }
         }
-        let top = diffview::note_top{ doc = s.doc } ifnull { @panic("no line in view") }
+        let top = note_first_line{ s } ifnull { @panic("no line in view") }
         @expect(&t, top.line > 30)
         for shape in [diffview::DiffShape{ split = true, .. }, diffview::DiffShape{ split = true, wrap = true, .. }, diffview::DiffShape{ wrap = true, .. }, diffview::DiffShape{ .. }] {
             s.shape = shape
             step_view{ rig = &rig, &s, count = 3 }
-            let now = diffview::note_top{ doc = s.doc } ifnull { @panic("no line in view") }
+            let now = note_first_line{ s } ifnull { @panic("no line in view") }
             // Side by side a changed line is beside its pair.
-            let l = diffview::get_line{ doc = s.doc, line = top.line }
+            let l = diffview::get_line{ doc = s.doc.*, line = top.line }
             @expect(&t, now.line == top.line or now.line == l.pair)
         }
         // Back through them, by the key.
@@ -262,10 +285,12 @@ namespace diffview_tests {
         tap_view{ rig = &rig, &s, key = ui::Key::up, mods = ui::MOD_ALT }
         @expect(&t, s.doc.view.y < y and s.doc.view.y > y - s.doc.view.line_h * 8)
         tap_view{ rig = &rig, &s, key = ui::Key::home, mods = 0 }
-        @expect(&t, s.doc.view.y == 0)
+        @expect(&t, s.stack.y == 0)
         @expect(&t, rig.d.unclean == 0)
-        diffview::free_diff_doc{ doc = &s.doc }
+        free_view_scene{ &s }
     }
+
+    fn get_now { s: ViewScene } -> ?u32 { return if let now = s.stack.find_now { now.at } else { null } }
 
     #test
     fn the_find_bar_goes_from_place_to_place { mut t: Test, mut mem: Mem } -> ! {
@@ -273,26 +298,26 @@ namespace diffview_tests {
         let mut h = heap::new{ &mem }
         let mut s = try make_long_scene{ heap = &h, count = 900 }
         let mut rig = try make_view_rig{ &arena, heap = &h, &s, dark = true, scale = 1.0, width = 700, height = 400 }
-        diffview::open_find{ doc = &s.doc }
+        diffview::open_stack_find{ stack = &s.stack }
         step_view{ rig = &rig, &s, count = 2 }
         _ = ui_test::type_text{ ui = &rig.ui, text = "NEW = 7" }
         step_view{ rig = &rig, &s, count = 3 }
         // One in each of the thirty hunks.
-        @expect(&t, s.doc.find.found.len == 30 and s.doc.find.now == 0)
+        @expect(&t, s.doc.find.found.len == 30 and get_now{ s } == 0)
         tap_view{ rig = &rig, &s, key = ui::Key::enter, mods = 0 }
         tap_view{ rig = &rig, &s, key = ui::Key::enter, mods = 0 }
-        @expect(&t, s.doc.find.now == 2)
+        @expect(&t, get_now{ s } == 2)
         let found = list::items{ list = s.doc.find.found }[2]
         let row = list::items{ list = s.doc.view.rows }[found.row]
         @expect(&t, row.y > s.doc.view.y and row.y < s.doc.view.y + s.doc.view.view_h)
         for _ in 0..3 { tap_view{ rig = &rig, &s, key = ui::Key::enter, mods = ui::MOD_SHIFT } }
-        @expect(&t, s.doc.find.now == 29)
+        @expect(&t, get_now{ s } == 29)
         tap_view{ rig = &rig, &s, key = ui::Key::escape, mods = 0 }
         @expect(&t, not s.doc.find.open and s.doc.find.found.len == 0 and not has_node{ ui = rig.ui, path = "find/close" })
         // The view has the keys again.
         tap_view{ rig = &rig, &s, key = ui::Key::f, mods = ui::MOD_CTRL }
         @expect(&t, s.doc.find.open and rig.d.unclean == 0)
-        diffview::free_diff_doc{ doc = &s.doc }
+        free_view_scene{ &s }
     }
 
     // No lines, no file, a file of one empty line, a line of a megabyte: each a frame like any other, in
@@ -311,12 +336,12 @@ namespace diffview_tests {
                 let mut rig = try make_view_rig{ &arena, heap = &h, &s, dark = true, scale = 1.25, width, height = 200 }
                 for shape in [diffview::DiffShape{ split = true, .. }, diffview::DiffShape{ whole = true, .. }, diffview::DiffShape{ wrap = width > 100, .. }] {
                     s.shape = shape
-                    _ = diffview::go_to_change{ doc = &s.doc, step = 1 }
+                    diffview::go_to_next_change{ stack = &s.stack, step = 1 }
                     step_view{ rig = &rig, &s, count = 3 }
                 }
                 @expect(&t, rig.d.unclean == 0)
             }
-            diffview::free_diff_doc{ doc = &s.doc }
+            free_view_scene{ &s }
         }
     }
 }

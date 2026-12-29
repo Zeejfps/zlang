@@ -1,84 +1,69 @@
-// The files Changes lists, not staged and staged: git's status, and over it what the user has asked
-// for since (FileMove), so that a file is on its other side in the next frame. No window:
-// change_lists_test.ctx tests it without one.
+// The files Changes lists, each once, compared with the last commit and with a box for what is staged of it:
+// git's status, and over it what the user has asked for since (FileMove), so that a box is as it was pressed in
+// the next frame. No window: change_lists_test.ctx tests it without one.
 //
-//   ChangeLists, follow_lists     the two sides, made again when the status or the moves are others
+//   ChangeLists, follow_lists     the files, made again when the status or the moves are others
 //   add_move, end_move            an action was asked for; it has ended
-//   find_next_file                where the selection goes when its files have moved
 //
 // A move is put over whatever status is known until its action has ended, and then until a status read
-// after that is there. One whose action failed goes at once, and the files are back where they were.
+// after that is there. One whose action failed goes at once, and the files are back as they were.
+//
+// While the last commit is amended the boxes say what the commit made again would have: its own files are in the
+// list too, and are compared with what they were before it.
 
 use std::{heap, list, map}
 
 namespace zultree3 {
-    const UNSTAGED: usize = 0
-    const STAGED: usize = 1
-
-    // `status` is how it looks here, and `source` which diff it has: that of a file that is on its way
-    // is git's still.
-    struct ListedFile { path: []u8, from: ?[]u8 = null, status: diffview::FileStatus, source: git::Source, submodule: bool = false, mode_only: bool = false }
+    // `status` is what became of it since the last commit, and `source` which diff it has. `loose`: what became
+    // of the part that isn't staged, null where all is; `loose_from`: its path before, renamed by that. `base`:
+    // what taking it back out of the index puts there. `made`: the last commit hasn't it.
+    struct ListedFile {
+        path: []u8, from: ?[]u8 = null, status: diffview::FileStatus, source: git::Source = git::Source::uncommitted, check: diffview::Check = diffview::Check::off,
+        loose: ?diffview::FileStatus = null, loose_from: ?[]u8 = null, kept: git::Kept = git::Kept::there, base: git::Base = git::Base::head, made: bool = false,
+        submodule: bool = false, mode_only: bool = false, binary: bool = false, added: u64 = 0, removed: u64 = 0,
+    }
 
     // What became of the files.
     //
-    //   stage, unstage               they are on the other side
-    //   stage_part, unstage_part     some of their lines are, and the files on both
-    //   discard                      they are as they were
-    //   resolve                      those in conflict aren't any more; how they are staged git has to say
+    //   stage, unstage               their boxes are on, or off
+    //   stage_part, unstage_part     some of their lines are staged
+    //   discard                      what wasn't staged of them is gone
+    //   resolve                      those in conflict aren't any more: they are staged as they are
     //   commit                       nothing is staged any more
     enum MoveKind: u8 { stage, unstage, stage_part, unstage_part, discard, resolve, commit }
 
     // `ended`: its action has, when the status and the amended commit's files were of these versions.
     struct FileMove { ticket: u64, kind: MoveKind, keep: work::Keep, paths: [][]u8, ended: bool = false, status: u64 = 0, amend: u64 = 0 }
 
-    // What git said, copied: `text` holds the paths.
-    struct Known { text: git::Text, files: [2]list::List(ListedFile, heap::Heap) }
-
-    struct ChangeSide {
-        whole: list::List(ListedFile, heap::Heap),
-        files: list::List(diffview::ChangeFile, heap::Heap),    // the same, as they are drawn
-        tree: diffview::ChangeTree,
-    }
-
     // Versions, and whether that is being read again.
     struct SeenAt { status: u64 = 0, status_again: bool = false, amend: u64 = 0, amend_again: bool = false }
 
     struct ListsOf { status: u64 = 0, amend: u64 = 0, tree: bool = false, moves: u64 = 0 }
 
+    // `known`: as git said, its paths in `text`, and in `amended` those of the last commit. `whole`: with the moves over it, and `files` the same as it is
+    // drawn. How many of them are in conflict, have something staged (`staged`), and are staged whole (`done`).
     struct ChangeLists {
         heap: *mut heap::Heap,
-        known: Known, amended: Known,
-        sides: [2]ChangeSide,
+        text: git::Text, amended: git::Text, known: list::List(ListedFile, heap::Heap),
+        whole: list::List(ListedFile, heap::Heap), files: list::List(diffview::ChangeFile, heap::Heap),
+        tree: diffview::ChangeTree,
         moves: list::List(FileMove, heap::Heap), moves_version: u64 = 0,
         of: ListsOf = ListsOf{ .. }, version: u64 = 0,
-        conflicts: usize = 0,
-    }
-
-    fn make_known { heap: *mut heap::Heap } -> Known {
-        return Known{ text = git::make_text{ heap }, files = [list::new(ListedFile){ realloc = heap::alloc, heap }, list::new(ListedFile){ realloc = heap::alloc, heap }] }
-    }
-
-    fn free_known { mut known: Known } {
-        list::free{ list = &known.text }
-        for &files in known.files { list::free{ list = &files } }
-    }
-
-    fn make_change_side { heap: *mut heap::Heap } -> ChangeSide {
-        return ChangeSide{ whole = list::new(ListedFile){ realloc = heap::alloc, heap }, files = list::new(diffview::ChangeFile){ realloc = heap::alloc, heap }, tree = diffview::make_change_tree{ heap } }
+        conflicts: usize = 0, staged: usize = 0, done: usize = 0,
     }
 
     fn make_change_lists { heap: *mut heap::Heap } -> ChangeLists {
-        return ChangeLists{ heap, known = make_known{ heap }, amended = make_known{ heap }, sides = [make_change_side{ heap }, make_change_side{ heap }], moves = list::new(FileMove){ realloc = heap::alloc, heap }, .. }
+        return ChangeLists{ heap, text = git::make_text{ heap }, amended = git::make_text{ heap }, known = list::new(ListedFile){ realloc = heap::alloc, heap }, whole = list::new(ListedFile){ realloc = heap::alloc, heap },
+            files = list::new(diffview::ChangeFile){ realloc = heap::alloc, heap }, tree = diffview::make_change_tree{ heap }, moves = list::new(FileMove){ realloc = heap::alloc, heap }, .. }
     }
 
     fn free_change_lists { mut lists: ChangeLists } {
-        free_known{ known = &lists.known }
-        free_known{ known = &lists.amended }
-        for &side in lists.sides {
-            list::free{ list = &side.whole }
-            list::free{ list = &side.files }
-            diffview::free_change_tree{ tree = &side.tree }
-        }
+        list::free{ list = &lists.text }
+        list::free{ list = &lists.amended }
+        list::free{ list = &lists.known }
+        list::free{ list = &lists.whole }
+        list::free{ list = &lists.files }
+        diffview::free_change_tree{ tree = &lists.tree }
         for &m in list::items{ list = lists.moves } { work::free_keep{ keep = &m.keep } }
         list::free{ list = &lists.moves }
     }
@@ -136,206 +121,190 @@ namespace zultree3 {
         }
     }
 
-    // ---- the lists
+    // ---- the list
 
-    // The two sides as they are to be shown: whether they are others than before. `amend`: the files the
-    // last commit would have, made again, which are then the staged ones. `tree`: they are shown as one,
-    // whose order they come in.
+    // The files as they are to be shown: whether they are others than before. `amend`: the files the last commit
+    // would have, made again; `head`: that commit. `tree`: they are shown as one, whose order they come in.
     fn follow_lists { mut lists: ChangeLists, status: *git::Status, amend: ?git::Amend, head: ?git::Oid, seen: SeenAt, tree: bool } -> !bool {
         drop_old_moves{ &lists, seen, amending = amend != null }
         let of = ListsOf{ status = seen.status, amend = if amend != null { seen.amend } else { 0 }, tree, moves = lists.moves_version }
         if lists.of == of and lists.version > 0 { return false }
         if lists.of.status != of.status or lists.of.tree != tree or lists.of.amend != of.amend or lists.version == 0 {
-            try read_known{ known = &lists.known, status }
-            for &files in lists.known.files { try sort_listed{ heap = lists.heap, &files, tree } }
-            if let a = amend {
-                try read_amended{ known = &lists.amended, amend = a, staged = list::items{ list = lists.known.files[STAGED] }, head }
-                try sort_listed{ heap = lists.heap, files = &lists.amended.files[STAGED], tree }
-            }
+            try read_known{ &lists, status }
+            if let a = amend { try add_amended{ &lists, amend = a, head } }
+            try sort_listed{ heap = lists.heap, files = &lists.known, tree }
         }
         lists.of = of
         lists.version = lists.version + 1
-        for k in 0..2 {
-            let from = if k == STAGED and amend != null { lists.amended.files[k] } else { lists.known.files[k] }
-            let into = &lists.sides[k].whole
-            list::clear{ list = into }
-            try list::reserve{ list = into, extra = from.len }
-            for f in list::items{ list = from } { try list::push{ list = into, item = f } }
-        }
+        list::clear{ list = &lists.whole }
+        try list::reserve{ list = &lists.whole, extra = lists.known.len }
+        for f in list::items{ list = lists.known } { try list::push{ list = &lists.whole, item = f } }
         if lists.moves.len > 0 {
-            for m in list::items{ list = lists.moves } { try apply_move{ heap = lists.heap, sides = &lists.sides, kind = m.kind, paths = m.paths } }
-            for &side in lists.sides { try sort_listed{ heap = lists.heap, files = &side.whole, tree } }
+            for m in list::items{ list = lists.moves } { try apply_move{ files = &lists.whole, kind = m.kind, paths = m.paths } }
+            try sort_listed{ heap = lists.heap, files = &lists.whole, tree }
         }
         lists.conflicts = 0
-        for f in list::items{ list = lists.sides[UNSTAGED].whole } { if f.status == diffview::FileStatus::conflicted { lists.conflicts = lists.conflicts + 1 } }
-        for &side in lists.sides {
-            list::clear{ list = &side.files }
-            for f in list::items{ list = side.whole } { try list::push{ list = &side.files, item = diffview::ChangeFile{ path = f.path, from = f.from ifnull "", submodule = f.submodule, status = f.status, mode_only = f.mode_only, .. } } }
+        lists.staged = 0
+        lists.done = 0
+        list::clear{ list = &lists.files }
+        for f in list::items{ list = lists.whole } {
+            if f.status == diffview::FileStatus::conflicted { lists.conflicts = lists.conflicts + 1 }
+            if f.check == diffview::Check::on { lists.done = lists.done + 1 }
+            if f.check == diffview::Check::on or f.check == diffview::Check::part { lists.staged = lists.staged + 1 }
+            try list::push{ list = &lists.files, item = diffview::ChangeFile{ path = f.path, from = f.from ifnull "", submodule = f.submodule, status = f.status, mode_only = f.mode_only, binary = f.binary, added = f.added, removed = f.removed, check = f.check } }
         }
         return true
     }
 
-    fn get_change_rows_from { lists: ChangeLists, side: usize } -> diffview::RowsFrom {
-        let n = lists.sides[side].files.len
-        return diffview::RowsFrom{ version = lists.version, files = n, count = @as(u64, n), tree = lists.of.tree }
+    fn get_change_rows_from { lists: ChangeLists } -> diffview::RowsFrom {
+        return diffview::RowsFrom{ version = lists.version, files = lists.files.len, count = @as(u64, lists.files.len), tree = lists.of.tree }
     }
 
-    fn copy_text_into { mut known: Known, text: git::Text } -> ! {
-        list::clear{ list = &known.text }
-        for &files in known.files { list::clear{ list = &files } }
-        _ = try git::add_text{ text = &known.text, bytes = list::items{ list = text } }
-    }
-
-    fn read_known { mut known: Known, status: *git::Status } -> ! {
-        try copy_text_into{ &known, text = status.text }
-        for c in list::items{ list = status.conflicts } { try list::push{ list = &known.files[UNSTAGED], item = ListedFile{ path = git::view{ text = known.text, span = c.path }, status = diffview::FileStatus::conflicted, source = git::Source::conflicted{ stage = git::Stage::ours }, .. } } }
-        for f in list::items{ list = status.unstaged } { try list::push{ list = &known.files[UNSTAGED], item = list_file{ text = known.text, file = f, source = if f.change is untracked { git::Source::untracked } else { git::Source::unstaged } } } }
-        for f in list::items{ list = status.staged } { try list::push{ list = &known.files[STAGED], item = list_file{ text = known.text, file = f, source = git::Source::staged } } }
-    }
-
-    // A file only the commit itself has shows what the commit did to it; one that is staged too, what is
-    // staged.
-    fn read_amended { mut known: Known, amend: git::Amend, staged: []ListedFile, head: ?git::Oid } -> ! {
-        try copy_text_into{ &known, text = amend.text }
-        let mut own = map::make([]u8, bool){ realloc = heap::alloc, heap = known.text.heap }
-        defer map::free{ m = &own }
-        for f in staged { try map::put{ m = &own, key = f.path, value = true } }
-        for f in list::items{ list = amend.files } {
-            let path = git::view{ text = known.text, span = f.path }
-            let source = if map::has{ m = own, key = path } or head == null { git::Source::staged } else { git::Source::commit{ oid = head } }
-            try list::push{ list = &known.files[STAGED], item = list_file{ text = known.text, file = f, source } }
+    fn read_known { mut lists: ChangeLists, status: *git::Status } -> ! {
+        list::clear{ list = &lists.text }
+        list::clear{ list = &lists.known }
+        _ = try git::add_text{ text = &lists.text, bytes = list::items{ list = status.text } }
+        let heap = lists.heap
+        let mut all = list::new(git::Uncommitted){ realloc = heap::alloc, heap }
+        defer list::free{ list = &all }
+        try git::list_uncommitted{ status = status.*, into = &all }
+        let mut loose = map::make([]u8, usize){ realloc = heap::alloc, heap }
+        defer map::free{ m = &loose }
+        for f at i in list::items{ list = status.unstaged } { try map::put{ m = &loose, key = git::view{ text = lists.text, span = f.path }, value = i } }
+        for u in list::items{ list = all } {
+            let path = git::view{ text = lists.text, span = u.path }
+            let shown = to_change_file{ text = lists.text, file = git::File{ path = u.path, change = u.change, old_mode = u.old_mode, new_mode = u.new_mode, lines = u.lines, .. } }
+            let mut own = ListedFile{ path, from = if shown.from.len > 0 { shown.from } else { null }, status = shown.status, submodule = shown.submodule, binary = shown.binary, added = shown.added, removed = shown.removed, kept = u.kept, made = u.old_mode == 0,
+                mode_only = u.change is modified and u.old_mode != u.new_mode and u.lines is text{ added == 0, removed == 0 }, check = match u.staged { none => diffview::Check::off, part => diffview::Check::part, all => diffview::Check::on }, .. }
+            if u.conflicted {
+                own.status = diffview::FileStatus::conflicted
+                own.source = git::Source::conflicted{ stage = git::Stage::ours }
+                own.check = diffview::Check::none
+            } else if let i = map::get{ m = loose, key = path } {
+                let part = list::items{ list = status.unstaged }[i]
+                let of = to_change_file{ text = lists.text, file = part }
+                own.loose = of.status
+                own.loose_from = if of.from.len > 0 { of.from } else { null }
+            }
+            try list::push{ list = &lists.known, item = own }
         }
     }
 
-    fn list_file { text: git::Text, file: git::File, source: git::Source } -> ListedFile {
-        let f = to_change_file{ text, file }
-        return ListedFile{ path = f.path, from = get_path_before{ text, file }, status = f.status, source, submodule = git::is_submodule{ file }, mode_only = f.mode_only }
+    // The boxes for a commit that is made again as `amend`, of files compared with the one before it: what the
+    // commit alone has is in the list too, as the commit made it; so is what was taken out of it.
+    fn add_amended { mut lists: ChangeLists, amend: git::Amend, head: ?git::Oid } -> ! {
+        let oid = head ifnull { return }
+        let own = git::Source::commit{ oid }
+        let mut places = map::make([]u8, usize){ realloc = heap::alloc, heap = lists.heap }
+        defer map::free{ m = &places }
+        for f at i in list::items{ list = amend.files } { try map::put{ m = &places, key = git::view{ text = amend.text, span = f.path }, value = i } }
+        for &f in list::items{ list = lists.known } {
+            if f.check == diffview::Check::none { continue }
+            let staged = f.check != diffview::Check::off
+            f.base = if staged { git::Base::head } else { git::Base::parent }
+            if map::remove{ m = &places, key = f.path } != null {
+                f.check = if f.loose == null { diffview::Check::on } else { diffview::Check::part }
+            } else {
+                if staged { f.source = own }
+                f.check = diffview::Check::off
+            }
+        }
+        list::clear{ list = &lists.amended }
+        _ = try git::add_text{ text = &lists.amended, bytes = list::items{ list = amend.text } }
+        for file in list::items{ list = amend.files } {
+            if not map::has{ m = places, key = git::view{ text = amend.text, span = file.path } } { continue }
+            let shown = to_change_file{ text = lists.amended, file }
+            try list::push{ list = &lists.known, item = ListedFile{ path = shown.path, from = if shown.from.len > 0 { shown.from } else { null }, status = shown.status, source = own, check = diffview::Check::on, base = git::Base::parent,
+                submodule = shown.submodule, mode_only = shown.mode_only, binary = shown.binary, added = shown.added, removed = shown.removed, .. } }
+        }
     }
 
-    // ---- a move, over the lists
+    // ---- a move, over the list
 
     // Pure but for memory.
-    fn apply_move { heap: *mut heap::Heap, mut sides: [2]ChangeSide, kind: MoveKind, paths: [][]u8 } -> ! {
-        if kind == MoveKind::commit {
-            list::clear{ list = &sides[STAGED].whole }
-            return
-        }
+    fn apply_move { mut files: list::List(ListedFile, heap::Heap), kind: MoveKind, paths: [][]u8 } -> ! {
+        let heap = files.heap
         let mut moved = map::make([]u8, bool){ realloc = heap::alloc, heap }
         defer map::free{ m = &moved }
         for p in paths { try map::put{ m = &moved, key = p, value = true } }
-        if kind == MoveKind::resolve {
-            take_resolved{ files = &sides[UNSTAGED].whole, moved }
-            return
-        }
-        let from: usize = if kind == MoveKind::unstage or kind == MoveKind::unstage_part { STAGED } else { UNSTAGED }
-        let mut taken = list::new(ListedFile){ realloc = heap::alloc, heap }
-        defer list::free{ list = &taken }
-        let stays = kind == MoveKind::stage_part or kind == MoveKind::unstage_part
-        try take_moved{ files = &sides[from].whole, moved, taken = &taken, stays }
-        if kind == MoveKind::discard or taken.len == 0 { return }
-        let to = &sides[1 - from].whole
-        let mut there = map::make([]u8, usize){ realloc = heap::alloc, heap }
-        defer map::free{ m = &there }
-        for f at i in list::items{ list = to.* } { try map::put{ m = &there, key = f.path, value = i } }
-        let mut gone = false
-        for f in list::items{ list = taken } {
-            let at = map::get{ m = there, key = f.path }
-            let old: ?ListedFile = if let i = at { list::items{ list = to.* }[i] } else { null }
-            let mut news: [2]?ListedFile = [null, null]
-            if from == UNSTAGED { news[0] = merge_staged{ file = f, there = old } } else { news = split_unstaged{ file = f, there = old } }
-            let stays_there = if let n = news[0] { n.path == f.path } else { false }
-            if not stays_there and at != null {
-                // Marked, and swept below.
-                list::items{ list = to.* }[at].path = ""
-                gone = true
+        let mut more = list::new(ListedFile){ realloc = heap::alloc, heap }
+        defer list::free{ list = &more }
+        let all = list::items{ list = files }
+        let mut n: usize = 0
+        for f in all {
+            let mut own: ?ListedFile = f
+            if kind == MoveKind::commit { own = leave_committed{ file = f } } else if map::has{ m = moved, key = f.path } {
+                own = move_file{ file = f, kind }
+                // A renamed file is two again.
+                if kind == MoveKind::unstage and f.status == diffview::FileStatus::renamed { if let from = f.from { try list::push{ list = &more, item = ListedFile{ path = from, status = diffview::FileStatus::deleted, loose = diffview::FileStatus::deleted, .. } } } }
             }
-            for new in news {
-                let n = new ifnull { continue }
-                if let i = map::get{ m = there, key = n.path } { list::items{ list = to.* }[i] = n } else {
-                    try map::put{ m = &there, key = n.path, value = to.len }
-                    try list::push{ list = to, item = n }
-                }
-            }
-        }
-        if gone {
-            let all = list::items{ list = to.* }
-            let mut n: usize = 0
-            for f in all {
-                if f.path.len == 0 { continue }
-                all[n] = f
+            if let o = own {
+                all[n] = o
                 n = n + 1
             }
-            to.len = n
-        }
-    }
-
-    fn take_resolved { files: *mut list::List(ListedFile, heap::Heap), moved: map::Map([]u8, bool, heap::Heap) } {
-        let all = list::items{ list = files.* }
-        let mut n: usize = 0
-        for f in all {
-            if f.status == diffview::FileStatus::conflicted and map::has{ m = moved, key = f.path } { continue }
-            all[n] = f
-            n = n + 1
         }
         files.len = n
-    }
-
-    // The files of `moved` in `files`, into `taken`, and unless one `stays` out of `files`. Those in
-    // conflict are left: their conflict is to be resolved.
-    fn take_moved { files: *mut list::List(ListedFile, heap::Heap), moved: map::Map([]u8, bool, heap::Heap), mut taken: list::List(ListedFile, heap::Heap), stays: bool } -> ! {
-        let all = list::items{ list = files.* }
-        let mut n: usize = 0
-        for f in all {
-            if f.status != diffview::FileStatus::conflicted and map::has{ m = moved, key = f.path } {
-                try list::push{ list = &taken, item = f }
-                if not stays { continue }
-            }
-            all[n] = f
-            n = n + 1
+        for f in list::items{ list = more } {
+            let mut there = false
+            for g in list::items{ list = files } { if g.path == f.path { there = true } }
+            if not there { try list::push{ list = &files, item = f } }
         }
-        files.len = n
     }
 
-    // How a file is staged once what isn't of it is too; null when that is no change any more.
-    fn merge_staged { file: ListedFile, there: ?ListedFile } -> ?ListedFile {
+    // What a commit leaves of a file: the part that wasn't staged.
+    fn leave_committed { file: ListedFile } -> ?ListedFile {
+        if file.check == diffview::Check::none or file.check == diffview::Check::off { return file }
+        let loose = file.loose ifnull { return null }
         let mut out = file
-        out.source = git::Source::staged
-        if file.status == diffview::FileStatus::untracked { out.status = diffview::FileStatus::added }
-        let old = there ifnull { return out }
-        let gone = file.status == diffview::FileStatus::deleted
-        match old.status {
-            added => {
-                if gone { return null }
-                out.status = diffview::FileStatus::added
-            }
-            renamed => {
-                // What is left of a renamed file that is deleted is that the one before is.
-                if gone { return ListedFile{ path = old.from ifnull old.path, status = diffview::FileStatus::deleted, source = git::Source::staged, .. } }
-                out = old
-            }
-            deleted => { out.status = diffview::FileStatus::modified }
-            else => { if not gone { out = old } }
-        }
+        out.check = diffview::Check::off
+        out.status = loose
+        out.from = file.loose_from
         return out
     }
 
-    // What isn't staged once a file that was isn't any more: a renamed one is two again.
-    fn split_unstaged { file: ListedFile, there: ?ListedFile } -> [2]?ListedFile {
+    fn move_file { file: ListedFile, kind: MoveKind } -> ?ListedFile {
         let mut out = file
-        out.from = null
-        out.source = git::Source::unstaged
-        let gone = if let u = there { u.status == diffview::FileStatus::deleted } else { false }
-        let new = ListedFile{ path = file.path, status = diffview::FileStatus::untracked, source = git::Source::untracked, submodule = file.submodule, .. }
-        match file.status {
-            added => { return [if gone { null } else { new }, null] }
-            renamed => { return [if gone { null } else { new }, ListedFile{ path = file.from ifnull file.path, status = diffview::FileStatus::deleted, source = git::Source::unstaged, .. }] }
-            deleted => {
-                if there != null { out.status = diffview::FileStatus::modified }
-                return [out, null]
+        let clashes = file.status == diffview::FileStatus::conflicted
+        match kind {
+            stage => {
+                if clashes { return file }
+                out.check = diffview::Check::on
+                out.loose = null
+                if file.status == diffview::FileStatus::untracked { out.status = diffview::FileStatus::added }
             }
-            else => {}
+            resolve => {
+                if not clashes { return file }
+                out.check = diffview::Check::on
+                out.status = diffview::FileStatus::modified
+                out.source = git::Source::uncommitted
+            }
+            unstage => {
+                if clashes { return file }
+                out.check = diffview::Check::off
+                out.from = null
+                // Gone from the disk already, it is nowhere now.
+                if (file.made or file.status == diffview::FileStatus::renamed) and file.loose == diffview::FileStatus::deleted { return null }
+                if file.status == diffview::FileStatus::added or file.status == diffview::FileStatus::renamed {
+                    out.status = diffview::FileStatus::untracked
+                    out.kept = git::Kept::untracked
+                } else if file.kept == git::Kept::taken_out {
+                    out.kept = git::Kept::there
+                }
+                out.loose = out.status
+            }
+            stage_part | unstage_part => {
+                if clashes { return file }
+                out.check = diffview::Check::part
+                if file.loose == null { out.loose = diffview::FileStatus::modified }
+            }
+            discard => {
+                if clashes or file.check == diffview::Check::off { return null }
+                out.check = diffview::Check::on
+                out.loose = null
+            }
+            commit => {}
         }
-        return [if let u = there { u } else { out }, null]
+        return out
     }
 
     // ---- their order
@@ -393,34 +362,8 @@ namespace zultree3 {
 
     // ---- finding
 
-    fn find_listed { lists: ChangeLists, side: usize, path: []u8 } -> ?usize {
-        for f at i in list::items{ list = lists.sides[side].whole } { if f.path == path { return i } }
-        return null
-    }
-
-    // Which side a file that is picked is on.
-    fn get_side { source: git::Source } -> usize { return match source { staged | commit | between => STAGED, else => UNSTAGED } }
-
-    // The file whose row comes after the last of the files `moving` (places on the side), or before the
-    // first of them; null when no other shows. By its place. Where those are in a folder that is folded,
-    // it goes from the row the cursor is on.
-    fn find_next_file { lists: ChangeLists, side: usize, moving: []u32 } -> !?u32 {
-        let s = &lists.sides[side]
-        let mut keep = work::make_keep{ heap = lists.heap }
-        defer work::free_keep{ &keep }
-        let goes = try work::keep_room(bool){ keep = &keep, count = s.whole.len }
-        for &g in goes { g = false }
-        for i in moving { goes[i] = true }
-        let rows = list::items{ list = s.tree.rows }
-        let mut last: ?usize = if let c = ui::find_row_mark{ keys = list::items{ list = s.tree.keys }, mark = s.tree.select.cursor } { @as(usize, c) } else { null }
-        for r at i in rows { if r.kind == diffview::ChangeRowKind::file and goes[r.file] { last = i } }
-        let from = last ifnull { return null }
-        for r in rows[from..] { if r.kind == diffview::ChangeRowKind::file and not goes[r.file] { return r.file } }
-        let mut i = from
-        while i > 0 {
-            i = i - 1
-            if rows[i].kind == diffview::ChangeRowKind::file and not goes[rows[i].file] { return rows[i].file }
-        }
-        return null
-    }
+    // What is done to a file: which of those have something to do.
+    fn can_stage { file: ListedFile } -> bool { return file.check != diffview::Check::on }
+    fn can_unstage { file: ListedFile } -> bool { return file.check == diffview::Check::on or file.check == diffview::Check::part }
+    fn can_discard { file: ListedFile } -> bool { return file.loose != null or file.status == diffview::FileStatus::conflicted }
 }

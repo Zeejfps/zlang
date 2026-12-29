@@ -1,0 +1,381 @@
+// The files of a change, one under the other in one scroll, each a header over its diff (diffview's file
+// stack), and their tree beside it: what Changes, History and a commit's own tab are made of.
+//
+//   FilesPane            what such a view keeps
+//   FilesOf              which change it is of: what has changed since the last commit, or what a commit did
+//   follow_files         takes in what has been read; before anything of it is drawn
+//   show_files_stack     the files; what its user asked for and it couldn't do itself is the answer
+//   show_files_tree      the tree
+//   begin_files_split    the two beside each other
+//
+// Diffs are read by Work as the view comes near them (work/diffs.ctx), some by one git and made ready on its
+// task. A file that isn't lines, or is in conflict, has a FileBody that draws it (file_body.ctx, conflict_pane.ctx).
+//
+// How diffs are shown is the store's settings, one for all of them. The whole file is a button in the view's
+// head; the rest is in the code's menu, and each has its keys (commands.ctx).
+
+use std::{heap, list}
+
+namespace zultree3 {
+    // A diff longer than this, in bytes, is shown only when it is asked for.
+    const DIFF_MOST: usize = 2000000
+    const DIFF_LIMIT: usize = 0x4000000
+    // The most of a file that is read whole, for pictures and for conflicts.
+    const FILE_MOST: usize = 0x2000000
+    // The bytes of diffs out of view that a view keeps.
+    const DIFFS_KEPT: usize = 0x4000000
+
+    // As wide as this a view has the tree beside the files.
+    const FILES_BESIDE: f32 = 560.0
+    const TREE_WIDTH: []u8 = "files tree"
+    const TREE_WIDE: f32 = 260.0
+
+    // What the diffs are read for, as each reading is of one source with one set of options: the change's
+    // own; those that are very large and shown all the same; the same two of the commit that is being amended;
+    // and what is left of files in conflict that one side has deleted.
+    const DIFF_SETS: usize = 5
+    const SET_SURVIVOR: usize = 4
+    const SEAT_DIFFS: u64 = 2
+
+    // `tab` gives it its seats at Work. `of`: which change it has. `at`: the version of the files whose bodies it
+    // has. `asked`: the sets it wants something of. `tree_y`: where the tree was scrolled to.
+    struct FilesPane {
+        heap: *mut heap::Heap, tab: u64, stack: diffview::FileStack, bodies: list::List(*mut FileBody, heap::Heap),
+        of: u64 = 0, at: u64 = 0, asked: [DIFF_SETS]bool = [false; DIFF_SETS], tree_y: i32 = 0,
+    }
+
+    // `listed`: Changes' own, as many as `files`, whose sources they say; empty for a commit, whose `details`
+    // are over its files. `head`: the commit that is being amended.
+    struct FilesOf { repo: u64, source: git::Source, files: []diffview::ChangeFile, version: u64, listed: []ListedFile = [], head: ?git::Oid = null, commit: ?*mut CommitPane = null }
+
+    fn make_files_pane { heap: *mut heap::Heap, tab: u64 } -> FilesPane {
+        return FilesPane{ heap, tab, stack = diffview::make_file_stack{ heap }, bodies = list::new(*mut FileBody){ realloc = heap::alloc, heap }, .. }
+    }
+
+    // What Work and the window have for it is given back by clear_files_pane.
+    fn free_files_pane { mut pane: FilesPane } {
+        diffview::free_file_stack{ stack = &pane.stack }
+        for b in list::items{ list = pane.bodies } { free_body{ heap = pane.heap, body = b } }
+        list::free{ list = &pane.bodies }
+    }
+
+    // Nothing of a change is kept.
+    fn clear_files_pane { mut ui: ui::Ui, mut work: work::Work, pane: *mut FilesPane } {
+        diffview::clear_file_stack{ stack = &pane.stack }
+        for b in list::items{ list = pane.bodies } { drop_body{ &ui, &work, heap = pane.heap, body = b } }
+        list::clear{ list = &pane.bodies }
+        for k in 0..DIFF_SETS { if pane.asked[k] { work::leave_diffs{ &work, seat = get_set_seat{ pane, set = k } } } }
+        pane.asked = [false; DIFF_SETS]
+        pane.of = 0
+        pane.at = 0
+    }
+
+    fn get_set_seat { pane: *mut FilesPane, set: usize } -> u64 { return make_seat{ tab = pane.tab, which = SEAT_DIFFS + @as(u64, set) } }
+
+    fn get_file_source { of: FilesOf, file: usize } -> git::Source { return if file < of.listed.len { of.listed[file].source } else { of.source } }
+
+    fn get_set_source { of: FilesOf, set: usize } -> ?git::Source {
+        if set < 2 { return of.source }
+        if set == SET_SURVIVOR { return git::Source::conflicted{ stage = git::Stage::base } }
+        return if let oid = of.head { git::Source::commit{ oid } } else { null }
+    }
+
+    // Which of the sets has the file's diff; null for one in conflict that has none.
+    fn find_file_set { of: FilesOf, file: usize, body: ?*mut FileBody } -> ?usize {
+        let large = if let b = body { @as(usize, b.insist) } else { 0 }
+        let source = get_file_source{ of, file }
+        if source is conflicted {
+            let b = body ifnull { return null }
+            return if b.conflict.kind == ConflictKind::deleted { SET_SURVIVOR } else { null }
+        }
+        let first: usize = if source == of.source { 0 } else { 2 }
+        return first + large
+    }
+
+    fn get_diff_options { settings: store::Settings, insist: bool } -> git::DiffOptions {
+        let spaces = match settings.diff.blanks { exact => git::Spaces::exact, amount => git::Spaces::amount, all => git::Spaces::all }
+        return git::DiffOptions{ context = settings.diff.context, spaces, most = if insist { DIFF_LIMIT } else { DIFF_MOST } }
+    }
+
+    fn get_diff_shape { settings: store::Settings } -> diffview::DiffShape { return diffview::DiffShape{ split = settings.diff.split, wrap = settings.diff.wrap, whole = settings.diff.whole_file, .. } }
+
+    fn find_change_file { files: []diffview::ChangeFile, path: []u8 } -> ?usize {
+        for f at i in files { if f.path == path { return i } }
+        return null
+    }
+
+    // ---- following
+
+    // What has been read since the last frame, put in; the files in conflict; and what is gone let go of.
+    fn follow_files { mut ui: ui::Ui, mut app: App, pane: *mut FilesPane, of: FilesOf } {
+        let key = (if of.source is commit{ oid } { git::get_key{ oid } } else { 1 }) ^ (of.repo *% 11400714819323198485)
+        if pane.of != key {
+            clear_files_pane{ &ui, work = &app.work, pane }
+            pane.of = key
+        }
+        for k in 0..DIFF_SETS {
+            if not pane.asked[k] { continue }
+            let seat = get_set_seat{ pane, set = k }
+            let set = work::find_set{ work = app.work, seat } ifnull { continue }
+            // Another repo's view had the seat, or another commit's.
+            if set.repo != of.repo or set.of.source != get_set_source{ of, set = k } {
+                work::leave_diffs{ work = &app.work, seat }
+                continue
+            }
+            while true {
+                let mut read = work::take_diff{ work = &app.work, seat } ifnull { break }
+                put_read_diff{ &ui, &app, pane, of, set = k, read = &read } iferr err{ error } { note_trouble{ &app, error } }
+                work::free_read_diff{ &read }
+            }
+        }
+        if pane.at != of.version {
+            pane.at = of.version
+            drop_gone_bodies{ &ui, &app, pane, files = of.files } iferr {}
+        }
+        for w in diffview::list_wanted{ stack = pane.stack } {
+            let i = @as(usize, w.file)
+            if i >= of.files.len { continue }
+            let path = of.files[i].path
+            if get_file_source{ of, file = i } is conflicted {
+                if let body = make_body{ &app, pane, path } { follow_conflict_file{ &ui, &app, pane, body, repo = of.repo } }
+                continue
+            }
+            // Its conflict is over.
+            if let body = find_body{ pane, path } { if body.conflict.of != 0 { leave_conflict_file{ work = &app.work, body } } }
+            diffview::set_file_look{ stack = &pane.stack, path, look = find_file_look{ ui, app, of, file = i, body = find_body{ pane, path } } }
+        }
+    }
+
+    fn put_read_diff { mut ui: ui::Ui, mut app: App, pane: *mut FilesPane, of: FilesOf, set: usize, mut read: work::ReadDiff } -> ! {
+        let path: []u8 = read.path
+        let i = find_change_file{ files = of.files, path } ifnull { return }
+        // It may have become another's meanwhile: a conflict over, a file staged into the commit.
+        if find_file_set{ of, file = i, body = find_body{ pane, path } } != set { return }
+        let body = make_body{ &app, pane, path } ifnull { return }
+        list::clear{ list = &body.why }
+        body.failed = read.why != null
+        if let why = read.why {
+            body.facts = null
+            _ = try git::add_text{ text = &body.why, bytes = git::get_first_line{ text = list::items{ list = why.words } } }
+            diffview::put_file_other{ stack = &pane.stack, path, height = guess_body_height{ &ui, body, path } }
+            return
+        }
+        body.facts = read.facts
+        body.whole = read.marks.whole
+        let lines: []bool = list::items{ list = read.marks.lines }
+        body.marks = @hash(lines) ^ @as(u64, read.marks.beside)
+        if read.doc != null {
+            let doc = read.doc ifnull { return }
+            read.doc = null
+            try diffview::put_file_diff{ stack = &pane.stack, path, doc }
+            return
+        }
+        if let doc = diffview::get_file_diff{ stack = pane.stack, path } { if read.same {
+            try work::mark_doc{ doc, marks = read.marks }
+            return
+        } }
+        if not read.same { diffview::put_file_other{ stack = &pane.stack, path, height = guess_body_height{ &ui, body, path } } }
+    }
+
+    fn find_file_look { ui: ui::Ui, app: App, of: FilesOf, file: usize, body: ?*mut FileBody } -> diffview::FileLook {
+        let mut look = diffview::FileLook{ parts = diffview::FileParts::fixed, .. }
+        if let b = body { if b.preview {
+            look.lead = b.height
+            look.bare = true
+        } }
+        if file >= of.listed.len or not (of.listed[file].source is uncommitted) { return look }
+        let why = find_part_refusal{ lang = ui.lang, settings = app.store.settings, body }
+        look.parts = if why.len > 0 { diffview::FileParts::refused{ why } } else { diffview::FileParts::movable }
+        return look
+    }
+
+    // ---- the files
+
+    // `width`: the view's in pixels, for its first frame. `folded`: how a file is that comes to it.
+    struct StackLooks { look: diffview::StackLook, folded: bool, width: i32 }
+
+    fn show_files_stack { mut ui: ui::Ui, mut app: App, pane: *mut FilesPane, of: FilesOf, with: StackLooks } -> diffview::StackAsk {
+        let lang = ui.lang
+        let mut items: [5]diffview::DiffMenuItem
+        let menu = make_diff_menu{ &ui, app, into = items[..] }
+        let changes = of.commit == null
+        let on_hunk = [
+            diffview::DiffAction{ id = @as(u32, PartAct::stage), label = tr::changes_stage{ lang }, of = diffview::ActionOf::off, .. },
+            diffview::DiffAction{ id = @as(u32, PartAct::unstage), label = tr::changes_unstage{ lang }, of = diffview::ActionOf::on, .. },
+            diffview::DiffAction{ id = @as(u32, PartAct::discard), label = tr::button_discard{ lang }, danger = true, of = diffview::ActionOf::off, .. },
+        ]
+        let on_lines = [
+            diffview::DiffAction{ id = @as(u32, PartAct::stage), label = tr::diff_stage_lines{ lang }, of = diffview::ActionOf::off, .. },
+            diffview::DiffAction{ id = @as(u32, PartAct::unstage), label = tr::diff_unstage_lines{ lang }, of = diffview::ActionOf::on, .. },
+            diffview::DiffAction{ id = @as(u32, PartAct::discard), label = tr::diff_discard_lines{ lang }, danger = true, of = diffview::ActionOf::off, .. },
+        ]
+        let opts = diffview::StackOpts{
+            shape = get_diff_shape{ settings = app.store.settings }, can_open = true, folded = with.folded, fold_checked = changes, hunk_actions = if changes { on_hunk[..] } else { [] }, line_actions = if changes { on_lines[..] } else { [] },
+            menu, look = with.look, room = with.width, keep = DIFFS_KEPT, ..
+        }
+        let mut frame = diffview::begin_file_stack{ &ui, id = "files", stack = &pane.stack, version = of.version, files = of.files, opts, head = measure_files_head{ of, _ } }
+        while true {
+            match diffview::next_stack_slot{ &ui, stack = &pane.stack, &frame } ifnull { break } {
+                head{ width } => { if let commit = of.commit { show_commit_head{ &ui, &app, pane = commit, repo = of.repo, width } } }
+                buttons{ file } => { show_file_buttons{ &ui, &app, pane, of, file = @as(usize, file) } }
+                body{ file, width } => { show_file_body{ &ui, &app, pane, of, file = @as(usize, file), width } }
+                lead{ file, width } => {
+                    let path = of.files[file].path
+                    if let body = find_body{ pane, path } { if body.preview { show_page{ &ui, &app, body, of, file = @as(usize, file) } } else { show_conflict_lead{ &ui, &app, body, repo = of.repo, width, frame = &frame } } }
+                }
+            }
+        }
+        let ask = diffview::end_file_stack{ &ui, stack = &pane.stack, &frame }
+        want_files{ &app, pane, of } iferr err{ error } { note_trouble{ &app, error } }
+        match ask {
+            menu{ id } => {
+                if id == FIND_ITEM { diffview::open_stack_find{ stack = &pane.stack } } else { run_command{ &app, command = DIFF_COMMANDS[id], repo = 0 } }
+                ui::set_animating{ &ui }
+                return diffview::StackAsk::none
+            }
+            action{ file, id, pick } => {
+                if get_file_source{ of, file = @as(usize, file) } is conflicted {
+                    if pick is hunk{ hunk } { if let body = find_body{ pane, path = of.files[file].path } { take_in_conflict{ &app, pane, body, repo = of.repo, at = @as(usize, hunk), act = @as(ConflictAct, id) } } }
+                    return diffview::StackAsk::none
+                }
+            }
+            else => {}
+        }
+        return ask
+    }
+
+    fn measure_files_head { of: FilesOf, mut ui: ui::Ui, width: i32 } -> i32 { return if let commit = of.commit { measure_commit_head{ &ui, pane = commit, width } } else { 0 } }
+
+    // Says to Work which diffs the view is near, each to the set it is in.
+    fn want_files { mut app: App, pane: *mut FilesPane, of: FilesOf } -> ! {
+        let mut wanted = list::new(work::WantedDiff){ realloc = heap::alloc, heap = pane.heap }
+        defer list::free{ list = &wanted }
+        for k in 0..DIFF_SETS {
+            list::clear{ list = &wanted }
+            for w in diffview::list_wanted{ stack = pane.stack } {
+                let i = @as(usize, w.file)
+                if i >= of.files.len { continue }
+                let f = of.files[i]
+                if find_file_set{ of, file = i, body = find_body{ pane, path = f.path } } != k { continue }
+                try list::push{ list = &wanted, item = work::WantedDiff{ path = f.path, from = if f.from.len > 0 { f.from } else { null }, has = w.has, text = w.text, lines = f.added + f.removed } }
+            }
+            if wanted.len == 0 and not pane.asked[k] { continue }
+            let source = get_set_source{ of, set = k } ifnull { continue }
+            pane.asked[k] = true
+            try work::want_diffs{ work = &app.work, seat = get_set_seat{ pane, set = k }, repo = of.repo, of = work::DiffsOf{ source, options = get_diff_options{ settings = app.store.settings, insist = k == 1 or k == 3 }, shape = get_diff_shape{ settings = app.store.settings } }, wanted = list::items{ list = wanted } }
+        }
+    }
+
+    // ---- how diffs are shown
+
+    // The menu's items under Copy and Select all: how diffs are shown, and the find bar. An item's id is
+    // its place in DIFF_COMMANDS.
+    const DIFF_COMMANDS: [4]Command = [Command::diff_split, Command::diff_wrap, Command::diff_blanks, Command::diff_whole]
+    const FIND_ITEM: u32 = 4
+
+    fn make_diff_menu { mut ui: ui::Ui, app: App, into: []mut diffview::DiffMenuItem } -> []diffview::DiffMenuItem {
+        for command at i in DIFF_COMMANDS { into[i] = diffview::DiffMenuItem{ id = @as(u32, i), label = get_words{ &ui, command }, checked = is_diff_on{ app, command }, keys = get_keys{ app, command }, .. } }
+        into[4] = diffview::DiffMenuItem{ id = FIND_ITEM, label = tr::diff_find{ lang = ui.lang }, icon = ui::lucide::search, keys = ui::Shortcut{ key = ui::Key::f, mods = CTRL }, .. }
+        return into[..5]
+    }
+
+    fn is_diff_on { app: App, command: Command } -> bool {
+        let d = app.store.settings.diff
+        return match command { diff_split => d.split, diff_wrap => d.wrap, diff_blanks => d.blanks != store::Blanks::exact, diff_whole => d.whole_file, else => false }
+    }
+
+    fn toggle_diff { mut app: App, command: Command } {
+        let mut s = app.store.settings
+        match command {
+            diff_split => { s.diff.split = not s.diff.split }
+            diff_wrap => { s.diff.wrap = not s.diff.wrap }
+            diff_blanks => { s.diff.blanks = if s.diff.blanks == store::Blanks::exact { store::Blanks::all } else { store::Blanks::exact } }
+            diff_whole => { s.diff.whole_file = not s.diff.whole_file }
+            else => {}
+        }
+        store::set_settings{ store = &app.store, settings = s } iferr {}
+        note_change{ &app }
+    }
+
+    // ---- the heads
+
+    // The line over a part of the view, open. With a title at its left the buttons are at its right end, after a
+    // spacer; without one they begin it, `left` units in, so that their icons are over what begins below.
+    const HEAD_TITLED: f32 = 10.0
+    const HEAD_OVER_TREE: f32 = 6.0
+    const HEAD_OVER_CARDS: f32 = 8.0
+
+    fn begin_part_head { mut ui: ui::Ui, left: f32 } -> ui::Scope {
+        let t = ui.theme
+        return ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height + 2.0 }, padding = ui::Insets{ left, right = 4.0, .. }, gap = 1.0, align_y = ui::Align::center, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
+    }
+
+    // The buttons both tabs have over the files: all folded or unfolded, and the whole of each.
+    fn add_view_buttons { mut ui: ui::Ui, mut app: App, pane: *mut FilesPane, any: bool } {
+        let lang = ui.lang
+        let folded = diffview::are_files_folded{ stack = pane.stack }
+        if add_flat_button{ &ui, name = "fold files", icon = if folded { ui::lucide::unfold_vertical } else { ui::lucide::fold_vertical }, tip = if folded { tr::files_unfold{ lang } } else { tr::files_fold{ lang } }, enabled = any } {
+            diffview::fold_every_file{ stack = &pane.stack, folded = not folded }
+            ui::set_animating{ &ui }
+        }
+        let words = get_words{ &ui, command = Command::diff_whole }
+        let tip = write_tip{ &ui, words, keys = get_keys{ app, command = Command::diff_whole } }
+        if add_flat_toggle{ &ui, name = "whole", icon = ui::lucide::file_text, tip, on = app.store.settings.diff.whole_file } { toggle_diff{ &app, command = Command::diff_whole } }
+    }
+
+    fn add_tree_toggle { mut ui: ui::Ui, mut app: App } {
+        let on = app.store.settings.tree
+        if add_flat_button{ &ui, name = "tree", icon = if on { ui::lucide::list_tree } else { ui::lucide::list }, tip = tr::files_toggle{ lang = ui.lang }, enabled = true } { toggle_tree{ &app } }
+    }
+
+    fn toggle_tree { mut app: App } {
+        let mut s = app.store.settings
+        s.tree = not s.tree
+        store::set_settings{ store = &app.store, settings = s } iferr {}
+        note_change{ &app }
+    }
+
+    // ---- the tree beside them
+
+    // The tree, whose width is kept, and the files: a loop over two parts, as ui's split. `changed` is to be
+    // kept by end_files_split.
+    fn begin_files_split { mut ui: ui::Ui, app: App, sizes: []mut ui::SplitSize } -> ui::Split {
+        let mut kept: [1]f32 = [TREE_WIDE]
+        if not read_numbers{ store = app.store, key = TREE_WIDTH, into = kept[..] } or kept[0] < 60.0 { kept[0] = TREE_WIDE }
+        sizes[0] = ui::SplitSize::keep{ size = kept[0] }
+        sizes[1] = ui::SplitSize::share{ fraction = 1.0 }
+        return ui::begin_split{ &ui, id = "files across", axis = ui::Axis::row, sizes, opts = ui::SplitOpts{ least = [150.0, 300.0], reset = [ui::SplitSize::keep{ size = TREE_WIDE }], box = ui::Box{ width = ui::GROW, height = ui::GROW, .. }, .. } }
+    }
+
+    fn end_files_split { mut ui: ui::Ui, mut app: App, split: ui::Split, sizes: []ui::SplitSize } {
+        ui::end{ &ui, scope = split.scope }
+        if split.changed { if sizes[0] is keep{ size } { keep_numbers{ store = &app.store, key = TREE_WIDTH, numbers = [size] } } }
+    }
+
+    fn keep_share { mut store: store::Store, key: []u8, sizes: []ui::SplitSize } {
+        let share{ fraction = a } = sizes[0] else { return }
+        let share{ fraction = b } = sizes[1] else { return }
+        if a + b > 0.0 { keep_numbers{ &store, key, numbers = [a / (a + b)] } }
+    }
+
+    // A row clicked, or gone to by the keys, has its file gone to. The answer is what is left to do.
+    fn show_files_tree { mut ui: ui::Ui, pane: *mut FilesPane, tree: *mut diffview::ChangeTree, from: diffview::RowsFrom, files: []diffview::ChangeFile, checks: bool, fresh: bool } -> diffview::FilesAsk {
+        let t = ui.theme
+        let region = ui::make_id{ ui, name = "tree files" }
+        // Another repo's tree is where that one's was left.
+        if fresh { ui::set_scroll{ &ui, id = region, x = 0, y = pane.tree_y } }
+        let ask = diffview::show_change_files{ &ui, id = "tree files", tree, from, files, opts = diffview::FilesOpts{ checks, current = diffview::get_marked{ stack = pane.stack }, row_height = t.row_height, box = get_list_box{ theme = t }, .. } }
+        if let v = ui::get_scroll_now{ ui, id = region } { pane.tree_y = v.y }
+        match ask {
+            picked{ file } | opened{ file } => {
+                diffview::go_to_file{ stack = &pane.stack, path = files[file].path }
+                ui::set_animating{ &ui }
+                return diffview::FilesAsk::none
+            }
+            else => { return ask }
+        }
+    }
+
+    // How wide what is recorded next is, in pixels, in its first frame too.
+    fn find_room { ui: ui::Ui, id: ui::Id } -> i32 { return if let r = ui::get_rect{ ui, id } { r.w } else { ui::get_width_around{ ui } ifnull ui.info.width } }
+}

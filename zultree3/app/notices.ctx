@@ -1,4 +1,4 @@
-// Notices: a small stack at the window's bottom right. What went well is said for a few seconds;
+// Notices: a small stack at the window's bottom right, over the commit box where that is there. What went well is said for a few seconds;
 // what failed stays until it is dismissed, with a way to git's own words and, where there is one,
 // to what helps.
 //
@@ -290,9 +290,12 @@ namespace zultree3 {
     fn show_notices { mut ui: ui::Ui, mut app: App } {
         if app.notices.all.len == 0 { return }
         let t = ui.theme
+        let mut under = ui::to_pixels{ ui, length = get_bar_height{ theme = t } + 12.0 }
+        // Over the commit box, where that is in their corner: its buttons are what is pressed next.
+        if let foot = app.views.foot { if foot.x + foot.w > ui.info.width - ui::to_pixels{ ui, length = NOTICE_WIDTH } and foot.y + foot.h > ui.info.height - under * 2 { under = @max(ui.info.height - foot.y + ui::to_pixels{ ui, length = 8.0 }, under) } }
         let stack = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
             place = ui::Place{ .. }, width = ui::fix_pixels{ size = ui.info.width }, height = ui::fix_pixels{ size = ui.info.height }, align_x = ui::Align::end, align_y = ui::Align::end,
-            padding = ui::Insets{ right = 12.0, bottom = get_bar_height{ theme = t } + 12.0, .. }, gap = 8.0, ..
+            padding = ui::Insets{ right = 12.0, .. }, gap = 8.0, ..
         } }
         let mut drop: ?u64 = null
         let from = if app.notices.all.len > NOTICES_SHOWN { app.notices.all.len - NOTICES_SHOWN } else { 0 }
@@ -302,6 +305,8 @@ namespace zultree3 {
             if show_notice{ &ui, &app, n } { drop = n.id }
             ui::end{ &ui, scope }
         }
+        let room = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::fix_pixels{ size = under - ui::to_pixels{ ui, length = 8.0 } }, .. } }
+        ui::end{ &ui, scope = room }
         ui::end{ &ui, scope = stack }
         if let id = drop { if let at = find_notice{ app, id } { drop_notice{ &app, at } } }
     }

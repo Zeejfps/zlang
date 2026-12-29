@@ -127,8 +127,8 @@ namespace zultree3 {
     const CONFLICT_CONTEXT: u32 = 3
 
     // The file with ours in every open conflict against the same with theirs. A conflict that has its lines
-    // is a hunk of those alone, which are no change. What was opened of the lines between stays so.
-    fn fill_conflict_doc { doc: *mut diffview::DiffDoc, of: ConflictText, text: []u8 } -> ! {
+    // is a hunk of those alone, which are no change. What was opened of the lines between in the one `before` stays so.
+    fn fill_conflict_doc { doc: *mut diffview::DiffDoc, of: ConflictText, text: []u8, before: ?*mut diffview::DiffDoc } -> ! {
         let heap = doc.heap
         let mut lines = list::new(diffview::InputLine){ realloc = heap::alloc, heap }
         defer list::free{ list = &lines }
@@ -188,18 +188,14 @@ namespace zultree3 {
         let starts = list::items{ list = firsts }
         for &h at k in list::items{ list = hunks } { h.lines = all[starts[k]..if k + 1 < starts.len { starts[k + 1] } else { all.len }] }
 
-        let mut open = list::new(diffview::OpenGap){ realloc = heap::alloc, heap }
-        defer list::free{ list = &open }
-        for o in list::items{ list = doc.open } { try list::push{ list = &open, item = o } }
-        let same = doc.has_text and doc.hunks.len == hunks.len
-        let place = diffview::find_kept_place{ doc = doc.*, side = diffview::DiffSide::new, y = doc.view.y }
         try diffview::set_diff_hunks{ doc, facts = diffview::FileFacts{ .. }, hunks = list::items{ list = hunks } }
         doc.sides = true
-        if same { doc.view.keep = place }
         _ = try diffview::set_new_text{ doc, text = list::items{ list = whole } }
+        let mut open: []diffview::OpenGap = []
+        if let b = before { if b.sides and b.has_text and b.hunks.len == hunks.len { open = list::items{ list = b.open } } }
         for g in 0..doc.open.len {
             let gap = diffview::get_gap{ doc = doc.*, gap = g }
-            let mut o = if same { list::items{ list = open }[g] } else { diffview::OpenGap{ top = if g == 0 { 0 } else { CONFLICT_CONTEXT }, bottom = if g == hunks.len { 0 } else { CONFLICT_CONTEXT } } }
+            let mut o = if g < open.len { open[g] } else { diffview::OpenGap{ top = if g == 0 { 0 } else { CONFLICT_CONTEXT }, bottom = if g == hunks.len { 0 } else { CONFLICT_CONTEXT } } }
             // Hiding one line takes the room of one.
             if gap.last - gap.first + 1 <= @as(i64, o.top) + @as(i64, o.bottom) + 1 { o.top = @as(u32, @max(gap.last - gap.first + 1, 0)) }
             list::items{ list = doc.open }[g] = o

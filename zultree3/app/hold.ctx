@@ -11,7 +11,7 @@ namespace zultree3 {
     // The seats of a tab: each two for a Hold, or one.
     const SEATS: u64 = 16
     const SEAT_COMMIT: u64 = 0
-    const SEAT_DIFF: u64 = 4
+    const SEAT_NEAR: u64 = 2             // and 3
     const SEAT_SIDES: u64 = 6
     const SEAT_MODULE: u64 = 7
 

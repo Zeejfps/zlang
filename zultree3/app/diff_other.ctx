@@ -6,12 +6,12 @@ use std::{heap, list}
 namespace zultree3 {
     enum DiffKind: u8 { lines, nothing, large, binary, lfs, picture, submodule }
 
-    fn find_diff_kind { diff: git::Diff, path: []u8 } -> DiffKind {
-        if diff.pointer != null { return DiffKind::submodule }
-        let lfs = diff.old_lfs != null or diff.new_lfs != null
-        if (lfs or diff.body is binary) and is_picture_path{ path } { return DiffKind::picture }
+    fn find_diff_kind { facts: work::DiffFacts, path: []u8 } -> DiffKind {
+        if facts.pointer != null { return DiffKind::submodule }
+        let lfs = facts.old_lfs != null or facts.new_lfs != null
+        if (lfs or facts.body is binary) and is_picture_path{ path } { return DiffKind::picture }
         if lfs { return DiffKind::lfs }
-        return match diff.body { text => DiffKind::lines, binary => DiffKind::binary, too_large => DiffKind::large, nothing => DiffKind::nothing }
+        return match facts.body { text => DiffKind::lines, binary => DiffKind::binary, too_large => DiffKind::large, nothing => DiffKind::nothing }
     }
 
     // Whether its name says it is a picture that image/ can read.
@@ -21,15 +21,17 @@ namespace zultree3 {
         return false
     }
 
-    fn show_other { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, shown: PickedFile, diff: git::Diff, kind: DiffKind, of: u64 } {
+    // In the element open now, as high as it needs; `width` is in pixels.
+    fn show_other { mut ui: ui::Ui, mut app: App, body: *mut FileBody, repo: u64, source: git::Source, from: ?[]u8, facts: work::DiffFacts, width: i32 } {
         let lang = ui.lang
-        match kind {
+        let path: []u8 = body.path
+        match find_diff_kind{ facts, path } {
             lines => {}
-            nothing => { show_note{ &ui, icon = ui::lucide::file, title = tr::diff_nothing{ lang }, hint = "" } }
+            nothing => { show_note{ &ui, icon = ui::lucide::file, title = if facts.kept == git::Kept::taken_out { tr::part_taken_out{ lang } } else { tr::diff_nothing{ lang } }, hint = "" } }
             large => {
                 let col = begin_quiet{ &ui, icon = ui::lucide::file_text, title = tr::diff_large{ lang } }
-                if pane.insist == of { add_quiet_line{ &ui, text = tr::diff_too_large{ lang } } } else if ui::add_button{ &ui, label = tr::diff_show_large{ lang }, opts = ui::Opts{ id = "show large", .. } } {
-                    pane.insist = of
+                if body.insist { add_quiet_line{ &ui, text = tr::diff_too_large{ lang } } } else if ui::add_button{ &ui, label = tr::diff_show_large{ lang }, opts = ui::Opts{ id = "show large", .. } } {
+                    body.insist = true
                     note_change{ &app }
                 }
                 ui::end{ &ui, scope = col }
@@ -37,8 +39,8 @@ namespace zultree3 {
             binary => { show_note{ &ui, icon = ui::lucide::binary, title = tr::diff_binary{ lang }, hint = "" } }
             lfs => {
                 let col = begin_quiet{ &ui, icon = ui::lucide::hard_drive_download, title = tr::diff_lfs_title{ lang } }
-                add_quiet_line{ &ui, text = write_sizes{ &ui, old = if let p = diff.old_lfs { p.size } else { null }, new = if let p = diff.new_lfs { p.size } else { null } } }
-                for p in [diff.old_lfs, diff.new_lfs] {
+                add_quiet_line{ &ui, text = write_sizes{ &ui, old = if let p = facts.old_lfs { p.size } else { null }, new = if let p = facts.new_lfs { p.size } else { null } } }
+                for p in [facts.old_lfs, facts.new_lfs] {
                     if let pointer = p {
                         let hash: []u8 = pointer.hash[..]
                         ui::write_fmt{ &ui, text = @fmt("sha256 {}", hash[..16]) }
@@ -48,8 +50,8 @@ namespace zultree3 {
                 }
                 ui::end{ &ui, scope = col }
             }
-            picture => { show_pictures{ &ui, &app, pane, repo, shown } }
-            submodule => { if let p = diff.pointer { show_pointer{ &ui, &app, pane, repo, path = shown.path, pointer = p, sides = false } } }
+            picture => { show_pictures{ &ui, &app, body, repo, source, from, width } }
+            submodule => { if let p = facts.pointer { show_pointer{ &ui, &app, body, repo, pointer = p, sides = false } } }
         }
     }
 
@@ -137,41 +139,49 @@ namespace zultree3 {
         }
     }
 
-    fn show_pictures { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, shown: PickedFile } {
+    fn show_pictures { mut ui: ui::Ui, mut app: App, body: *mut FileBody, repo: u64, source: git::Source, from: ?[]u8, width: i32 } {
         let lang = ui.lang
-        let seat = make_seat{ tab = pane.tab, which = SEAT_SIDES }
-        let seen = work::ask{ work = &app.work, seat, repo, ask = work::Ask::sides{ source = shown.source, path = shown.path, from = shown.from, most = FILE_MOST } }
+        let seat = make_seat{ tab = body.tab, which = SEAT_SIDES }
+        let seen = work::ask{ work = &app.work, seat, repo, ask = work::Ask::sides{ source, path = body.path, from, most = FILE_MOST } }
         let version = get_version{ seen }
         // The pictures before stay until those that follow are there.
-        if version == 0 and pane.pictures_of == 0 {
-            show_wait{ &ui, slow = is_slow{ &ui, name = "picture wait", waiting = true } }
+        if version == 0 and body.pictures_of == 0 {
+            show_picture_wait{ &ui, body }
             return
         }
-        if version != 0 and version != pane.pictures_of {
-            pane.pictures_of = version
+        if version != 0 and version != body.pictures_of {
+            body.pictures_of = version
             if let answer = see_data(work::Answer){ seen } {
                 if answer.* is sides{ sides } {
-                    read_shown_picture{ &ui, heap = app.heap, text = sides.text, side = sides.old, into = &pane.old }
-                    read_shown_picture{ &ui, heap = app.heap, text = sides.text, side = sides.new, into = &pane.new }
+                    read_shown_picture{ &ui, heap = app.heap, text = sides.text, side = sides.old, into = &body.old }
+                    read_shown_picture{ &ui, heap = app.heap, text = sides.text, side = sides.new, into = &body.new }
                 }
             }
         }
-        lay_pictures{ &ui, &app, pane, titles = [tr::picture_before{ lang }, tr::picture_after{ lang }] }
+        lay_pictures{ &ui, &app, body, titles = [tr::picture_before{ lang }, tr::picture_after{ lang }], width }
     }
 
-    // The two the pane has, or the one.
-    fn lay_pictures { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, titles: [2][]u8 } {
-        let id = ui::make_id{ ui, name = "pictures" }
-        let rect = ui::get_rect{ ui, id } ifnull ui::Rect{ w = 400, h = 300, .. }
-        let both = pane.old.state != PictureState::missing and pane.new.state != PictureState::missing
-        // Beside each other; in a narrow view one under the other, as their titles need the room.
-        let beside = rect.w >= ui::to_pixels{ ui, length = 460.0 }
-        let row = ui::begin_element{ &ui, id, axis = if beside { ui::Axis::row } else { ui::Axis::column }, box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 10.0 }, gap = 10.0, clip = true, .. } }
+    // In the room the pictures will be in, as far as that is known.
+    fn show_picture_wait { mut ui: ui::Ui, body: *mut FileBody } {
+        let room = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = body.height }, .. } }
+        show_wait{ &ui, slow = is_slow{ &ui, name = "picture wait", waiting = true } }
+        ui::end{ &ui, scope = room }
+    }
+
+    // The most a picture is high, in logical units.
+    const PICTURE_MOST: f32 = 360.0
+
+    // The two the body has, or the one: beside each other, or, in a narrow view, one under the other, as their titles
+    // need the room. `width` is in pixels.
+    fn lay_pictures { mut ui: ui::Ui, mut app: App, body: *mut FileBody, titles: [2][]u8, width: i32 } {
+        let both = body.old.state != PictureState::missing and body.new.state != PictureState::missing
+        let beside = width >= ui::to_pixels{ ui, length = 460.0 }
+        let row = ui::begin_element{ &ui, id = ui::make_id{ ui, name = "pictures" }, axis = if beside { ui::Axis::row } else { ui::Axis::column }, box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 10.0 }, gap = 10.0, .. } }
         let gap = ui::to_pixels{ ui, length = 10.0 }
-        let room_w = if both and beside { (rect.w - 3 * gap) / 2 } else { rect.w - 2 * gap }
-        let room_h = (if both and not beside { (rect.h - 3 * gap) / 2 } else { rect.h - 2 * gap }) - ui::to_pixels{ ui, length = ui.theme.control_height }
-        if pane.old.state != PictureState::missing or not both and pane.new.state == PictureState::missing { show_picture{ &ui, heap = app.heap, shown = &pane.old, title = titles[0], width = room_w, height = room_h } }
-        if pane.new.state != PictureState::missing { show_picture{ &ui, heap = app.heap, shown = &pane.new, title = titles[1], width = room_w, height = room_h } }
+        let room = if both and beside { (width - 3 * gap) / 2 } else { width - 2 * gap }
+        let most = ui::to_pixels{ ui, length = PICTURE_MOST }
+        if body.old.state != PictureState::missing or body.new.state == PictureState::missing { show_picture{ &ui, heap = app.heap, shown = &body.old, title = titles[0], width = room, height = most } }
+        if body.new.state != PictureState::missing { show_picture{ &ui, heap = app.heap, shown = &body.new, title = titles[1], width = room, height = most } }
         ui::end{ &ui, scope = row }
     }
 
@@ -179,7 +189,7 @@ namespace zultree3 {
     fn show_picture { mut ui: ui::Ui, heap: *mut heap::Heap, mut shown: ShownPicture, title: []u8, width: i32, height: i32 } {
         let t = ui.theme
         let lang = ui.lang
-        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, align_x = ui::Align::center, .. } }
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, align_x = ui::Align::center, .. } }
         let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::fix{ size = t.control_height }, gap = 8.0, align_y = ui::Align::center, .. } }
         ui::add_text{ &ui, text = title, style = ui::TextStyle{ font = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }, size = get_small{ theme = t }, color = t.text_muted, .. }, box = ui::Box{ .. } }
         let mut size: [24]u8
@@ -208,12 +218,13 @@ namespace zultree3 {
     const POINTER_COMMITS: usize = 200
 
     // `sides`: they are two to choose from, and not the one before and the one after.
-    fn show_pointer { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, path: []u8, pointer: git::Pointer, sides: bool } {
+    fn show_pointer { mut ui: ui::Ui, mut app: App, body: *mut FileBody, repo: u64, pointer: git::Pointer, sides: bool } {
         let t = ui.theme
         let lang = ui.lang
         let small = get_small{ theme = t }
         let mono = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
-        let box = ui::begin_scroll{ &ui, id = "submodule", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 12.0 }, gap = 4.0, .. }, .. } }
+        let path: []u8 = body.path
+        let box = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 12.0 }, gap = 4.0, .. } }
         let mut a: [git::HEX_MOST]u8
         let mut b: [git::HEX_MOST]u8
         let old: []u8 = if let o = pointer.old { git::format_oid{ oid = o, into = a[..] }[..7] } else { "" }
@@ -224,7 +235,7 @@ namespace zultree3 {
         if let o = pointer.old {
             if let n = pointer.new {
                 if o != n {
-                    let seen = work::ask{ work = &app.work, seat = make_seat{ tab = pane.tab, which = SEAT_MODULE }, repo, ask = work::Ask::moved_submodule{ path, old = o, new = n, most = POINTER_COMMITS } }
+                    let seen = work::ask{ work = &app.work, seat = make_seat{ tab = body.tab, which = SEAT_MODULE }, repo, ask = work::Ask::moved_submodule{ path, old = o, new = n, most = POINTER_COMMITS } }
                     if seen is failed { ui::add_text{ &ui, text = tr::module_unknown{ lang }, style = ui::TextStyle{ size = small, color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } } }
                     if let answer = see_data(work::Answer){ seen } {
                         if answer.* is moved_submodule{ log } {

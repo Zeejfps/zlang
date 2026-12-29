@@ -12,20 +12,21 @@
 //
 //   tabs.ctx          the dock's tabs and their rules            commands.ctx   the table of commands
 //   repo_rows.ctx     the Repos tab's rows, order and drags      repos.ctx      the Repos tab
-//   branches.ctx, history.ctx, changes.ctx, commit.ctx, diff.ctx, opened.ctx    a panel each, one fn
-//   changes.ctx       has change_lists.ctx (what is listed), change_acts.ctx (what is done), operation.ctx,
-//                     commit_box.ctx over commit_words.ctx, and discard.ctx
+//   branches.ctx, history.ctx, changes.ctx, opened.ctx    a panel each, one fn
+//   files_pane.ctx    the files of a change with their diffs, and their tree: for changes.ctx and commit_pane.ctx;
+//                     file_body.ctx, diff_other.ctx what a file without lines has in place of them
+//   changes.ctx       has change_lists.ctx (what is listed), change_acts.ctx and part_acts.ctx (what is done),
+//                     operation.ctx, commit_box.ctx over commit_words.ctx, and discard.ctx
 //   dialog.ctx        the frame of a dialog                      dialogs.ctx    the dialogs, and which file has each
 //   merge_dialogs.ctx, reset_dialog.ctx         and those of the other files dialogs.ctx names
 //   form.ctx          the fields of a dialog                     losing.ctx     what an action would lose
 //   outcomes.ctx      how an action ended, in words
 //   settings.ctx      the settings dialog                        look.ctx       what the panels share
 //   views.ctx         what the panels keep of each repo, and what links them
-//   picks.ctx         what is picked, and Back and Forward
+//   trail.ctx         Back and Forward
 //   history.ctx       has graph.ctx (the lanes) and badges.ctx
 //   branches.ctx      has sync_bar.ctx (Fetch, Pull, Push, New branch), ref_rows.ctx and ref_menu.ctx
-//   commit_pane.ctx, commit_text.ctx    a commit, for commit.ctx and opened.ctx
-//   diff_pane.ctx, diff_other.ctx       a file's diff, for diff.ctx and opened.ctx; diff_acts.ctx its hunks
+//   commit_pane.ctx, commit_text.ctx    a commit, for history.ctx and opened.ctx
 //   conflict_pane.ctx over conflict.ctx    a file in conflict, in place of its diff
 //   identity.ctx      who the user is, in the status bar; profiles_dialog.ctx the identity profiles
 //   worktree_dialogs.ctx, module_dialogs.ctx, module_section.ctx    worktrees and submodules
@@ -353,6 +354,7 @@ namespace zultree3 {
         follow_icons{ &ui, &fs, &app }
         let screen = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.background, .. } }
         let welcome = store::count_repos{ store = app.store } == 0
+        app.views.foot = null
         if root == 0 {
             show_menu_bar{ &ui, &app }
         }
@@ -416,10 +418,6 @@ namespace zultree3 {
                         show_history{ &ui, &app }
                     } else if id == TAB_CHANGES {
                         show_changes{ &ui, &app }
-                    } else if id == TAB_COMMIT {
-                        show_commit{ &ui, &app }
-                    } else if id == TAB_DIFF {
-                        show_diff{ &ui, &app }
                     } else {
                         show_opened{ &ui, &app, tab = id, seat = Seat{ strip = ui::make_dock_id{ dock, part = "strip", node = dock.group }, keyed = dock.focused == dock.group } }
                     }

@@ -1,72 +1,168 @@
-// What a commit says: who made it and when, its message, its hash and its parents'. All of its words
-// can be selected.
+// What a commit says, over its files: its message, who made it and when, its hash, which can be copied, and its
+// parents, which are gone to. The words can be selected.
+//
+//   measure_commit_head   how high that is, before it is drawn: the files begin under it
+//   show_commit_head      draws it
 
-use std::{list, utf8}
+use std::list
 
 namespace zultree3 {
     // GitBench's hues, dark enough for white letters.
     const AVATARS: [_]u32 = [0x5865F2, 0xB83580, 0x2D8447, 0x827324, 0xD23B40, 0x9B59B6, 0xA95C19, 0x14826C]
 
     const AVATAR_SIZE: f32 = 36.0
+    const HEAD_ROOM: f32 = 12.0
+    const HEAD_GAP: f32 = 9.0
 
-    fn show_commit_text { mut ui: ui::Ui, app: App, pane: *mut CommitPane, details: git::Details } {
-        let t = ui.theme
-        let lang = ui.lang
-        if pane.text_of != pane.made {
-            // Another commit begins at its top.
-            pane.text_of = pane.made
-            pane.select = ui::make_text_selection{}
-            let id = ui::make_id{ ui, name = "commit text" }
-            ui::set_scroll{ &ui, id, x = 0, y = 0 }
-        }
+    // How high it was found to be, in pixels, for a commit, a width and a size of text.
+    struct HeadHeight { made: u64 = 0, drawn: u64 = 0, width: i32 = -1, size: i32 = 0, high: i32 = 0 }
+
+    // A commit's texts, as a copy of them has them: its first line, who, when, the rest of it.
+    struct CommitTexts { all: [4][]u8 = [""; 4] }
+
+    fn get_commit_texts { mut ui: ui::Ui, details: git::Details } -> CommitTexts {
         let name = git::view{ text = details.text, span = details.author.name }
         let email = git::view{ text = details.text, span = details.author.email }
         let message = git::view{ text = details.text, span = details.message }
         let subject = git::get_first_line{ text = message }
-        let body = trim_breaks{ text = message[subject.len..] }
-
-        let box = ui::begin_scroll{ &ui, id = "commit text", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 12.0 }, gap = 9.0, .. }, .. } }
-        let scope = ui::begin_selection{ &ui, id = "message", select = &pane.select, rows = null, opts = ui::SelectOpts{ .. } }
-        let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 12.0, align_y = ui::Align::center, .. } }
-        add_avatar{ &ui, name, email }
-        let lines = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 1.0, .. } }
-        // Each is a row of the selection, as they are read; what a copy has is their texts.
-        let mut texts: [6][]u8 = [""; 6]
+        let mut out = CommitTexts{ .. }
+        out.all[0] = subject
+        out.all[3] = trim_breaks{ text = message[subject.len..] }
         if email.len > 0 and name.len > 0 { ui::write_fmt{ &ui, text = @fmt("{} <{}>", name, email) } } else { ui::write_fmt{ &ui, text = @fmt("{}{}", name, email) } }
-        texts[0] = ui::take_text{ &ui }
-        texts[1] = write_moment{ &ui, at = details.author.at }
-        ui::add_selectable_text{ &ui, key = 0, part = 0, text = texts[0], style = ui::TextStyle{ color = t.text, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-        ui::add_selectable_text{ &ui, key = 1, part = 0, text = texts[1], style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
-        ui::end{ &ui, scope = lines }
-        ui::end{ &ui, scope = head }
-        texts[2] = subject
-        texts[3] = body
-        if subject.len > 0 { ui::add_selectable_text{ &ui, key = 2, part = 0, text = subject, style = ui::TextStyle{ color = t.text, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } } }
-        if body.len > 0 { ui::add_selectable_text{ &ui, key = 3, part = 0, text = body, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } } }
-        let mut hex: [git::HEX_MOST]u8
-        ui::write_fmt{ &ui, text = @fmt("{} {}", tr::commit_hash{ lang }, git::format_oid{ oid = details.oid, into = hex[..] }) }
-        texts[4] = ui::take_text{ &ui }
-        texts[5] = write_parents{ &ui, app, details }
-        for k in 4..6 { ui::add_selectable_text{ &ui, key = @as(u64, k), part = 0, text = texts[k], style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } } }
-        let mut copy = ui::end_selection{ &ui, select = &pane.select }
-        if ui::add_selection_menu{ &ui, select = &pane.select, rows = null, selecting = scope, target = ui::NO_ID } { copy = true }
-        if copy { ui::copy_selection{ &ui, select = &pane.select, rows = null, text_of = get_said{ texts = texts[..], _ } } }
-        ui::end{ &ui, scope = box }
+        out.all[1] = ui::take_text{ &ui }
+        out.all[2] = write_moment{ &ui, at = details.author.at }
+        return out
     }
 
-    fn get_said { texts: [][]u8, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 { return if part == 0 and key < texts.len { texts[key] } else { null } }
+    fn get_subject_font { theme: ui::Theme } -> ui::Font { return ui::get_style_font{ theme, style = ui::FontStyle::bold } }
 
-    fn write_parents { mut ui: ui::Ui, app: App, details: git::Details } -> []u8 {
-        let lang = ui.lang
-        let mut b = utf8::builder{ realloc = std::heap::alloc, heap = app.heap }
-        defer utf8::free{ b = &b }
-        let parents = list::items{ list = details.parents }
-        for p at i in parents {
-            let mut hex: [git::HEX_MOST]u8
-            utf8::push_fmt{ &b, text = @fmt("{}{}", if i == 0 { "" } else { ", " }, git::format_oid{ oid = p, into = hex[..] }[..7]) } iferr {}
+    // How high the text is, wrapped at `width` pixels.
+    fn measure_wrapped { mut ui: ui::Ui, font: ui::Font, size: i32, text: []u8, width: i32 } -> i32 {
+        let line = ui::measure_line{ &ui, font, size }.height
+        let mut out: [64]ui::text::Line
+        let mut at: usize = 0
+        let mut n: i64 = 0
+        while true {
+            let w = ui::text::wrap_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text = text[at..], width, lines = out[..] }
+            n = n + @as(i64, w.lines)
+            if w.lines < out.len or w.rest == 0 or at + w.rest >= text.len { break }
+            at = at + w.rest
         }
-        ui::write_fmt{ &ui, text = @fmt("{} {}", tr::commit_parents{ lang }, if parents.len == 0 { tr::commit_no_parents{ lang } } else { utf8::view{ b }.bytes }) }
-        return ui::take_text{ &ui }
+        return ui::hold_pixels{ v = n * @as(i64, line) }
+    }
+
+    fn measure_commit_head { mut ui: ui::Ui, pane: *mut CommitPane, width: i32 } -> i32 {
+        let t = ui.theme
+        let details = pane.details ifnull { return 0 }
+        let size = ui::to_font_size{ ui, size = t.font_size }
+        let h = &pane.head
+        if h.made == pane.made and h.width == width and h.size == size { return h.high }
+        let texts = get_commit_texts{ &ui, details }
+        let room = @max(width - 2 * ui::to_pixels{ ui, length = HEAD_ROOM }, 1)
+        let gap = ui::to_pixels{ ui, length = HEAD_GAP }
+        let line = ui::to_pixels{ ui, length = t.control_height - 4.0 }
+        let beside = @max(room - ui::to_pixels{ ui, length = AVATAR_SIZE } - ui::to_pixels{ ui, length = 12.0 }, 1)
+        let who = measure_wrapped{ &ui, font = t.font, size, text = texts.all[1], width = beside } + ui::to_pixels{ ui, length = 1.0 } + ui::measure_line{ &ui, font = t.font, size }.height
+        let mut high = 2 * ui::to_pixels{ ui, length = HEAD_ROOM } + @max(who, ui::to_pixels{ ui, length = AVATAR_SIZE }) + gap + 2 * line
+        if texts.all[0].len > 0 { high = high + measure_wrapped{ &ui, font = get_subject_font{ theme = t }, size, text = texts.all[0], width = room } + gap }
+        if texts.all[3].len > 0 { high = ui::add_pixels{ a = high, b = measure_wrapped{ &ui, font = t.font, size, text = texts.all[3], width = room } + gap } }
+        h.made = pane.made
+        h.width = width
+        h.size = size
+        h.high = high
+        return high
+    }
+
+    // In the room it was measured to need.
+    fn show_commit_head { mut ui: ui::Ui, mut app: App, pane: *mut CommitPane, repo: u64, width: i32 } {
+        let t = ui.theme
+        let details = pane.details ifnull { return }
+        let texts = get_commit_texts{ &ui, details }
+        let id = ui::make_id{ ui, name = "commit head" }
+        let box = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = HEAD_ROOM }, gap = HEAD_GAP, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
+        let scope = ui::begin_selection{ &ui, id = "message", select = &pane.select, rows = null, opts = ui::SelectOpts{ .. } }
+        if texts.all[0].len > 0 { ui::add_selectable_text{ &ui, key = 0, part = 0, text = texts.all[0], style = ui::TextStyle{ font = get_subject_font{ theme = t }, color = t.text, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } } }
+        {
+            let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 12.0, align_y = ui::Align::center, .. } }
+            add_avatar{ &ui, name = git::view{ text = details.text, span = details.author.name }, email = git::view{ text = details.text, span = details.author.email } }
+            let lines = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 1.0, .. } }
+            ui::add_selectable_text{ &ui, key = 1, part = 0, text = texts.all[1], style = ui::TextStyle{ color = t.text, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::add_selectable_text{ &ui, key = 2, part = 0, text = texts.all[2], style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = lines }
+            ui::end{ &ui, scope = head }
+        }
+        if texts.all[3].len > 0 { ui::add_selectable_text{ &ui, key = 3, part = 0, text = texts.all[3], style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } } }
+        let refs = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, .. } }
+        show_commit_hash{ &ui, &app, oid = details.oid, width }
+        show_commit_parents{ &ui, &app, repo, details }
+        ui::end{ &ui, scope = refs }
+        let mut copy = ui::end_selection{ &ui, select = &pane.select }
+        if ui::add_selection_menu{ &ui, select = &pane.select, rows = null, selecting = scope, target = ui::NO_ID } { copy = true }
+        if copy { ui::copy_selection{ &ui, select = &pane.select, rows = null, text_of = get_said{ texts, _ } } }
+        ui::end{ &ui, scope = box }
+        // Should the measure be off, what was drawn is right.
+        if let r = ui::get_rect{ ui, id } { if r.w == width and r.h != pane.head.high and pane.head.width == width and pane.head.drawn == pane.made {
+            pane.head.high = r.h
+            ui::set_animating{ &ui }
+        } }
+        pane.head.drawn = pane.made
+    }
+
+    fn get_said { texts: CommitTexts, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 { return if part == 0 and key < texts.all.len { texts.all[key] } else { null } }
+
+    fn begin_head_line { mut ui: ui::Ui, label: []u8 } -> ui::Scope {
+        let t = ui.theme
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height - 4.0 }, gap = 6.0, align_y = ui::Align::center, clip = true, .. } }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+        return row
+    }
+
+    // Whole where there is room for it.
+    fn show_commit_hash { mut ui: ui::Ui, mut app: App, oid: git::Oid, width: i32 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let row = begin_head_line{ &ui, label = tr::commit_hash{ lang } }
+        let mut hex: [git::HEX_MOST]u8
+        let whole = git::format_oid{ oid, into = hex[..] }
+        let font = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
+        let small = get_small{ theme = t }
+        let need = ui::measure_text{ &ui, font, size = ui::to_font_size{ ui, size = small }, text = whole }
+        let text = if need + ui::to_pixels{ ui, length = 130.0 } <= width { whole } else { whole[..7] }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ font, size = small, color = t.text_muted, .. }, box = ui::Box{ .. } }
+        ui::describe_text{ &ui, id = ui::make_id{ ui, name = "commit hash" }, role = ui::Role::label, label = "commit hash", value = 0.0, flags = 0, text = whole }
+        if add_flat_button{ &ui, name = "copy hash", icon = ui::lucide::copy, tip = tr::commit_copy_hash{ lang }, enabled = true } { copy_hash{ &app, oid } }
+        ui::end{ &ui, scope = row }
+    }
+
+    // Each is gone to with a click.
+    fn show_commit_parents { mut ui: ui::Ui, mut app: App, repo: u64, details: git::Details } {
+        let t = ui.theme
+        let lang = ui.lang
+        let row = begin_head_line{ &ui, label = tr::commit_parents{ lang } }
+        let parents = list::items{ list = details.parents }
+        if parents.len == 0 { ui::add_text{ &ui, text = tr::commit_no_parents{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } } }
+        let mut to: ?git::Oid = null
+        for p at i in parents {
+            let scope = ui::push_key{ &ui, key = @as(u64, i) }
+            let id = ui::make_id{ ui, name = "parent" }
+            let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+            if it.hovered { ui::set_cursor{ &ui, cursor = ui::Cursor::hand } }
+            let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ height = ui::GROW, align_y = ui::Align::center, .. } }
+            let mut hex: [git::HEX_MOST]u8
+            let short = git::format_oid{ oid = p, into = hex[..] }[..7]
+            ui::add_text{ &ui, text = short, style = ui::TextStyle{ font = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }, size = get_small{ theme = t }, color = if it.hovered { t.text } else { t.info }, .. }, box = ui::Box{ .. } }
+            if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+            ui::end{ &ui, scope = el }
+            ui::describe_text{ &ui, id, role = ui::Role::button, label = "parent", value = @as(f32, i), flags = 0, text = short }
+            ui::add_tooltip{ &ui, anchor = id, text = tr::commit_go_parent{ lang } }
+            if it.clicked or (it.focused and ui::take_activation{ &ui, it }) { to = p }
+            ui::end{ &ui, scope }
+        }
+        ui::end{ &ui, scope = row }
+        if let oid = to {
+            pick_repo{ &app, repo }
+            go_to_commit{ &app, repo, oid }
+        }
     }
 
     // Without the empty lines it begins with, and the breaks at its end.

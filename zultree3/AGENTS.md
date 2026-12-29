@@ -19,6 +19,9 @@ record bugs that were hit: read them and keep the fix. Its structure is C#'s; do
 A screen shows what GitBench's same screen shows, and no more. Read its file before you build one. An
 idea of your own goes in your report, not in the app.
 
+A panel's toolbar that has a title at its left has its buttons at the right; one without a title has them at the left,
+lined up with what is below them.
+
 ## Where
 
 - Work only in the worktree `G:/Dev/zlang-zultree3`. `G:/Dev/zlang` is the owner's checkout: never

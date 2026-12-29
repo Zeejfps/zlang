@@ -1,44 +1,39 @@
-// The Changes tab: the files not staged and those that are, side by side or, in a narrow panel, one over
-// the other, and under them the commit box (commit_box.ctx), or in its place the operation in progress
-// (operation.ctx).
+// The Changes tab: the files that aren't as the last commit has them, in their tree and beside it one under the
+// other with their diffs (files_pane.ctx); each with a box for what is staged of it. Under them the commit box
+// (commit_box.ctx), or in its place the operation in progress (operation.ctx). In a narrow tab the tree isn't there.
 //
-// Keys, while a list has them: Enter stages what is selected, or takes it back, Delete asks to discard
-// it, Space goes to its diff; the rest is the list's (ui's row_selection.ctx) and its tree's
-// (diffview's files_view.ctx). A click shows a file's diff, a double click opens it in a tab of its own.
-// One of the lists has a selection at a time.
+// Keys, while the tree has them: Space and Enter stage what is selected, or take it back, Delete asks to discard
+// it; the rest is the list's (ui's row_selection.ctx) and its tree's (diffview's files_view.ctx). The files' own
+// are diffview's stack.ctx's.
 
-use std::list
+use std::{heap, list}
 
 namespace zultree3 {
-    const CHANGES_WIDE: []u8 = "changes across"
-    const CHANGES_TALL: []u8 = "changes down"
-    // As wide as this the lists are side by side.
-    const CHANGES_BESIDE: f32 = 520.0
     const FILES_MENU: []u8 = "files menu"
-    const SIDE_NAMES: [2][]u8 = ["unstaged", "staged"]
 
     fn show_changes { mut ui: ui::Ui, mut app: App } {
         let lang = ui.lang
         if show_place{ &ui, app } { return }
         let view = find_view{ &app, repo = app.store.active } ifnull { return }
         let id = ui::make_id{ ui, name = "changes panel" }
-        // As large as it was, when it comes into sight again: how it is laid out goes by that.
-        if let r = ui::get_rect{ ui, id } { app.views.changes_rect = r }
-        let rect = app.views.changes_rect
+        let room = find_room{ ui, id }
+        // As high as it was, when it comes into sight again: how the commit box is laid out goes by that.
+        if let r = ui::get_rect{ ui, id } { app.views.changes_height = r.h }
         let scale = ui::get_scale{ ui }
-        let width = @as(f32, rect.w) / scale
-        let height = @as(f32, rect.h) / scale
+        let width = @as(f32, room) / scale
+        let height = @as(f32, if app.views.changes_height > 0 { app.views.changes_height } else { ui.info.height }) / scale
         let panel = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
-        show_changes_bar{ &ui, &app }
-        if rect.w == 0 {
-            ui::set_animating{ &ui }
-        } else if has_no_files{ app, repo = view.repo } {
+        if has_no_files{ app, repo = view.repo } {
             show_note{ &ui, icon = ui::lucide::folder_git_2, title = tr::changes_bare{ lang }, hint = "" }
         } else if follow_changes{ &app, view } {
             let operation = see_operation{ app, view }
             show_module_section{ &ui, &app, repo = view.repo }
-            show_sides{ &ui, &app, view, width }
+            show_changed_files{ &ui, &app, view, room }
+            let foot_id = ui::make_id{ ui, name = "changes foot" }
+            app.views.foot = ui::get_rect{ ui, id = foot_id }
+            let foot = ui::begin_element{ &ui, id = foot_id, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, .. } }
             if has_commit_box{ operation } { show_commit_box{ &ui, &app, view, operation, width, height } } else if let o = operation { show_operation_panel{ &ui, &app, view, ongoing = o, width, height } }
+            ui::end{ &ui, scope = foot }
         } else {
             show_no_status{ &ui, &app, repo = view.repo }
         }
@@ -48,20 +43,6 @@ namespace zultree3 {
     fn has_no_files { app: App, repo: u64 } -> bool {
         let state = work::get_state{ work = app.work, repo } ifnull { return false }
         return if state.place is there{ repo = found } { found.top is bare } else { false }
-    }
-
-    // The panel's own toolbar.
-    fn show_changes_bar { mut ui: ui::Ui, mut app: App } {
-        let t = ui.theme
-        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 30.0 }, padding = ui::Insets{ left = 10.0, right = 4.0, .. }, gap = 4.0, align_y = ui::Align::center, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
-        ui::add_spacer{ &ui }
-        for command in [Command::stash, Command::discard_all] {
-            let why = find_hindrance{ app, command, repo = 0 }
-            let words = get_words{ &ui, command }
-            let tip = write_hindered_tip{ &ui, words, keys = get_keys{ app, command }, why = get_hindrance_words{ lang = ui.lang, why } }
-            if add_flat_button{ &ui, name = if command == Command::stash { "stash changes" } else { "discard all" }, icon = find_info{ command }.icon ifnull ui::lucide::trash, tip, enabled = why == Hindrance::none } { run_command{ &app, command, repo = 0 } }
-        }
-        ui::end{ &ui, scope = row }
     }
 
     // Git couldn't say what has changed, or hasn't yet.
@@ -83,139 +64,151 @@ namespace zultree3 {
         ui::end{ &ui, scope = col }
     }
 
-    // ---- the lists
-
-    fn show_sides { mut ui: ui::Ui, mut app: App, view: *mut View, width: f32 } {
-        let pane = &view.changes
-        let beside = width >= CHANGES_BESIDE
-        let key = if beside { CHANGES_WIDE } else { CHANGES_TALL }
-        let mut kept: [1]f32 = [0.5]
-        if not read_numbers{ store = app.store, key, into = kept[..] } or kept[0] < 0.05 or kept[0] > 0.95 { kept[0] = 0.5 }
-        let mut sizes = [ui::SplitSize::share{ fraction = kept[0] }, ui::SplitSize::share{ fraction = 1.0 - kept[0] }]
-        let mut target = ui::NO_ID
-        let mut keyed = false
-        let mut split = ui::begin_split{ &ui, id = if beside { "across" } else { "down" }, axis = if beside { ui::Axis::row } else { ui::Axis::column }, sizes = sizes[..], opts = ui::SplitOpts{ least = [60.0, 60.0], .. } }
-        while ui::next_split_part{ &ui, split = &split } {
-            let asked = show_side{ &ui, &app, view, side = split.part, beside }
-            if asked.target != ui::NO_ID {
-                target = asked.target
-                keyed = asked.keyed
-            }
-        }
-        ui::end{ &ui, scope = split.scope }
-        if split.changed { keep_share{ store = &app.store, key, sizes = sizes[..] } }
-        // Another repo's lists are where that one's were left.
-        app.views.changes_of = view.repo
-        // The side the selection was changed on has it alone.
-        for k in 0..2 {
-            let select = &pane.lists.sides[k].tree.select
-            if select.version == pane.picked[k] { continue }
-            if ui::count_selected_rows{ select = select.* } > 0 {
-                pane.side = k
-                ui::clear_row_selection{ select = &pane.lists.sides[1 - k].tree.select }
-                ui::set_animating{ &ui }
-            }
-        }
-        for k in 0..2 { pane.picked[k] = pane.lists.sides[k].tree.select.version }
-        if keyed { ui::open_popup_on{ &ui, id = FILES_MENU, anchor = target, side = ui::PopupSide::below } }
-        show_files_menu{ &ui, &app, view, target = if keyed { ui::NO_ID } else { target } }
-    }
+    // ---- the files
 
     // The menu that was asked for: over which element, and whether by a key.
     struct MenuAsk { target: ui::Id = ui::NO_ID, keyed: bool = false }
 
-    fn show_side { mut ui: ui::Ui, mut app: App, view: *mut View, side: usize, beside: bool } -> MenuAsk {
-        let t = ui.theme
-        let lang = ui.lang
+    // `room`: how wide the tab is, in pixels.
+    fn show_changed_files { mut ui: ui::Ui, mut app: App, view: *mut View, room: i32 } {
         let pane = &view.changes
-        let s = &pane.lists.sides[side]
-        let mut out = MenuAsk{ .. }
-        let named = ui::push_id{ &ui, name = SIDE_NAMES[side] }
-        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
-        show_side_head{ &ui, &app, view, side, beside }
-        if s.whole.len == 0 {
-            if side == UNSTAGED { show_note{ &ui, icon = ui::lucide::circle_check, title = tr::changes_none{ lang }, hint = tr::changes_none_hint{ lang } } } else { show_note{ &ui, icon = ui::lucide::inbox, title = tr::changes_none_staged{ lang }, hint = tr::changes_none_staged_hint{ lang } } }
-        } else {
-            let region = ui::make_id{ ui, name = "files" }
-            if app.views.changes_of != view.repo { ui::set_scroll{ &ui, id = region, x = 0, y = pane.y[side] } }
-            // Before the list, which would take them itself.
-            if ui::is_focused{ ui, id = region } { for command in [Command::move_files, Command::discard_files, Command::view_file] { if take_command_key{ &ui, app, command } {
-                if not (command == Command::discard_files and side == STAGED) { run_command{ &app, command, repo = 0 } }
-            } } }
-            let ask = diffview::show_change_files{ &ui, id = "files", tree = &s.tree, from = get_change_rows_from{ lists = pane.lists, side }, files = list::items{ list = s.files }, opts = diffview::FilesOpts{ row_height = t.row_height, box = get_list_box{ theme = t }, .. } }
-            if let v = ui::get_scroll_now{ ui, id = region } { pane.y[side] = v.y }
-            match ask {
-                picked{ file } => { pick_change{ &app, view, file = to_picked{ file = list::items{ list = s.whole }[file] } } }
-                opened{ file } => { open_file{ &app, repo = view.repo, file = to_picked{ file = list::items{ list = s.whole }[file] } } }
-                menu{ target, keyed } => {
-                    out = MenuAsk{ target, keyed }
-                    pane.menu_on = true
-                    pane.side = side
-                    note_menu_path{ pane, side }
+        let files = list::items{ list = pane.lists.files }
+        let of = FilesOf{ repo = view.repo, source = git::Source::uncommitted, files, version = pane.lists.version, listed = list::items{ list = pane.lists.whole }, head = pane.amended, .. }
+        follow_files{ &ui, &app, pane = &pane.files, of }
+        let fresh = app.views.changes_of != view.repo
+        app.views.changes_of = view.repo
+        let mut menu = MenuAsk{ .. }
+        let area = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
+        if files.len == 0 {
+            clear_files_pane{ &ui, work = &app.work, pane = &pane.files }
+            show_stack_head{ &ui, &app, view, narrow = false }
+            show_note{ &ui, icon = ui::lucide::circle_check, title = tr::changes_none{ lang = ui.lang }, hint = tr::changes_none_hint{ lang = ui.lang } }
+        } else if room >= ui::to_pixels{ ui, length = FILES_BESIDE } {
+            let mut sizes: [2]ui::SplitSize = [ui::SplitSize::keep{ size = 0.0 }; 2]
+            let mut split = begin_files_split{ &ui, app, sizes = sizes[..] }
+            while ui::next_split_part{ &ui, split = &split } {
+                let asked = if split.part == 0 { show_change_tree{ &ui, &app, view, fresh } } else {
+                    show_stack_head{ &ui, &app, view, narrow = false }
+                    show_change_stack{ &ui, &app, view, of, room = split.pixels[1] }
                 }
-                action | check | check_chosen | none => {}
+                if asked.target != ui::NO_ID { menu = asked }
             }
-            // The room below the rows: a click there selects nothing, and it has a menu too.
-            if ui::press{ &ui, id = region, opts = ui::PressOpts{ .. } }.pressed and ui::count_selected_rows{ select = s.tree.select } > 0 { ui::clear_row_selection{ select = &s.tree.select } }
-            if ui::press{ &ui, id = region, opts = ui::PressOpts{ button = 1, focusable = false, .. } }.pressed {
-                out = MenuAsk{ target = region, .. }
-                pane.menu_on = false
-                pane.side = side
-            }
+            end_files_split{ &ui, &app, split, sizes = sizes[..] }
+        } else {
+            show_stack_head{ &ui, &app, view, narrow = true }
+            menu = show_change_stack{ &ui, &app, view, of, room }
         }
-        ui::end{ &ui, scope = col }
-        ui::end{ &ui, scope = named }
+        ui::end{ &ui, scope = area }
+        if menu.keyed { ui::open_popup_on{ &ui, id = FILES_MENU, anchor = menu.target, side = ui::PopupSide::below } }
+        show_files_menu{ &ui, &app, view, target = if menu.keyed { ui::NO_ID } else { menu.target } }
+    }
+
+    fn show_change_stack { mut ui: ui::Ui, mut app: App, view: *mut View, of: FilesOf, room: i32 } -> MenuAsk {
+        let ask = show_files_stack{ &ui, &app, pane = &view.changes.files, of, with = StackLooks{ look = diffview::StackLook{ .. }, folded = false, width = room } }
+        match ask {
+            check{ file, on } => { move_checked{ &app, view, which = [file], on } }
+            action{ file, id, pick } => { act_on_part{ &app, view, file = @as(usize, file), act = @as(PartAct, id), pick } iferr err{ error } { note_trouble{ &app, error } } }
+            file_menu{ file, target } => {
+                choose_file{ pane = &view.changes, file }
+                view.changes.menu_on = true
+                set_text{ into = &view.changes.menu_path, text = of.files[file].path }
+                return MenuAsk{ target, .. }
+            }
+            none | menu => { return MenuAsk{ .. } }
+        }
+        ui::set_animating{ &ui }
+        return MenuAsk{ .. }
+    }
+
+    // What the menu of a file is of: what is selected, if the file is among it, else that file alone.
+    fn choose_file { pane: *mut ChangesPane, file: u32 } {
+        for i in get_chosen{ pane } { if i == file { return } }
+        let lists = &pane.lists
+        diffview::unfold_to_file{ tree = &lists.tree, path = list::items{ list = lists.files }[file].path }
+        _ = diffview::make_change_rows{ tree = &lists.tree, from = get_change_rows_from{ lists = lists.* }, files = list::items{ list = lists.files } } iferr { false }
+        if let row = diffview::find_file_row{ tree = lists.tree, file } { ui::select_row{ select = &lists.tree.select, keys = list::items{ list = lists.tree.keys }, at = row } }
+    }
+
+    fn show_change_tree { mut ui: ui::Ui, mut app: App, view: *mut View, fresh: bool } -> MenuAsk {
+        let pane = &view.changes
+        let lists = &pane.lists
+        let mut out = MenuAsk{ .. }
+        show_tree_head{ &ui, &app, view }
+        let region = ui::make_id{ ui, name = "tree files" }
+        // Before the list, which would take them itself.
+        if ui::is_focused{ ui, id = region } { for command in [Command::move_files, Command::discard_files] { if take_command_key{ &ui, app, command } { run_command{ &app, command, repo = 0 } } } }
+        let files = list::items{ list = lists.files }
+        match show_files_tree{ &ui, pane = &pane.files, tree = &lists.tree, from = get_change_rows_from{ lists = lists.* }, files, checks = true, fresh } {
+            check{ file, folder, on } => {
+                let mut which = list::new(u32){ realloc = heap::alloc, heap = app.heap }
+                defer list::free{ list = &which }
+                if let to = folder { diffview::list_folder_files{ files, file, folder = to, into = &which } iferr {} } else { list::push{ list = &which, item = file } iferr {} }
+                move_checked{ &app, view, which = list::items{ list = which }, on }
+            }
+            check_chosen{ on } => { move_checked{ &app, view, which = get_chosen{ pane }, on } }
+            menu{ target, keyed } => {
+                out = MenuAsk{ target, keyed }
+                pane.menu_on = true
+                note_menu_path{ pane }
+            }
+            none | picked | opened | action => {}
+        }
+        // The room below the rows: a click there selects nothing, and it has a menu too.
+        if ui::press{ &ui, id = region, opts = ui::PressOpts{ .. } }.pressed and ui::count_selected_rows{ select = lists.tree.select } > 0 { ui::clear_row_selection{ select = &lists.tree.select } }
+        if ui::press{ &ui, id = region, opts = ui::PressOpts{ button = 1, focusable = false, .. } }.pressed {
+            out = MenuAsk{ target = region, .. }
+            pane.menu_on = false
+        }
         return out
     }
 
     // The row the menu was opened on is the cursor's.
-    fn note_menu_path { pane: *mut ChangesPane, side: usize } {
-        let s = &pane.lists.sides[side]
+    fn note_menu_path { pane: *mut ChangesPane } {
+        let lists = &pane.lists
         list::clear{ list = &pane.menu_path }
-        let at = ui::find_row_mark{ keys = list::items{ list = s.tree.keys }, mark = s.tree.select.cursor } ifnull { return }
-        let r = list::items{ list = s.tree.rows }[at]
-        let path = list::items{ list = s.files }[r.file].path
+        let at = ui::find_row_mark{ keys = list::items{ list = lists.tree.keys }, mark = lists.tree.select.cursor } ifnull { return }
+        let r = list::items{ list = lists.tree.rows }[at]
+        let path = list::items{ list = lists.files }[r.file].path
         _ = git::add_text{ text = &pane.menu_path, bytes = path[..@min(@as(usize, r.to), path.len)] } iferr {}
     }
 
-    // `Unstaged (3)`, and the buttons at the right. The arrows point to the other list.
-    fn show_side_head { mut ui: ui::Ui, mut app: App, view: *mut View, side: usize, beside: bool } {
-        let t = ui.theme
+    // ---- the heads
+
+    // GitBench's buttons: what is done to the files selected, and to all.
+    fn show_tree_head { mut ui: ui::Ui, mut app: App, view: *mut View } {
         let lang = ui.lang
         let pane = &view.changes
-        let count = @as(i64, pane.lists.sides[side].whole.len)
-        let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height + 2.0 }, padding = ui::Insets{ left = 10.0, right = 4.0, .. }, gap = 1.0, align_y = ui::Align::center, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
-        if side == UNSTAGED { ui::write_fmt{ &ui, text = tr::changes_unstaged{ lang, count, _ } } } else { ui::write_fmt{ &ui, text = tr::changes_staged{ lang, count, _ } } }
-        let title = ui::take_text{ &ui }
-        let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, .. } }
-        ui::add_text{ &ui, text = title, style = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
-        ui::end{ &ui, scope = slot }
-        let title_id = ui::make_id{ ui, name = "title" }
-        ui::describe_text{ &ui, id = title_id, role = ui::Role::label, label = "title", value = @as(f32, count), flags = 0, text = title }
-        let on = app.store.settings.tree
-        if add_flat_button{ &ui, name = "tree", icon = if on { ui::lucide::list_tree } else { ui::lucide::list }, tip = tr::files_toggle{ lang }, enabled = true } { toggle_tree{ &app } }
-        let chosen = count_movable{ pane, side } > 0
-        let any = count_all_movable{ lists = pane.lists, side } > 0
-        let move_keys = get_keys{ app, command = Command::move_files }
-        if side == UNSTAGED {
-            let tip = write_tip{ &ui, words = tr::changes_discard_selected{ lang }, keys = get_keys{ app, command = Command::discard_files } }
-            if add_flat_button{ &ui, name = "discard selected", icon = ui::lucide::trash, tip, enabled = chosen } { run_command{ &app, command = Command::discard_files, repo = 0 } }
-            let stage_tip = write_tip{ &ui, words = tr::changes_stage_selected{ lang }, keys = move_keys }
-            if add_flat_button{ &ui, name = "stage selected", icon = if beside { ui::lucide::chevron_right } else { ui::lucide::chevron_down }, tip = stage_tip, enabled = chosen } { run_command{ &app, command = Command::move_files, repo = 0 } }
-            if add_flat_button{ &ui, name = "stage all", icon = if beside { ui::lucide::chevrons_right } else { ui::lucide::chevrons_down }, tip = tr::changes_stage_all{ lang }, enabled = any } { move_all{ &app, view, side } }
-        } else {
-            if add_flat_button{ &ui, name = "unstage all", icon = if beside { ui::lucide::chevrons_left } else { ui::lucide::chevrons_up }, tip = tr::changes_unstage_all{ lang }, enabled = any } { move_all{ &app, view, side } }
-            let tip = write_tip{ &ui, words = tr::changes_unstage_selected{ lang }, keys = move_keys }
-            if add_flat_button{ &ui, name = "unstage selected", icon = if beside { ui::lucide::chevron_left } else { ui::lucide::chevron_up }, tip, enabled = chosen } { run_command{ &app, command = Command::move_files, repo = 0 } }
-        }
+        let chosen = count_chosen{ pane }
+        let head = begin_part_head{ &ui, left = HEAD_OVER_TREE }
+        add_tree_toggle{ &ui, &app }
+        let tip = write_tip{ &ui, words = tr::changes_discard_selected{ lang }, keys = get_keys{ app, command = Command::discard_files } }
+        if add_flat_button{ &ui, name = "discard selected", icon = ui::lucide::trash, tip, enabled = chosen.discard > 0 } { run_command{ &app, command = Command::discard_files, repo = 0 } }
+        if add_flat_button{ &ui, name = "stage selected", icon = ui::lucide::chevron_right, tip = tr::changes_stage_selected{ lang }, enabled = chosen.stage > 0 } { move_files{ &app, view, which = get_chosen{ pane }, on = true } }
+        add_all_buttons{ &ui, &app, view }
+        if add_flat_button{ &ui, name = "unstage selected", icon = ui::lucide::chevron_left, tip = tr::changes_unstage_selected{ lang }, enabled = chosen.unstage > 0 } { move_files{ &app, view, which = get_chosen{ pane }, on = false } }
         ui::end{ &ui, scope = head }
     }
 
-    fn toggle_tree { mut app: App } {
-        let mut s = app.store.settings
-        s.tree = not s.tree
-        store::set_settings{ store = &app.store, settings = s } iferr {}
-        note_change{ &app }
+    fn add_all_buttons { mut ui: ui::Ui, mut app: App, view: *mut View } {
+        let lang = ui.lang
+        let lists = &view.changes.lists
+        if add_flat_button{ &ui, name = "stage all", icon = ui::lucide::chevrons_right, tip = tr::changes_stage_all{ lang }, enabled = count_stageable{ lists = lists.* } > 0 } { move_all{ &app, view, on = true } }
+        if add_flat_button{ &ui, name = "unstage all", icon = ui::lucide::chevrons_left, tip = tr::changes_unstage_all{ lang }, enabled = lists.staged > 0 } { move_all{ &app, view, on = false } }
+    }
+
+    // `narrow`: there is no tree, whose buttons for all files are here then.
+    fn show_stack_head { mut ui: ui::Ui, mut app: App, view: *mut View, narrow: bool } {
+        let pane = &view.changes
+        let head = begin_part_head{ &ui, left = HEAD_OVER_CARDS }
+        if narrow { add_all_buttons{ &ui, &app, view } }
+        add_view_buttons{ &ui, &app, pane = &pane.files, any = pane.lists.files.len > 0 }
+        for command in [Command::stash, Command::discard_all] {
+            let why = find_hindrance{ app, command, repo = 0 }
+            let words = get_words{ &ui, command }
+            let tip = write_hindered_tip{ &ui, words, keys = get_keys{ app, command }, why = get_hindrance_words{ lang = ui.lang, why } }
+            if add_flat_button{ &ui, name = if command == Command::stash { "stash changes" } else { "discard all" }, icon = find_info{ command }.icon ifnull ui::lucide::trash, tip, enabled = why == Hindrance::none } { run_command{ &app, command, repo = 0 } }
+        }
+        ui::end{ &ui, scope = head }
     }
 
     // ---- the menu
@@ -223,40 +216,45 @@ namespace zultree3 {
     fn show_files_menu { mut ui: ui::Ui, mut app: App, view: *mut View, target: ui::Id } {
         let lang = ui.lang
         let pane = &view.changes
-        let side = pane.side
         let menu = ui::begin_context_menu{ &ui, id = FILES_MENU, target, opts = ui::Opts{ .. } }
         if menu.open {
             if pane.menu_on {
-                let count = @as(i64, count_movable{ pane, side })
-                let clashes = if side == UNSTAGED { @as(i64, count_conflicted{ pane }) } else { 0 }
-                if clashes > 0 {
-                    ui::write_fmt{ &ui, text = tr::files_choose_mine{ lang, count = clashes, _ } }
+                let chosen = count_chosen{ pane }
+                if chosen.clashes > 0 {
+                    let count = @as(i64, chosen.clashes)
+                    ui::write_fmt{ &ui, text = tr::files_choose_mine{ lang, count, _ } }
                     let mine = ui::take_text{ &ui }
                     if ui::add_menu_item{ &ui, label = mine, opts = ui::Opts{ id = "choose mine", icon = ui::lucide::git_branch, .. } } { resolve_chosen{ &app, view, how = Resolving::mine } }
-                    ui::write_fmt{ &ui, text = tr::files_choose_theirs{ lang, count = clashes, _ } }
+                    ui::write_fmt{ &ui, text = tr::files_choose_theirs{ lang, count, _ } }
                     let theirs = ui::take_text{ &ui }
                     if ui::add_menu_item{ &ui, label = theirs, opts = ui::Opts{ id = "choose theirs", icon = ui::lucide::git_branch, .. } } { resolve_chosen{ &app, view, how = Resolving::theirs } }
-                    ui::write_fmt{ &ui, text = tr::files_mark_resolved{ lang, count = clashes, _ } }
+                    ui::write_fmt{ &ui, text = tr::files_mark_resolved{ lang, count, _ } }
                     let marks = ui::take_text{ &ui }
                     if ui::add_menu_item{ &ui, label = marks, opts = ui::Opts{ id = "mark resolved", icon = ui::lucide::square_check, .. } } { resolve_chosen{ &app, view, how = Resolving::as_is } }
                 }
-                if count > 0 {
-                    if side == UNSTAGED { ui::write_fmt{ &ui, text = tr::files_stage{ lang, count, _ } } } else { ui::write_fmt{ &ui, text = tr::files_unstage{ lang, count, _ } } }
+                if chosen.stage > 0 {
+                    ui::write_fmt{ &ui, text = tr::files_stage{ lang, count = @as(i64, chosen.stage), _ } }
                     let words = ui::take_text{ &ui }
-                    if ui::add_menu_item{ &ui, label = words, opts = ui::Opts{ id = "move", icon = if side == UNSTAGED { ui::lucide::chevron_right } else { ui::lucide::chevron_left }, shortcut = get_menu_keys{ &ui, app, command = Command::move_files }, .. } } { run_command{ &app, command = Command::move_files, repo = 0 } }
+                    if ui::add_menu_item{ &ui, label = words, opts = ui::Opts{ id = "stage", icon = ui::lucide::chevron_right, shortcut = get_menu_keys{ &ui, app, command = Command::move_files }, .. } } { move_files{ &app, view, which = get_chosen{ pane }, on = true } }
                 }
-                if count > 0 and side == UNSTAGED {
-                    ui::write_fmt{ &ui, text = tr::files_discard{ lang, count, _ } }
+                if chosen.unstage > 0 {
+                    ui::write_fmt{ &ui, text = tr::files_unstage{ lang, count = @as(i64, chosen.unstage), _ } }
+                    let words = ui::take_text{ &ui }
+                    // The keys stage first what isn't.
+                    let keys = if chosen.stage == 0 { get_menu_keys{ &ui, app, command = Command::move_files } } else { ui::Shortcut{ .. } }
+                    if ui::add_menu_item{ &ui, label = words, opts = ui::Opts{ id = "unstage", icon = ui::lucide::chevron_left, shortcut = keys, .. } } { move_files{ &app, view, which = get_chosen{ pane }, on = false } }
+                }
+                if chosen.discard > 0 {
+                    ui::write_fmt{ &ui, text = tr::files_discard{ lang, count = @as(i64, chosen.discard), _ } }
                     let words = ui::take_text{ &ui }
                     if ui::add_menu_item{ &ui, label = words, opts = ui::Opts{ id = "discard", icon = ui::lucide::trash, shortcut = get_menu_keys{ &ui, app, command = Command::discard_files }, .. } } { run_command{ &app, command = Command::discard_files, repo = 0 } }
                 }
                 // Git stashes nothing while a file is in conflict.
-                if count > 0 and pane.lists.conflicts == 0 {
-                    ui::write_fmt{ &ui, text = tr::files_stash{ lang, count, _ } }
+                if chosen.all > 0 and pane.lists.conflicts == 0 {
+                    ui::write_fmt{ &ui, text = tr::files_stash{ lang, count = @as(i64, chosen.all), _ } }
                     let words = ui::take_text{ &ui }
                     if ui::add_menu_item{ &ui, label = words, opts = ui::Opts{ id = "stash", icon = ui::lucide::archive, .. } } { stash_chosen{ &app, view } }
                 }
-                if ui::add_menu_item{ &ui, label = tr::changes_view{ lang }, opts = ui::Opts{ id = "view", icon = ui::lucide::scroll_text, shortcut = get_menu_keys{ &ui, app, command = Command::view_file }, .. } } { run_command{ &app, command = Command::view_file, repo = 0 } }
                 ui::add_menu_separator{ &ui }
                 if ui::add_menu_item{ &ui, label = tr::command_copy_path{ lang }, opts = ui::Opts{ id = "copy path", icon = ui::lucide::copy, .. } } { copy_chosen{ &app, view, what = Copied::path } }
                 if ui::add_menu_item{ &ui, label = tr::files_copy_full{ lang }, opts = ui::Opts{ id = "copy full path", icon = ui::lucide::copy, .. } } { copy_chosen{ &app, view, what = Copied::full } }
@@ -268,27 +266,22 @@ namespace zultree3 {
                 }
                 ui::add_menu_separator{ &ui }
             }
-            let any = count_all_movable{ lists = pane.lists, side } > 0
-            if side == UNSTAGED {
-                if ui::add_menu_item{ &ui, label = tr::changes_stage_all{ lang }, opts = ui::Opts{ id = "all", icon = ui::lucide::chevrons_right, enabled = any, .. } } { move_all{ &app, view, side } }
-                if ui::add_menu_item{ &ui, label = tr::changes_discard_all{ lang }, opts = ui::Opts{ id = "discard all", icon = ui::lucide::trash, enabled = any, .. } } { run_command{ &app, command = Command::discard_all, repo = 0 } }
-            } else if ui::add_menu_item{ &ui, label = tr::changes_unstage_all{ lang }, opts = ui::Opts{ id = "all", icon = ui::lucide::chevrons_left, enabled = any, .. } } { move_all{ &app, view, side } }
+            if ui::add_menu_item{ &ui, label = tr::changes_stage_all{ lang }, opts = ui::Opts{ id = "all", icon = ui::lucide::chevrons_right, enabled = count_stageable{ lists = pane.lists } > 0, .. } } { move_all{ &app, view, on = true } }
+            if ui::add_menu_item{ &ui, label = tr::changes_unstage_all{ lang }, opts = ui::Opts{ id = "none", icon = ui::lucide::chevrons_left, enabled = pane.lists.staged > 0, .. } } { move_all{ &app, view, on = false } }
+            if ui::add_menu_item{ &ui, label = tr::changes_discard_all{ lang }, opts = ui::Opts{ id = "discard all", icon = ui::lucide::trash, enabled = can_use{ app, command = Command::discard_all, repo = 0 }, .. } } { run_command{ &app, command = Command::discard_all, repo = 0 } }
             if app.store.settings.tree {
                 ui::add_menu_separator{ &ui }
-                if ui::add_menu_item{ &ui, label = tr::expand_all{ lang }, opts = ui::Opts{ id = "expand all", icon = ui::lucide::chevron_down, .. } } { fold_side{ pane, side, folded = false } }
-                if ui::add_menu_item{ &ui, label = tr::collapse_all{ lang }, opts = ui::Opts{ id = "collapse all", icon = ui::lucide::chevron_right, .. } } { fold_side{ pane, side, folded = true } }
+                if ui::add_menu_item{ &ui, label = tr::expand_all{ lang }, opts = ui::Opts{ id = "expand all", icon = ui::lucide::chevron_down, .. } } { fold_folders{ pane, folded = false } }
+                if ui::add_menu_item{ &ui, label = tr::collapse_all{ lang }, opts = ui::Opts{ id = "collapse all", icon = ui::lucide::chevron_right, .. } } { fold_folders{ pane, folded = true } }
             }
         }
         ui::end{ &ui, scope = menu }
     }
 
+    fn fold_folders { pane: *mut ChangesPane, folded: bool } { for f in list::items{ list = pane.lists.files } { diffview::fold_above_file{ tree = &pane.lists.tree, path = f.path, folded } } }
+
     // A closed menu works its items' keys too, which are the list's.
     fn get_menu_keys { mut ui: ui::Ui, app: App, command: Command } -> ui::Shortcut { return if ui::is_menu_silent{ &ui } { ui::Shortcut{ .. } } else { get_keys{ app, command } } }
-
-    fn fold_side { pane: *mut ChangesPane, side: usize, folded: bool } {
-        let s = &pane.lists.sides[side]
-        for f in list::items{ list = s.files } { diffview::fold_above_file{ tree = &s.tree, path = f.path, folded } }
-    }
 
     enum Copied: u8 { path, full, name }
 
@@ -296,7 +289,7 @@ namespace zultree3 {
     fn copy_chosen { mut app: App, view: *mut View, what: Copied } {
         let repo = store::find_repo{ store = app.store, repo = view.repo } ifnull { return }
         let pane = &view.changes
-        let files = list::items{ list = pane.lists.sides[pane.side].files }
+        let files = list::items{ list = pane.lists.files }
         list::clear{ list = &app.wish_text }
         for i at n in get_chosen{ pane } {
             let path = files[i].path

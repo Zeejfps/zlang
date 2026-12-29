@@ -16,9 +16,8 @@ namespace zultree3 {
         settings{ page: SettingsPage },
         remove_group{ group: u64 },
         discard{ repo: u64 },           // discard.ctx
-        // The lines of the patch, of a file whose diff was of this version in the pane of `tab` when it was
-        // made. `all`: they are all that the file has.
-        discard_part{ repo: u64, tab: u64, version: u64, all: bool, lines: bool },
+        // The lines of `part`, of a file that was as `guard` says when it was asked for.
+        discard_part{ repo: u64, guard: u64, lines: bool },
         // `stuck`: git couldn't, and is to forget the operation instead.
         abort{ repo: u64, doing: OperationKind, stuck: bool },
         clone,
@@ -64,7 +63,7 @@ namespace zultree3 {
         ticket: u64 = 0, stopping: bool = false,
         repo: u64 = 0, signs_in: bool = false,      // of the action it did last; whether that failed for want of an account
         gist: git::Text, words: git::Text,
-        patch: git::Text, files: DiscardFiles, form: Form,
+        part: PartDraft, files: DiscardFiles, form: Form,
         fresh: bool = false,            // it has just opened
     }
 
@@ -76,7 +75,7 @@ namespace zultree3 {
     }
 
     fn make_dialog { heap: *mut heap::Heap } -> Dialog {
-        return Dialog{ title = git::make_text{ heap }, text = git::make_text{ heap }, gist = git::make_text{ heap }, words = git::make_text{ heap }, patch = git::make_text{ heap }, files = make_discard_files{ heap }, form = make_form{ heap }, .. }
+        return Dialog{ title = git::make_text{ heap }, text = git::make_text{ heap }, gist = git::make_text{ heap }, words = git::make_text{ heap }, part = make_part_draft{ heap }, files = make_discard_files{ heap }, form = make_form{ heap }, .. }
     }
 
     // One that is busy isn't put away for another.
@@ -189,7 +188,7 @@ namespace zultree3 {
             settings{ page } => { show_settings{ &ui, &app, page } }
             remove_group{ group } => { show_remove_group{ &ui, &app, group } }
             discard{ repo } => { show_discard{ &ui, &app, repo } }
-            discard_part{ repo, tab, version, lines } => { show_discard_part{ &ui, &app, repo, tab, version, lines } }
+            discard_part{ repo, guard, lines } => { show_discard_part{ &ui, &app, repo, guard, lines } }
             abort{ repo, doing, stuck } => { show_abort{ &ui, &app, repo, doing, stuck } }
             clone => { show_clone{ &ui, &app } }
             create_branch{ repo } => { show_create_branch{ &ui, &app, repo } }

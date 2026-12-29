@@ -24,28 +24,10 @@ namespace zultree3 {
         let view = find_view{ &app, repo } ifnull { return }
         if not follow_changes{ &app, view } { return }
         if not open_form{ &app, kind = DialogKind::stash{ repo }, title = tr::stash_title{ lang = app.lang } } { return }
-        let sides = &view.changes.lists.sides
-        let which: []u32 = if view.changes.side == UNSTAGED { get_chosen{ pane = &view.changes } } else { [] }
-        fill_stash{ into = &app.dialog.files, unstaged = list::items{ list = sides[UNSTAGED].files }, staged = list::items{ list = sides[STAGED].files }, which } iferr err{ error } {
+        fill_discard{ into = &app.dialog.files, files = list::items{ list = view.changes.lists.files }, which = get_chosen{ pane = &view.changes }, conflicted = false } iferr err{ error } {
             close_dialog{ &app }
             note_trouble{ &app, error }
         }
-    }
-
-    // A file on both sides is there once, as it is on disk.
-    fn fill_stash { mut into: DiscardFiles, unstaged: []diffview::ChangeFile, staged: []diffview::ChangeFile, which: []u32 } -> ! {
-        try fill_discard{ &into, files = unstaged, which, conflicted = false }
-        for f in staged {
-            let mut there = false
-            for g in unstaged { if g.path == f.path { there = true } }
-            if there or f.status == diffview::FileStatus::conflicted { continue }
-            let mut own = f
-            own.path = try work::keep_text{ keep = &into.keep, text = f.path }
-            own.from = try work::keep_text{ keep = &into.keep, text = f.from }
-            try list::push{ list = &into.files, item = own }
-            try list::push{ list = &into.ticked, item = which.len == 0 }
-        }
-        count_ticked{ files = &into }
     }
 
     fn show_stash { mut ui: ui::Ui, mut app: App, repo: u64 } {
@@ -90,7 +72,7 @@ namespace zultree3 {
     // The files picked, at once and with git's own message.
     fn stash_chosen { mut app: App, view: *mut View } {
         let pane = &view.changes
-        let files = list::items{ list = pane.lists.sides[pane.side].files }
+        let files = list::items{ list = pane.lists.files }
         let mut paths = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
         defer list::free{ list = &paths }
         let mut untracked = false

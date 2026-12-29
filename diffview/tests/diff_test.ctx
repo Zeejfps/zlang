@@ -68,7 +68,7 @@ namespace diffview_tests {
         @expect(&t, made.facts.change == diffview::FileChange::created and made.facts.new_mode == 33261 and get_bytes{ list = made.path } == "run.sh" and made.old_path.len == 0)
         diffview::free_diff_doc{ doc = &made }
         let mut binary = try read_doc{ heap = &h, path = "a.png", text = "index 1..2\nBinary files a/a.png and b/a.png differ\n" }
-        @expect(&t, binary.facts.binary and binary.lines.len == 0 and not diffview::can_patch{ doc = binary })
+        @expect(&t, binary.facts.binary and binary.lines.len == 0)
         diffview::free_diff_doc{ doc = &binary }
         let mut cut = try read_doc{ heap = &h, path = "a", text = "@@ -1,9 +1,9 @@\n a\n-b" }
         @expect(&t, cut.lines.len == 2)
@@ -246,12 +246,7 @@ namespace diffview_tests {
         for c at i in "oNe" { doc.find.text[i] = c }
         doc.find.len = 3
         @expect(&t, diffview::refresh_find{ &doc, most = diffview::FIND_STEP } and doc.find.found.len == 4 and not diffview::refresh_find{ &doc, most = diffview::FIND_STEP })
-        diffview::step_find{ &doc, step = 0, from = 2 }
-        @expect(&t, doc.find.now == 2)
-        for _ in 0..2 { diffview::step_find{ &doc, step = 1, from = 0 } }
-        @expect(&t, doc.find.now == 0)
-        diffview::step_find{ &doc, step = -1, from = 0 }
-        @expect(&t, doc.find.now == 3)
+        @expect(&t, diffview::find_match_from{ doc, row = 2 } == 2 and diffview::find_match_from{ doc, row = 4 } == null)
         // Side by side the line both have counts once.
         try diffview::make_rows{ &doc, shape = diffview::DiffShape{ split = true, .. } }
         doc.view.made = 2

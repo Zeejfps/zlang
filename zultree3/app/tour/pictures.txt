@@ -22,18 +22,15 @@ key escape
 frames 3
 click "repos/#1"
 frames 3
-click "commits/#13/Commit"
+click "commits/#3/Commit"
 frames 4
-click "commit/files/#1"
+click "fold files"
 frames 4
 shot {shot}-diff.png
-key s alt
-frames 3
-click "open in tab"
-frames 4
-key s alt
 click "commits/#6/Commit"
 key enter
+frames 4
+click "fold files"
 frames 4
 shot {shot}-opened.png
 click "repos/#6"
@@ -46,16 +43,14 @@ click "repos/#3"
 frames 3
 key digit_4 alt
 frames 5
-click "unstaged/files/#1"
-frames 4
 shot {shot}-orchard.png
 # Changes: a file and its hunk, the menu, what is asked before discarding, and an amend.
 click "repos/#1"
 frames 4
-click "unstaged/files/#3"
+click "tree files/#7"
 frames 4
 shot {shot}-changes.png
-click "unstaged/discard selected"
+click "discard selected"
 frames 3
 shot {shot}-discard.png
 key escape

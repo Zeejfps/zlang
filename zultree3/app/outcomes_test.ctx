@@ -12,11 +12,11 @@ namespace zultree3_tests {
         let mut h = heap::new{ &mem }
         let lang = l10n::pick_tag{ tag = "en" }
         let mut text = git::make_text{ heap = &h }
-        let patch = work::Action::apply_patch{ patch = "", to = git::Target::disk, reverse = true }
-        let mut report = make_report{ heap = &h, action = patch, outcome = work::Outcome::applied{ how = git::Applied::no_match }, words = "error: patch failed" }
+        let patch = work::Action::move_part{ part = git::Part{ file = git::DiffFile{ path = "a", .. }, options = git::DiffOptions{ .. }, shown = 0, picked = [] }, how = git::PartMove::discard }
+        let mut report = make_report{ heap = &h, action = patch, outcome = work::Outcome::part_moved{ how = git::PartMoved::no_match }, words = "error: patch failed" }
         @expect(&t, zultree3::describe_outcome{ lang, report = &report, &text } == zultree3::make_wrong{ line = tr::patch_no_match{ lang }, words = "error: patch failed" })
         @expect(&t, zultree3::get_failed_title{ lang, action = patch } == tr::failed_discard{ lang })
-        report.outcome = work::Outcome::applied{ how = git::Applied::done }
+        report.outcome = work::Outcome::part_moved{ how = git::PartMoved::done }
         @expect(&t, zultree3::describe_outcome{ lang, report = &report, &text } is quiet)
         report.outcome = work::Outcome::failed{ fault = work::Fault::stopped }
         @expect(&t, zultree3::describe_outcome{ lang, report = &report, &text } is stopped)

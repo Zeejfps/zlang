@@ -10,9 +10,8 @@
 //    program keeps its ChangeTree.
 //  - Last, when the program says more files are to come than it gave, a row for them.
 //
-// A row's key is of its path (and, for a file, whether git keeps it: a file taken out of the index
-// but still on disk is two rows of one path), so what is selected and folded stays through a
-// refresh, whatever came and went.
+// A row's key is of its path, which a file is given with once, so what is selected and folded stays
+// through a refresh, whatever came and went and whatever became of the file.
 //
 // The rows are made again only when what they come from changes (RowsFrom: the program's count of
 // its files' changes, how many it gave and has in all, the view), or a fold.
@@ -305,13 +304,8 @@ namespace diffview {
     const FOLDER_HASH: u64 = 14695981039346656037
     fn step_folder_hash { h: u64, c: u8 } -> u64 { return (h ^ @as(u64, c)) *% 1099511628211 }
 
-    // A file's row's key: its path's hash, git's own files and those it does not keep told apart.
-    fn make_file_key { file: ChangeFile } -> u64 {
-        let h = hash_folder{ path = file.path }
-        let own = if file.status == FileStatus::untracked { h ^ 1 } else { h }
-        // Bit 62 is the row of the files to come.
-        return @max(own & (MORE_ROW_KEY - 1), 1)
-    }
+    // A file's row's key: its path's hash, but for bit 62, which is the row of the files to come.
+    fn make_file_key { file: ChangeFile } -> u64 { return @max(hash_folder{ path = file.path } & (MORE_ROW_KEY - 1), 1) }
 
     fn is_change_folded { tree: ChangeTree, key: u64 } -> bool { return map::has{ m = tree.folds, key } }
 

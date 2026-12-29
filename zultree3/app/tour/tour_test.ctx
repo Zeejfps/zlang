@@ -55,6 +55,7 @@ namespace tour_tests {
             Tour{ name = "group", script = "group.txt", .. },
             Tour{ name = "links", script = "links.txt", .. },
             Tour{ name = "seek", script = "seek.txt", .. },
+            Tour{ name = "history", script = "history.txt", .. },
             Tour{ name = "behind", script = "pull.txt", repo = "repos/behind", .. },
             Tour{ name = "ahead", script = "push.txt", repo = "repos/ahead", .. },
             Tour{ name = "locked", script = "locked.txt", repo = "repos/locked", .. },

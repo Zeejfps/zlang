@@ -9,4 +9,3 @@ shot {shot}.png
 click "abort/go"
 frames 8
 expect "amend"
-value "staged/title" 0

@@ -48,10 +48,20 @@ namespace diffview_tests {
         for r in list::items{ list = s.doc.view.rows } {
             for k in 0..2 {
                 let line = diffview::get_row_line{ row = r, side = k }
-                if r.kind == diffview::RowKind::line and line != diffview::NO_LINE { if diffview::get_line_text{ doc = s.doc, line } == words { return r.y - s.doc.view.y } }
+                if r.kind == diffview::RowKind::line and line != diffview::NO_LINE { if diffview::get_line_text{ doc = s.doc.*, line } == words { return r.y - s.doc.view.y } }
             }
         }
         return null
+    }
+
+    // The file read again, by a task in a program: given in place of what the view has.
+    fn read_again { mut s: ViewScene, facts: diffview::FileFacts, hunks: []diffview::InputHunk, text: ?[]u8 } -> ! {
+        let doc = try std::alloc::new(diffview::DiffDoc, heap::Heap){ realloc = heap::alloc, heap = s.heap, value = diffview::make_diff_doc{ heap = s.heap, path = "a.txt", old_path = "" } }
+        try diffview::set_diff_hunks{ doc, facts, hunks }
+        if let bytes = text { _ = try diffview::set_new_text{ doc, text = bytes } }
+        try diffview::prepare_diff{ doc, shape = s.shape }
+        try diffview::put_file_diff{ stack = &s.stack, path = "a.rs", doc }
+        s.doc = doc
     }
 
     #test
@@ -59,17 +69,19 @@ namespace diffview_tests {
         for split in [false, true] {
             let mut arena = ui_check::make_heap{ &mem }
             let mut h = heap::new{ &mem }
-            let mut s = ViewScene{ doc = diffview::make_diff_doc{ heap = &h, path = "a.txt", old_path = "" }, can_open = true, .. }
+            let mut s = try make_scene_of{ heap = &h, doc = diffview::make_diff_doc{ heap = &h, path = "a.txt", old_path = "" } }
+            s.can_open = true
             s.shape.split = split
             let facts = diffview::FileFacts{ .. }
-            try diffview::set_diff_hunks{ doc = &s.doc, facts, hunks = try make_hunks{ heap = &h, count = 400, more = 0, skip = 0 } }
+            try diffview::set_diff_hunks{ doc = s.doc, facts, hunks = try make_hunks{ heap = &h, count = 400, more = 0, skip = 0 } }
             let mut rig = try make_view_rig{ &arena, heap = &h, &s, dark = true, scale = 1.0, width = 700, height = 300 }
-            @require(&t, try diffview::set_new_text{ doc = &s.doc, text = try write_numbered{ heap = &h, count = 400, more = 0, new = true, skip = 0 } })
+            @require(&t, try diffview::set_new_text{ doc = s.doc, text = try write_numbered{ heap = &h, count = 400, more = 0, new = true, skip = 0 } })
             // The lines between two hunks above the view are open, and some below it.
-            diffview::open_gap{ doc = &s.doc, gap = 3, how = diffview::GapOpen::all }
-            diffview::open_gap{ doc = &s.doc, gap = 21, how = diffview::GapOpen::all }
+            diffview::open_gap{ doc = s.doc, gap = 3, how = diffview::GapOpen::all }
+            diffview::open_gap{ doc = s.doc, gap = 21, how = diffview::GapOpen::all }
             step_view{ rig = &rig, &s, count = 2 }
-            diffview::go_to_row{ doc = &s.doc, row = diffview::find_line_row{ doc = s.doc, line = 81 } ifnull 0 }
+            s.doc.view.go_to = diffview::find_line_row{ doc = s.doc.*, line = 81 }
+            s.stack.go = diffview::StackGo::change{ key = diffview::hash_stack_path{ path = "a.rs" }, step = 0 }
             step_view{ rig = &rig, &s, count = 2 }
             let before = find_words_y{ s, words = "line 210!" } ifnull -1000
             @expect(&t, before >= 0 and before < 300 and s.doc.view.y > 300)
@@ -77,7 +89,7 @@ namespace diffview_tests {
             // The change of line 50, above the view, is staged: the old side has it now, and the new one stays.
             let hunks_1 = try make_hunks{ heap = &h, count = 400, more = 0, skip = 50 }
             let text_1 = try write_numbered{ heap = &h, count = 400, more = 0, new = true, skip = 0 }
-            @expect(&t, try diffview::refresh_diff{ doc = &s.doc, facts, hunks = hunks_1, text = text_1, still = diffview::DiffSide::new })
+            try read_again{ &s, facts, hunks = hunks_1, text = text_1 }
             step_view{ rig = &rig, &s, count = 1 }
             @expect(&t, find_words_y{ s, words = "line 210!" } == before)
             @expect(&t, find_words_y{ s, words = "line 35" } != null and find_words_y{ s, words = "line 215" } != null and find_words_y{ s, words = "line 55" } == null)
@@ -85,13 +97,13 @@ namespace diffview_tests {
             // Seven lines are put in at the file's top: the old side stays.
             let hunks_2 = try make_hunks{ heap = &h, count = 400, more = 7, skip = 0 }
             let text_2 = try write_numbered{ heap = &h, count = 400, more = 7, new = true, skip = 0 }
-            @expect(&t, try diffview::refresh_diff{ doc = &s.doc, facts, hunks = hunks_2, text = text_2, still = diffview::DiffSide::old })
+            try read_again{ &s, facts, hunks = hunks_2, text = text_2 }
             step_view{ rig = &rig, &s, count = 1 }
             @expect(&t, find_words_y{ s, words = "line 210!" } == before)
             @expect(&t, find_words_y{ s, words = "line 35" } != null and find_words_y{ s, words = "line 215" } != null)
 
             // The change in view goes: the next line takes its place.
-            @expect(&t, try diffview::refresh_diff{ doc = &s.doc, facts, hunks = try make_hunks{ heap = &h, count = 400, more = 7, skip = 210 }, text = null, still = diffview::DiffSide::new })
+            try read_again{ &s, facts, hunks = try make_hunks{ heap = &h, count = 400, more = 7, skip = 210 }, text = null }
             step_view{ rig = &rig, &s, count = 1 }
             let after = find_words_y{ s, words = "line 220!" } ifnull -1000
             @expect(&t, after >= 0 and after < 300)

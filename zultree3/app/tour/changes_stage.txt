@@ -1,72 +1,66 @@
-# Unstaged is 0 new 1 one.txt 2 two.txt 3 a.txt 4 b.txt 5 gone.txt, staged 0 moved.txt.
+# The tree is 0 new 1 one.txt 2 two.txt 3 a.txt 4 b.txt 5 gone.txt 6 moved.txt, which is staged.
 frames 4
 key digit_4 alt
+frames 5
+text "staged" "1 of 6 files staged"
+value "tree files/#6/check" 1
+# A hunk of a.txt, which a click in the tree goes to: its box is half on, and the diff stays as it is.
+click "tree files/#3"
 frames 4
-value "unstaged/title" 5
-value "staged/title" 1
-# A hunk of a.txt: it is on both sides, and the diff goes on with those that are left.
-click "unstaged/files/#3"
-frames 4
-text "diff file" "a.txt"
-move 1200 560
+move 1200 153
 frames 2
 shot {shot}-hunk.png
-click "Stage"
+click "a.txt/#0/Stage"
 frames 1
-value "staged/title" 2
-value "unstaged/title" 5
+value "a.txt/check" 0.5
 frames 5
-text "diff file" "a.txt"
 # The new line 20 alone, picked by its number.
-move 1050 621
+move 800 418
 frames 1
 down
 frames 1
 up
 frames 2
 shot {shot}-lines.png
-click "Stage lines"
+click "a.txt/line actions/Stage lines"
 frames 5
-# The first hunk taken back.
-click "staged/files/#0"
-frames 4
-move 1200 560
+# The first hunk taken back: that is all it has now.
+move 1200 153
 frames 2
-click "Unstage"
+click "a.txt/#0/Unstage"
 frames 5
-value "staged/title" 2
-value "unstaged/title" 5
-# A folder with what is in it, in the frame after the key, and the next file is gone on to.
-click "unstaged/files/#0"
-frames 2
-key enter
-frames 2
-value "unstaged/title" 3
-value "staged/title" 4
-expect "unstaged/files/#0" selected
-frames 4
-text "diff file" "a.txt"
-# Two at once, with Shift.
-click "unstaged/files/#1"
-hold shift
-click "unstaged/files/#2"
-hold
-click "stage selected"
-frames 4
-value "unstaged/title" 1
-expect "stage selected" enabled
-# Three taken back, one of them a renamed file, which is two again.
-click "staged/files/#2"
-hold ctrl
-click "staged/files/#5"
-click "staged/files/#6"
-hold
+value "a.txt/check" 0.5
+value "tree files/#3/check" 0.5
+expect "a.txt/#0/Stage"
+# A folder by its box, whose files fold, and one of them back by its own.
+click "tree files/#0/check"
 frames 1
+value "new/one.txt/check" 1
+value "new/one.txt/header" 0
+text "staged" "3 of 6 files staged"
+frames 5
+click "tree files/#2/check"
+frames 5
+value "tree files/#0/check" 0.5
+value "tree files/#2/check" 0
+# By the keys: Enter, and Space there and back.
+click "tree files/#4"
 key enter
+frames 5
+value "b.txt/check" 1
+click "tree files/#5"
+key space
+frames 5
+value "gone.txt/check" 1
+key space
+frames 5
+value "gone.txt/check" 0
+# A renamed file taken back is two again.
+click "tree files/#6"
 frames 2
-value "staged/title" 3
-value "unstaged/title" 5
-frames 4
-value "staged/title" 3
-value "unstaged/title" 5
+expect "stage selected" disabled
+click "unstage selected"
+frames 6
+text "staged" "2 of 7 files staged"
+value "tree files/#7/check" 0
 shot {shot}-end.png

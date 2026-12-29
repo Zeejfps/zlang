@@ -166,6 +166,13 @@ namespace zultree3 {
         if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "reset", icon = ui::lucide::git_branch, enabled, .. } } { ask_reset{ &app, repo, to = oid } }
     }
 
+    fn copy_hash { mut app: App, oid: git::Oid } {
+        let mut hex: [git::HEX_MOST]u8
+        set_text{ into = &app.wish_text, text = git::format_oid{ oid, into = hex[..] } }
+        app.wish = Wish{ kind = WishKind::copy }
+        say_done{ &app, repo = 0, title = tr::done_copy_hash{ lang = app.lang }, words = "" }
+    }
+
     // The tags on it first, each with what is done to it; then what is made here, and what the commit does.
     fn show_commit_menu { mut ui: ui::Ui, mut app: App, view: *mut View, target: ui::Id } {
         let lang = ui.lang
@@ -208,10 +215,7 @@ namespace zultree3 {
             if ui::add_menu_item{ &ui, label = tr::commit_revert{ lang }, opts = ui::Opts{ id = "revert", icon = ui::lucide::undo_2, enabled = free, .. } } { act{ &app, repo, action = work::Action::revert{ oids = [oid], parent = 0 } } }
             ui::add_menu_separator{ &ui }
             if ui::add_menu_item{ &ui, label = tr::commit_copy_hash{ lang }, opts = ui::Opts{ id = "copy hash", icon = ui::lucide::copy, .. } } {
-                let mut hex: [git::HEX_MOST]u8
-                set_text{ into = &app.wish_text, text = git::format_oid{ oid, into = hex[..] } }
-                app.wish = Wish{ kind = WishKind::copy }
-                say_done{ &app, repo = 0, title = tr::done_copy_hash{ lang }, words = "" }
+                copy_hash{ &app, oid }
             }
         } }
         ui::end{ &ui, scope = menu }

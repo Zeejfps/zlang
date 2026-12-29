@@ -1,17 +1,20 @@
 // The dock's tabs, and the rules for them. No window: tabs_test.ctx tests it without one.
 //
-//   PANELS                six tabs that are always there; closed, one only hides
+//   PANELS                four tabs that are always there; closed, one only hides
 //   Tabs, Opened, Shown   the layout, and the tabs the user opened: each names a repo and what it
 //                         shows, and stays on that
 //   make_default_layout   PLAN.md's picture
-//   open_tab              a commit or a diff in a tab of its own; the one there is, if there is one
+//   open_tab              a commit in a tab of its own; the one there is, if there is one
 //   get_tab_icon          what is before a tab's name, wherever that is shown
 //   add_opened            a tab more, whatever there is: a terminal's (terminals.ctx)
 //   show_panel, hide_panel, reset_tabs, close_tabs_of
 //   write_tabs, read_tabs     as text, for layout.json
 //
-// An opened tab goes to the group an opened tab was last focused in, or else to Diff's. A terminal ends with the
-// app, so its tab isn't written.
+// An opened tab goes to the group that the one focused last is in, or another opened one, or else to History's. A
+// terminal ends with the app, so its tab isn't written.
+//
+// Layouts written before had two more panels, of the commit picked and of a file's diff (tabs 5 and 6), and files'
+// diffs in tabs of their own: read_tabs leaves those out, and nothing else moves.
 
 use std::{arena, heap, json, list}
 
@@ -20,9 +23,7 @@ namespace zultree3 {
     const TAB_BRANCHES: u64 = 2
     const TAB_HISTORY: u64 = 3
     const TAB_CHANGES: u64 = 4
-    const TAB_COMMIT: u64 = 5
-    const TAB_DIFF: u64 = 6
-    const PANELS: [6]u64 = [TAB_REPOS, TAB_BRANCHES, TAB_HISTORY, TAB_CHANGES, TAB_COMMIT, TAB_DIFF]
+    const PANELS: [4]u64 = [TAB_REPOS, TAB_BRANCHES, TAB_HISTORY, TAB_CHANGES]
     // The first opened tab. Their numbers go up, and one is never used again.
     const TAB_OPENED: u64 = 256
 
@@ -31,10 +32,10 @@ namespace zultree3 {
     const BRANCHES_WIDTH: f32 = 258.0
     const SIDE_WIDTH: f32 = 430.0
 
-    // What an opened tab shows. A path is from the repository's top folder.
-    union Shown { commit{ oid: git::Oid }, diff{ source: git::Source, path: []u8, from: ?[]u8 }, terminal }
+    // What an opened tab shows.
+    union Shown { commit{ oid: git::Oid }, terminal }
 
-    struct Opened { tab: u64, repo: u64, shown: Shown, keep: work::Keep }
+    struct Opened { tab: u64, repo: u64, shown: Shown }
 
     struct Tabs {
         heap: *mut heap::Heap,
@@ -52,7 +53,6 @@ namespace zultree3 {
     }
 
     fn free_tabs { mut tabs: Tabs } {
-        for &o in list::items{ list = tabs.opened } { work::free_keep{ keep = &o.keep } }
         list::free{ list = &tabs.opened }
     }
 
@@ -66,19 +66,18 @@ namespace zultree3 {
         return null
     }
 
-    // Changes and History have GitBench's. An opened tab has the icon of the panel that shows the same.
+    // Changes and History have GitBench's.
     fn get_tab_icon { tabs: Tabs, tab: u64 } -> ui::Icon {
-        if let o = find_opened{ tabs, tab } { return match o.shown { commit => ui::lucide::git_commit_horizontal, diff => ui::lucide::file_diff, terminal => ui::lucide::square_terminal } }
+        if let o = find_opened{ tabs, tab } { return match o.shown { commit => ui::lucide::git_commit_horizontal, terminal => ui::lucide::square_terminal } }
         if tab == TAB_REPOS { return ui::lucide::folder_git_2 }
         if tab == TAB_BRANCHES { return ui::lucide::git_branch }
         if tab == TAB_HISTORY { return ui::lucide::scroll_text }
-        if tab == TAB_CHANGES { return ui::lucide::file_pen_line }
-        return if tab == TAB_COMMIT { ui::lucide::git_commit_horizontal } else { ui::lucide::file_diff }
+        return ui::lucide::file_pen_line
     }
 
     // ---- the default layout
 
-    //   Repos | Branches | History, Changes | Commit over Diff
+    //   Repos | Branches | History, Changes
     fn make_default_layout {} -> ui::DockLayout {
         let mut layout = ui::make_dock_layout{}
         _ = ui::add_dock_tab{ &layout, tab = TAB_HISTORY, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 0.0 } }
@@ -86,10 +85,6 @@ namespace zultree3 {
         _ = ui::show_dock_tab{ &layout, tab = TAB_HISTORY }
         _ = ui::add_dock_tab{ &layout, tab = TAB_BRANCHES, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = BRANCHES_WIDTH } }
         _ = ui::add_dock_tab{ &layout, tab = TAB_REPOS, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = REPOS_WIDTH } }
-        _ = ui::add_dock_tab{ &layout, tab = TAB_COMMIT, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::right, size = SIDE_WIDTH } }
-        if let group = ui::find_dock_group{ layout, tab = TAB_COMMIT } {
-            _ = ui::add_dock_tab{ &layout, tab = TAB_DIFF, to = ui::DockPlace::beside{ group, side = ui::DockSide::bottom } }
-        }
         return layout
     }
 
@@ -99,14 +94,14 @@ namespace zultree3 {
         _ = ui::add_dock_tab{ &layout, tab, to = ui::DockPlace::in_group{ group, index = @as(u32, ui::DOCK_TABS) } }
     }
 
-    // The default layout again, with the opened tabs kept, by Diff.
+    // The default layout again, with the opened tabs kept, beside History.
     fn reset_tabs { mut tabs: Tabs } {
         let was = tabs.layout
         tabs.layout = make_default_layout{}
         for o in list::items{ list = tabs.opened } {
-            if ui::find_dock_tab_at{ layout = was, tab = o.tab } != null { put_beside{ layout = &tabs.layout, tab = o.tab, with = TAB_DIFF } }
+            if ui::find_dock_tab_at{ layout = was, tab = o.tab } != null { put_beside{ layout = &tabs.layout, tab = o.tab, with = TAB_HISTORY } }
         }
-        _ = ui::show_dock_tab{ layout = &tabs.layout, tab = TAB_DIFF }
+        _ = ui::show_dock_tab{ layout = &tabs.layout, tab = TAB_HISTORY }
         tabs.want = 0
     }
 
@@ -158,43 +153,34 @@ namespace zultree3 {
     // The new tab, focused, where an opened one goes. Null where the dock has no room for it.
     fn add_opened { mut tabs: Tabs, repo: u64, shown: Shown } -> !?u64 {
         let tab = tabs.next
-        if not place_opened{ layout = &tabs.layout, last = tabs.last, tab } { return null }
-        let mut keep = work::make_keep{ heap = tabs.heap }
-        let own = try keep_shown{ keep = &keep, shown }
-        try list::push{ list = &tabs.opened, item = Opened{ tab, repo, shown = own, keep } }
+        try list::reserve{ list = &tabs.opened, extra = 1 }
+        if not place_opened{ &tabs, tab } { return null }
+        try list::push{ list = &tabs.opened, item = Opened{ tab, repo, shown } }
         tabs.next = tab + 1
         tabs.last = tab
         focus_tab{ &tabs, tab }
         return tab
     }
 
-    fn keep_shown { keep: *mut work::Keep, shown: Shown } -> !Shown {
-        return match shown {
-            commit{ oid } => Shown::commit{ oid }, terminal => Shown::terminal,
-            diff{ source, path, from } => Shown::diff{ source, path = try work::keep_text{ keep, text = path }, from = try work::keep_from{ keep, from } },
-        }
-    }
-
-    fn place_opened { mut layout: ui::DockLayout, last: u64, tab: u64 } -> bool {
+    fn place_opened { mut tabs: Tabs, tab: u64 } -> bool {
         let end = @as(u32, ui::DOCK_TABS)
-        for near in [last, TAB_DIFF, TAB_COMMIT] {
-            if near == 0 { continue }
-            let group = ui::find_dock_group{ layout, tab = near } ifnull { continue }
-            return ui::add_dock_tab{ &layout, tab, to = ui::DockPlace::in_group{ group, index = end } }
-        }
-        return ui::add_dock_tab{ &layout, tab, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::right, size = SIDE_WIDTH } }
+        let mut near = ui::find_dock_group{ layout = tabs.layout, tab = tabs.last }
+        // The one opened last of those there are.
+        for o in list::items{ list = tabs.opened } { if near == null or find_opened{ tabs, tab = tabs.last } == null { near = ui::find_dock_group{ layout = tabs.layout, tab = o.tab } ifnull { near } } }
+        for panel in [TAB_HISTORY, TAB_CHANGES] { if near == null { near = ui::find_dock_group{ layout = tabs.layout, tab = panel } } }
+        if let group = near { return ui::add_dock_tab{ layout = &tabs.layout, tab, to = ui::DockPlace::in_group{ group, index = end } } }
+        return ui::add_dock_tab{ layout = &tabs.layout, tab, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::right, size = SIDE_WIDTH } }
     }
 
     // Forgets the opened tabs that are no longer in the layout: the dock has closed them.
     fn drop_closed { mut tabs: Tabs } {
         let mut i: usize = 0
         while i < tabs.opened.len {
-            let mut o = list::items{ list = tabs.opened }[i]
+            let o = list::items{ list = tabs.opened }[i]
             if ui::find_dock_tab_at{ layout = tabs.layout, tab = o.tab } != null {
                 i = i + 1
                 continue
             }
-            work::free_keep{ keep = &o.keep }
             store::drop_at(Opened){ list = &tabs.opened, at = i }
         }
     }
@@ -221,12 +207,9 @@ namespace zultree3 {
 
     // ---- on disk
 
+    // A commit's tab: `old` is its hash. With a `path` it is a file's diff, of a layout written before.
     #json_gen::codec
-    enum SavedSource: u8 { unstaged, staged, commit, between, untracked, base, ours, theirs }
-
-    // `old` is a commit's own hash too. Without a path it is a commit's tab.
-    #json_gen::codec
-    struct SavedTab { tab: u64, repo: u64, source: SavedSource = SavedSource::commit, old: []u8 = "", new: []u8 = "", path: []u8 = "", from: ?[]u8 = null }
+    struct SavedTab { tab: u64, repo: u64, old: []u8 = "", path: []u8 = "" }
 
     #json_gen::codec
     struct SavedTabs { version: u32, layout: json::Raw, opened: []json::Raw = [] }
@@ -248,30 +231,9 @@ namespace zultree3 {
         try json::write_key{ &writer, key = "opened" }
         try json::begin_array{ &writer }
         for o in list::items{ list = tabs.opened } {
-            let mut a: [git::HEX_MOST]u8
-            let mut b: [git::HEX_MOST]u8
-            let mut out = SavedTab{ tab = o.tab, repo = o.repo, .. }
-            match o.shown {
-                terminal => { continue }
-                commit{ oid } => { out.old = git::format_oid{ oid, into = a[..] } }
-                diff{ source, path, from } => {
-                    out.path = path
-                    out.from = from
-                    match source {
-                        unstaged | uncommitted => { out.source = SavedSource::unstaged }
-                        staged => { out.source = SavedSource::staged }
-                        untracked => { out.source = SavedSource::untracked }
-                        commit{ oid } => { out.old = git::format_oid{ oid, into = a[..] } }
-                        between{ old, new } => {
-                            out.source = SavedSource::between
-                            out.old = git::format_oid{ oid = old, into = a[..] }
-                            out.new = git::format_oid{ oid = new, into = b[..] }
-                        }
-                        conflicted{ stage } => { out.source = match stage { base => SavedSource::base, ours => SavedSource::ours, theirs => SavedSource::theirs } }
-                    }
-                }
-            }
-            try write_saved_tab{ &writer, value = out }
+            let commit{ oid } = o.shown else { continue }
+            let mut hex: [git::HEX_MOST]u8
+            try write_saved_tab{ &writer, value = SavedTab{ tab = o.tab, repo = o.repo, old = git::format_oid{ oid, into = hex[..] }, .. } }
         }
         try json::end_array{ &writer }
         try json::end_object{ &writer }
@@ -305,20 +267,9 @@ namespace zultree3 {
         let mut reader = json::Reader{ input = raw.text, .. }
         let s = try read_saved_tab{ &reader, heap = &scratch, realloc = arena::alloc }
         if s.tab < TAB_OPENED or s.tab > 0xFFFFFFFFFFFFFF or find_opened{ tabs, tab = s.tab } != null or not keep{ repo = s.repo } { return bad_tabs }
-        let source = match s.source {
-            unstaged => git::Source::unstaged, staged => git::Source::staged, untracked => git::Source::untracked,
-            commit => git::Source::commit{ oid = git::read_oid{ text = s.old } ifnull { return bad_tabs } },
-            between => git::Source::between{ old = git::read_oid{ text = s.old } ifnull { return bad_tabs }, new = git::read_oid{ text = s.new } ifnull { return bad_tabs } },
-            base => git::Source::conflicted{ stage = git::Stage::base }, ours => git::Source::conflicted{ stage = git::Stage::ours }, theirs => git::Source::conflicted{ stage = git::Stage::theirs },
-        }
-        let mut shown = Shown::diff{ source, path = s.path, from = s.from }
-        if s.path.len == 0 {
-            let commit{ oid } = source else { return bad_tabs }
-            shown = Shown::commit{ oid }
-        }
-        let mut own = work::make_keep{ heap = tabs.heap }
-        let kept = try keep_shown{ keep = &own, shown }
-        try list::push{ list = &tabs.opened, item = Opened{ tab = s.tab, repo = s.repo, shown = kept, keep = own } }
+        if s.path.len > 0 { return bad_tabs }
+        let oid = git::read_oid{ text = s.old } ifnull { return bad_tabs }
+        try list::push{ list = &tabs.opened, item = Opened{ tab = s.tab, repo = s.repo, shown = Shown::commit{ oid } } }
         tabs.next = @max(tabs.next, s.tab + 1)
     }
 }

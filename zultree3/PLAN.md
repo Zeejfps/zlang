@@ -14,9 +14,9 @@ doesn't have goes in a menu, or is asked of the owner first.
 ```
 ┌ menu ─────────────────────────────────────────────────────────────┐
 ├───────────────────────────────────────────────────────────────────┤
-│ Repos    │ Branches │ History | Changes        │ Commit            │
-│          │          │                          ├───────────────────┤
-│          │          │                          │ Diff | (opened)   │
+│ Repos    │ Branches │ History | Changes | (opened)                 │
+│          │          │                                              │
+│          │          │                                              │
 ├ status bar: repo, branch, operation, identity ─────────────────────┤
 ```
 
@@ -32,18 +32,37 @@ Each panel exists once, hides when closed, and comes back from the View menu or 
 |---|---|
 | Repos | groups of repos; under a repo its worktrees and submodules; one mark a row: working, an error, or changes; and a terminal's icon while a shell runs in it |
 | Branches | its toolbar: Fetch, Pull, Push, New branch; the branch you are on; Local, Remote and Stashes as trees, folders by `/`, ahead and behind counts |
-| History | the commit graph, refs, subject, author, hash, date; search |
-| Changes | its toolbar: Stash, Discard; submodules that need something, unstaged and staged files, and the commit box, or in its place the operation in progress |
-| Commit | the commit picked in History: message, author, parents, files |
-| Diff | the file picked last in Changes or Commit |
+| History | the commit graph, refs, subject, author, hash, date; search; and beside it, or in a narrow or tall tab under it, the commit picked |
+| Changes | submodules that need something; the files' tree and beside it the files with their diffs; and the commit box, or in its place the operation in progress |
+
+### The files of a change
+
+Changes and a commit are made of the same view (`app/files_pane.ctx`): every file under the other in one scroll, each
+a header (arrow, status, path, lines added and removed) over its diff. The header of the file being read stays at the
+top. A diff is read when it comes near, off the window's thread, and only what is seen is drawn. A file without lines
+(a picture, a binary file, a submodule) draws what it is in its place. Over the view are small buttons: fold or unfold
+all, and the whole of each file; the rest of how diffs are shown is in the code's menu, the settings and the keys.
+
+- **Changes**: the tree is at the left, its width kept, with GitBench's buttons; in a narrow tab it isn't there. A file is
+  compared with the last commit, whatever is staged; its box is what is staged of it: nothing, part or all, and one that is
+  staged whole folds. "N of M files staged" is by the commit box. Hunks and picked lines are staged, unstaged and
+  discarded by small buttons over them; where no part of a file can be moved that is said in their place. A file in
+  conflict has its two sides and its conflicts there, and no box. While the last commit is amended its own files are in
+  the list too, and the boxes are what the commit will have.
+- **A commit**: its message, author, date, hash (copied by a button) and parents (gone to by a click) are over its files and
+  scroll away with them. Its files are folded at first, so that they are the list of files. The commits above and below
+  the one picked are read ahead, so that the arrow keys don't wait.
 
 ### Tabs you open
 
-- A commit (double click in History) opens in its own tab.
-- A file's diff (double click in Changes or Commit) opens in its own tab.
+- A commit (double click in History) opens in its own tab: the same view, with the files' tree at the left when it is
+  wide enough.
+
+A file has no tab of its own.
 
 An opened tab stays on its repo and its commit. Its label says the repo when it is not the active
-one. Opened tabs are saved with the layout. A single click never makes a tab.
+one. Opened tabs are saved with the layout, and go where the user last had one, or beside History. A single click never
+makes a tab. A layout saved with the Commit and Diff panels there once were, or with a file's tab, opens without them.
 
 ### The active repo
 
@@ -174,19 +193,8 @@ Each step ends with its tests passing and one local commit on the branch `zultre
       zultree and zultree2 stay as they are.
 - [x] The app as one file: SDL, FreeType and HarfBuzz linked in, the icon font in the program. The text fonts are
       the system's.
-- [ ] Changes and History, each whole in its own tab; the Commit and Diff panels go.
-      One view for both, `the files of a change`: every file under the other in one scroll, each with a header
-      (arrow, status, path, lines added and removed) over its diff; the header of the file being read stays at
-      the top; a diff is read when it comes near, off the window's thread, and only what is seen is drawn.
-      - Changes, as GitBench's Diff layout: the file tree at the left, the files' diffs beside it, the commit
-        box or the operation in progress below. A file is compared with the last commit, whatever is staged;
-        its checkbox is what is staged of it: nothing, part or all. "N of M files staged" beside the box.
-        A file in conflict has its conflict view in its place.
-      - History: the commit picked is at the right, its message, author, hash and parents on top, its files
-        below, folded, so that they are the list of files; the arrow of one opens its diff there.
-      - A commit opened in a tab of its own is the same view, with the file tree when it is wide enough.
-      - Single hunks and picked lines are staged, unstaged and discarded by small buttons over them.
-      - A file has no tab of its own.
+- [x] Changes and History, each whole in its own tab, made of one view of the files of a change; the Commit and Diff
+      panels are gone.
 - [ ] 12. Shortcuts dialog, and a pass over the whole app on real repos: looks, speed, keyboard.
 - [ ] 13. Linux: the tests and the window. Then the Mac: how to build and run it there, for the owner to
       try, and what that finds.

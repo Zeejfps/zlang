@@ -1,4 +1,4 @@
-// A diff read again shown in place of itself (`refresh_diff`), so that nothing jumps: the first line in
+// A diff read again shown in place of the one before (`take_over`), so that nothing jumps: the first line in
 // view stays where it is, and hidden lines that were open stay open. A line is known again by its
 // number on the side that hasn't changed: the new one after lines of the file were staged, the old one
 // after the file changed.
@@ -14,22 +14,7 @@ namespace diffview {
     // Lines of a side, `last` left out.
     struct NumberRange { first: i64, last: i64 }
 
-    // Puts `hunks` in place of the diff the doc has. `text`: the file's whole new text, where hidden lines
-    // are open. False when that text isn't the diff's.
-    fn refresh_diff { mut doc: DiffDoc, facts: FileFacts, hunks: []InputHunk, text: ?[]u8, still: DiffSide } -> !bool {
-        let place = find_kept_place{ doc, side = still, y = doc.view.y }
-        let mut open = list::new(NumberRange){ realloc = heap::alloc, heap = doc.heap }
-        defer list::free{ list = &open }
-        try list_open_lines{ doc, side = still, into = &open }
-        try set_diff_hunks{ &doc, facts, hunks }
-        doc.view.keep = place
-        let bytes = text ifnull { return true }
-        if not try set_new_text{ &doc, text = bytes } { return false }
-        open_lines{ &doc, side = still, ranges = list::items{ list = open } }
-        return true
-    }
-
-    // The same with another DiffDoc, read and prepared elsewhere: `doc` is to be shown where `old` was, and
+    // Of a DiffDoc read and prepared elsewhere: `doc` is to be shown where `old` was, and
     // takes over from it the first line in view, the hidden lines that are open (without the file's text it asks
     // for it), what is selected, and the find bar. `y`: where in its rows the view was. `old` stays the caller's to free.
     fn take_over { mut doc: DiffDoc, old: DiffDoc, still: DiffSide, y: i32 } -> ! {

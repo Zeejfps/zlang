@@ -1,10 +1,10 @@
 frames 4
-# Branches came back, Commit didn't.
+# Branches came back, Repos didn't.
 expect "#2/.close"
 click "menu view"
 frames 3
-expect "view.commit" unchecked
+expect "view.repos" unchecked
 expect "view.branches" checked
 click "view.reset-layout"
 frames 3
-expect "#5/.close"
+expect "#1/.close"

@@ -21,19 +21,17 @@ namespace zultree3_tests {
         for p in zultree3::PANELS { @expect(&t, zultree3::has_panel{ tabs, tab = p }) }
         @expect(&t, get_group{ tabs, tab = zultree3::TAB_HISTORY } == get_group{ tabs, tab = zultree3::TAB_CHANGES })
         @expect(&t, zultree3::is_in_front{ tabs, tab = zultree3::TAB_HISTORY })
-        @expect(&t, get_group{ tabs, tab = zultree3::TAB_COMMIT } != get_group{ tabs, tab = zultree3::TAB_DIFF })
     }
 
-    // No two panels have the same; what is opened has that of the panel it is like.
+    // No two panels have the same.
     #test
     fn every_tab_has_an_icon { mut t: Test, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let mut tabs = zultree3::make_tabs{ heap = &h }
         for a in zultree3::PANELS { for b in zultree3::PANELS { @expect(&t, a == b or zultree3::get_tab_icon{ tabs, tab = a } != zultree3::get_tab_icon{ tabs, tab = b }) } }
         let commit = try zultree3::open_tab{ &tabs, repo = 1, shown = zultree3::Shown::commit{ oid = make_oid{ byte = 1 } } } ifnull 0
-        let diff = try zultree3::open_tab{ &tabs, repo = 1, shown = zultree3::Shown::diff{ source = git::Source::staged, path = "a", from = null } } ifnull 0
         let terminal = try zultree3::open_tab{ &tabs, repo = 1, shown = zultree3::Shown::terminal } ifnull 0
-        @expect(&t, zultree3::get_tab_icon{ tabs, tab = commit } == zultree3::get_tab_icon{ tabs, tab = zultree3::TAB_COMMIT } and zultree3::get_tab_icon{ tabs, tab = diff } == zultree3::get_tab_icon{ tabs, tab = zultree3::TAB_DIFF })
+        @expect(&t, zultree3::get_tab_icon{ tabs, tab = commit } == ui::lucide::git_commit_horizontal)
         @expect(&t, zultree3::get_tab_icon{ tabs, tab = terminal } == ui::lucide::square_terminal)
     }
 
@@ -62,9 +60,8 @@ namespace zultree3_tests {
         let commit = zultree3::Shown::commit{ oid = make_oid{ byte = 1 } }
         let a = (try zultree3::open_tab{ &tabs, repo = 3, shown = commit }) ifnull 0
         @expect(&t, a >= zultree3::TAB_OPENED)
-        @expect(&t, get_group{ tabs, tab = a } == get_group{ tabs, tab = zultree3::TAB_DIFF })
-        let diff = zultree3::Shown::diff{ source = git::Source::staged, path = "src/a.ctx", from = null }
-        let b = (try zultree3::open_tab{ &tabs, repo = 3, shown = diff }) ifnull 0
+        @expect(&t, get_group{ tabs, tab = a } == get_group{ tabs, tab = zultree3::TAB_HISTORY })
+        let b = (try zultree3::open_tab{ &tabs, repo = 3, shown = zultree3::Shown::commit{ oid = make_oid{ byte = 2 } } }) ifnull 0
         @expect(&t, b != a and zultree3::is_in_front{ tabs, tab = b })
         // The same again is the same tab; of another repo it isn't.
         @expect(&t, (try zultree3::open_tab{ &tabs, repo = 3, shown = commit }) == a)
@@ -86,10 +83,16 @@ namespace zultree3_tests {
         let mut h = heap::new{ &mem }
         let mut tabs = zultree3::make_tabs{ heap = &h }
         let a = (try zultree3::open_tab{ &tabs, repo = 3, shown = zultree3::Shown::commit{ oid = make_oid{ byte = 1 } } }) ifnull 0
-        @require(&t, ui::move_dock_tab{ layout = &tabs.layout, tab = a, to = ui::DockPlace::in_group{ group = get_group{ tabs, tab = zultree3::TAB_HISTORY }, index = 9 } })
-        zultree3::note_focused{ &tabs, group = get_group{ tabs, tab = a } }
+        // The user puts it beside: the next goes there, though another tab was looked at meanwhile, and once it is closed too.
+        let main = get_group{ tabs, tab = zultree3::TAB_HISTORY }
+        @require(&t, ui::move_dock_tab{ layout = &tabs.layout, tab = a, to = ui::DockPlace::beside{ group = main, side = ui::DockSide::right } })
+        zultree3::note_focused{ &tabs, group = main }
         let b = (try zultree3::open_tab{ &tabs, repo = 3, shown = zultree3::Shown::commit{ oid = make_oid{ byte = 2 } } }) ifnull 0
-        @expect(&t, get_group{ tabs, tab = b } == get_group{ tabs, tab = zultree3::TAB_HISTORY })
+        @expect(&t, get_group{ tabs, tab = b } == get_group{ tabs, tab = a } and get_group{ tabs, tab = b } != main)
+        _ = ui::close_dock_tab{ layout = &tabs.layout, tab = b }
+        zultree3::drop_closed{ &tabs }
+        let c = (try zultree3::open_tab{ &tabs, repo = 3, shown = zultree3::Shown::commit{ oid = make_oid{ byte = 4 } } }) ifnull 0
+        @expect(&t, get_group{ tabs, tab = c } == get_group{ tabs, tab = a })
         // With nothing left to go by it still finds a place.
         for p in zultree3::PANELS { zultree3::hide_panel{ &tabs, tab = p } }
         zultree3::close_tabs_of{ &tabs, repo = 3 }
@@ -107,9 +110,7 @@ namespace zultree3_tests {
         let mut h = heap::new{ &mem }
         let mut tabs = zultree3::make_tabs{ heap = &h }
         _ = try zultree3::open_tab{ &tabs, repo = 3, shown = zultree3::Shown::commit{ oid = make_oid{ byte = 7 } } }
-        for source in [git::Source::unstaged, git::Source::between{ old = make_oid{ byte = 1 }, new = make_oid{ byte = 2 } }, git::Source::conflicted{ stage = git::Stage::theirs }] {
-            _ = try zultree3::open_tab{ &tabs, repo = 3, shown = zultree3::Shown::diff{ source, path = "a \"b\".txt", from = "old" } }
-        }
+        _ = try zultree3::open_tab{ &tabs, repo = 3, shown = zultree3::Shown::commit{ oid = make_oid{ byte = 8 } } }
         let other = (try zultree3::open_tab{ &tabs, repo = 9, shown = zultree3::Shown::commit{ oid = make_oid{ byte = 7 } } }) ifnull 0
         zultree3::hide_panel{ &tabs, tab = zultree3::TAB_BRANCHES }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
@@ -118,7 +119,7 @@ namespace zultree3_tests {
         let mut scratch = arena::new{ buf = pages }
         // Repo 9 is gone meanwhile.
         let back = try zultree3::read_tabs{ heap = &h, &scratch, text = json::view{ writer }, keep = is_repo{ gone = 9, _ } }
-        @require(&t, back.opened.len == 4)
+        @require(&t, back.opened.len == 2)
         for o at i in list::items{ list = back.opened } { @expect(&t, o.shown == list::items{ list = tabs.opened }[i].shown and o.repo == 3) }
         @expect(&t, not zultree3::has_panel{ tabs = back, tab = zultree3::TAB_BRANCHES })
         @expect(&t, ui::find_dock_tab_at{ layout = back.layout, tab = other } == null)
@@ -126,5 +127,62 @@ namespace zultree3_tests {
         @expect(&t, zultree3::read_tabs{ heap = &h, &scratch, text = "{\"version\":99,\"layout\":0}", keep = is_repo{ gone = 9, _ } } is zultree3::newer_tabs)
         let plain = try zultree3::read_tabs{ heap = &h, &scratch, text = "{\"version\":1,\"layout\":{\"a\":1}}", keep = is_repo{ gone = 9, _ } }
         @expect(&t, ui::is_same_dock_shape{ a = plain.layout, b = zultree3::make_default_layout{} })
+    }
+
+    // ---- layouts written by the app when it had a panel for the commit picked (5) and one for a file's diff (6)
+
+    const OLD_DEFAULT: []u8 = "{\"version\":1,\"layout\":{\"version\":3,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":210.0,\"node\":{\"tabs\":[1],\"shown\":1,\"keep_when_empty\":false}},{\"keep\":258.0,\"node\":{\"tabs\":[2],\"shown\":2,\"keep_when_empty\":false}},{\"share\":1.0,\"node\":{\"tabs\":[3,4],\"shown\":3,\"keep_when_empty\":false}},{\"keep\":430.0,\"node\":{\"axis\":\"column\",\"parts\":[{\"share\":0.5,\"node\":{\"tabs\":[5],\"shown\":5,\"keep_when_empty\":false}},{\"share\":0.5,\"node\":{\"tabs\":[6],\"shown\":6,\"keep_when_empty\":false}}]}}]}],\"places\":[null],\"last\":[]},\"opened\":[]}"
+    // With a commit (256) and a file's diff (257) in tabs of their own beside Diff.
+    const OLD_OPENED: []u8 = "{\"version\":1,\"layout\":{\"version\":3,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":210.0,\"node\":{\"tabs\":[1],\"shown\":1,\"keep_when_empty\":false}},{\"keep\":258.0,\"node\":{\"tabs\":[2],\"shown\":2,\"keep_when_empty\":false}},{\"share\":1.0,\"node\":{\"tabs\":[3,4],\"shown\":3,\"keep_when_empty\":false}},{\"keep\":430.0,\"node\":{\"axis\":\"column\",\"parts\":[{\"share\":0.5,\"node\":{\"tabs\":[5],\"shown\":5,\"keep_when_empty\":false}},{\"share\":0.5,\"node\":{\"tabs\":[6,256,257],\"shown\":257,\"keep_when_empty\":false}}]}}]}],\"places\":[null],\"last\":[]},\"opened\":[{\"tab\":256,\"repo\":3,\"source\":\"commit\",\"old\":\"0707070707070707070707070707070707070707\",\"new\":\"\",\"path\":\"\"},{\"tab\":257,\"repo\":3,\"source\":\"staged\",\"old\":\"\",\"new\":\"\",\"path\":\"src/a.ctx\"}]}"
+    // Commit and Diff in a window of their own, with a file's diff.
+    const OLD_FLOATING: []u8 = "{\"version\":1,\"layout\":{\"version\":3,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":210.0,\"node\":{\"tabs\":[1],\"shown\":1,\"keep_when_empty\":false}},{\"keep\":258.0,\"node\":{\"tabs\":[2],\"shown\":2,\"keep_when_empty\":false}},{\"share\":1.0,\"node\":{\"tabs\":[3,4],\"shown\":3,\"keep_when_empty\":false}}]},{\"axis\":\"column\",\"parts\":[{\"share\":0.5,\"node\":{\"tabs\":[5,256],\"shown\":256,\"keep_when_empty\":false}},{\"share\":0.5,\"node\":{\"tabs\":[6],\"shown\":6,\"keep_when_empty\":false}}]}],\"places\":[null,{\"monitor\":\"\",\"x\":40.0,\"y\":50.0,\"width\":500.0,\"height\":400.0}],\"last\":[{\"tab\":5,\"edge\":\"right\",\"size\":430.0},{\"tab\":256,\"edge\":\"right\",\"size\":430.0},{\"tab\":6,\"edge\":\"right\",\"size\":430.0}]},\"opened\":[{\"tab\":256,\"repo\":3,\"source\":\"unstaged\",\"old\":\"\",\"new\":\"\",\"path\":\"b\"}]}"
+    // Diff in front between History and Changes, Commit in front of Branches in a window, and Repos closed.
+    const OLD_MIXED: []u8 = "{\"version\":1,\"layout\":{\"version\":3,\"roots\":[{\"tabs\":[3,6,4],\"shown\":6,\"keep_when_empty\":false},{\"tabs\":[5,2],\"shown\":5,\"keep_when_empty\":false}],\"places\":[null,{\"monitor\":\"\",\"x\":40.0,\"y\":50.0,\"width\":500.0,\"height\":400.0}],\"last\":[{\"tab\":1,\"hidden\":true,\"own\":{\"keep\":210.0},\"edge\":\"left\",\"size\":210.0},{\"tab\":5,\"edge\":\"right\",\"size\":430.0},{\"tab\":2,\"edge\":\"left\",\"size\":210.0}]},\"opened\":[]}"
+    const OLD_CLOSED: []u8 = "{\"version\":1,\"layout\":{\"version\":3,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":210.0,\"node\":{\"tabs\":[1],\"shown\":1,\"keep_when_empty\":false}},{\"keep\":258.0,\"node\":{\"tabs\":[2],\"shown\":2,\"keep_when_empty\":false}},{\"share\":1.0,\"node\":{\"tabs\":[3,4],\"shown\":3,\"keep_when_empty\":false}}]}],\"places\":[null],\"last\":[{\"tab\":5,\"hidden\":true,\"own\":{\"share\":0.5},\"near\":{\"share\":0.5},\"edge\":\"right\",\"size\":430.0},{\"tab\":6,\"hidden\":true,\"own\":{\"keep\":430.0},\"edge\":\"right\",\"size\":430.0}]},\"opened\":[]}"
+
+    fn read_old { heap: *mut heap::Heap, mut mem: Mem, mut t: Test, text: []u8 } -> !zultree3::Tabs {
+        let pages = mem::pages{ &mem, size = 1 << 22 } ifnull { return std::alloc::out_of_memory }
+        let mut scratch = arena::new{ buf = pages }
+        let tabs = try zultree3::read_tabs{ heap, &scratch, text, keep = is_repo{ gone = 9, _ } }
+        @expect(&t, is_sound{ tabs })
+        for gone in [5, 6, 257] { @expect(&t, ui::find_dock_tab_at{ layout = tabs.layout, tab = gone } == null) }
+        // Nor are they in what is written next, as tabs or as places kept for them.
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap }
+        try zultree3::write_tabs{ tabs, &writer }
+        for part in ["\"tab\":5,", "\"tab\":6,", "5,", ",6"] { @expect(&t, git::find_text{ text = json::view{ writer }, part } == null) }
+        return tabs
+    }
+
+    // As it is written: the same groups, tabs and sizes as Reset layout gives.
+    fn is_default { heap: *mut heap::Heap, tabs: zultree3::Tabs } -> !bool {
+        let mut a = json::new_writer{ realloc = heap::alloc, heap }
+        try zultree3::write_tabs{ tabs, writer = &a }
+        let mut b = json::new_writer{ realloc = heap::alloc, heap }
+        try zultree3::write_tabs{ tabs = zultree3::make_tabs{ heap }, writer = &b }
+        return json::view{ writer = a } == json::view{ writer = b }
+    }
+
+    #test
+    fn old_layouts_open_without_the_panels_that_went { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        for text in [OLD_DEFAULT, OLD_CLOSED] {
+            let tabs = try read_old{ heap = &h, &mem, &t, text }
+            @expect(&t, try is_default{ heap = &h, tabs })
+        }
+        // Its commit's tab stays where it was, at the right, in a group of its own now.
+        let opened = try read_old{ heap = &h, &mem, &t, text = OLD_OPENED }
+        @require(&t, opened.opened.len == 1 and zultree3::is_in_front{ tabs = opened, tab = 256 })
+        let side = get_group{ tabs = opened, tab = 256 }
+        @expect(&t, side != get_group{ tabs = opened, tab = zultree3::TAB_HISTORY } and ui::count_dock_tabs{ layout = opened.layout, group = side } == 1)
+        @expect(&t, zultree3::is_in_front{ tabs = opened, tab = zultree3::TAB_HISTORY })
+        // A window that had only them closes.
+        let floating = try read_old{ heap = &h, &mem, &t, text = OLD_FLOATING }
+        @expect(&t, try is_default{ heap = &h, tabs = floating })
+        // Of two groups that had one of them in front, each shows one of its others; what was closed stays closed.
+        let mixed = try read_old{ heap = &h, &mem, &t, text = OLD_MIXED }
+        let main = get_group{ tabs = mixed, tab = zultree3::TAB_HISTORY }
+        @expect(&t, main == get_group{ tabs = mixed, tab = zultree3::TAB_CHANGES } and ui::count_dock_tabs{ layout = mixed.layout, group = main } == 2)
+        @expect(&t, zultree3::is_in_front{ tabs = mixed, tab = zultree3::TAB_BRANCHES } and ui::find_dock_root{ layout = mixed.layout, node = get_group{ tabs = mixed, tab = zultree3::TAB_BRANCHES } } != 0)
+        @expect(&t, ui::is_dock_tab_hidden{ layout = mixed.layout, tab = zultree3::TAB_REPOS })
     }
 }

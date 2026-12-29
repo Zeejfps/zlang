@@ -1,4 +1,4 @@
-// What a view asks for by what it is: a commit's details, a file's diff, a preview. Work holds the
+// What a view asks for by what it is: a commit's details, a file's two sides, a preview. Diffs are diffs.ctx's. Work holds the
 // answers in a small cache (work.ctx, ask).
 //
 //   Ask, Answer, free_answer
@@ -11,7 +11,6 @@ namespace work {
     // `path` is from the top folder, with `/`; `from` a renamed file's path before.
     //
     //   commit            its message, people and files
-    //   diff              a file's
     //   sides             a file whole, on both sides of a diff, each if it is `most` bytes or fewer
     //   conflict          a conflicted file's versions, and the file on disk with its markers
     //   preview_merge, preview_rebase     what it would come to
@@ -27,7 +26,6 @@ namespace work {
     //                     As when it was asked for
     union Ask {
         commit{ oid: git::Oid },
-        diff{ source: git::Source, path: []u8, from: ?[]u8, options: git::DiffOptions },
         sides{ source: git::Source, path: []u8, from: ?[]u8, most: usize },
         conflict{ path: []u8, most: usize },
         preview_merge{ name: []u8 },
@@ -44,7 +42,6 @@ namespace work {
     union Answer {
         none,
         commit{ details: git::Details },
-        diff{ diff: git::Diff },
         sides{ sides: Sides },
         conflict{ versions: Conflicted },
         not_conflicted,                         // of a conflict: it is over
@@ -70,7 +67,6 @@ namespace work {
     fn keep_ask { keep: *mut Keep, ask: Ask } -> !Ask {
         return match ask {
             commit{ oid } => Ask::commit{ oid },
-            diff{ source, path, from, options } => Ask::diff{ source, path = try keep_text{ keep, text = path }, from = try keep_from{ keep, from }, options },
             sides{ source, path, from, most } => Ask::sides{ source, path = try keep_text{ keep, text = path }, from = try keep_from{ keep, from }, most },
             conflict{ path, most } => Ask::conflict{ path = try keep_text{ keep, text = path }, most },
             preview_merge{ name } => Ask::preview_merge{ name = try keep_text{ keep, text = name } },
@@ -94,10 +90,6 @@ namespace work {
             commit{ details } => {
                 let mut own = details
                 git::free_details{ details = &own }
-            }
-            diff{ diff } => {
-                let mut own = diff
-                git::free_diff{ diff = &own }
             }
             sides{ sides } => {
                 let mut own = sides.text
@@ -163,10 +155,6 @@ namespace work {
                 let commit{ details = other } = b.* else { return false }
                 return details.oid == other.oid
             }
-            diff{ diff } => {
-                let diff{ diff = other } = b.* else { return false }
-                return is_same_text{ a = diff.text, b = other.text } and diff.body == other.body and diff.file == other.file and diff.pointer == other.pointer and is_same_list{ a = diff.lines, b = other.lines }
-            }
             sides{ sides } => {
                 let sides{ sides = other } = b.* else { return false }
                 return is_same_text{ a = sides.text, b = other.text } and sides.old == other.old and sides.new == other.new
@@ -194,7 +182,6 @@ namespace work {
     fn measure_answer { answer: *Answer } -> usize {
         return match answer.* {
             commit{ details } => details.text.len + details.files.len * @size_of(git::File),
-            diff{ diff } => diff.text.len + diff.lines.len * @size_of(git::DiffLine),
             sides{ sides } => sides.text.len,
             conflict{ versions } => versions.text.len,
             preview{ preview } => preview.text.len,
@@ -214,7 +201,7 @@ namespace work {
         let refs = @max(head, get_time{ changes, sort = Sort::refs })
         return match ask {
             commit | ignored | leftovers => 0,
-            diff{ source } | sides{ source } => get_source_time{ source, changes },
+            sides{ source } => get_source_time{ source, changes },
             conflict => files,
             preview_merge | preview_rebase | is_ancestor | is_held => refs,
             amend => @max(files, head),
@@ -235,14 +222,6 @@ namespace work {
                     return error
                 }
                 return Answer::commit{ details }
-            }
-            diff{ source, path, from, options } => {
-                let mut diff = git::make_diff{ heap }
-                git::read_diff{ &proc, &fs, &said, dir, source, path, from, options, &diff } iferr err{ error } {
-                    git::free_diff{ &diff }
-                    return error
-                }
-                return Answer::diff{ diff }
             }
             sides{ source, path, from, most } => {
                 let missing = Side{ found = git::Found::missing, lfs = null, fetched = false }

@@ -365,10 +365,12 @@ namespace work_tests {
         return false
     }
 
-    fn count_added { answer: *work::Answer } -> usize {
-        let diff{ diff } = answer.* else { return 0 }
+    // The lines the file has on disk.
+    fn count_lines { answer: *work::Answer } -> usize {
+        let sides{ sides } = answer.* else { return 0 }
+        let bytes{ span } = sides.new.found else { return 0 }
         let mut n: usize = 0
-        for l in list::items{ list = diff.lines } { if l.kind == git::LineKind::added { n = n + 1 } }
+        for c in git::view{ text = sides.text, span } { if c == '\n' { n = n + 1 } }
         return n
     }
 
@@ -387,18 +389,18 @@ namespace work_tests {
         let mut crew = task::Group{ .. }
         try work::start{ &proc, &fs, &threads, &clock, work, group = &crew, wake = work::ring{ bell = woken, _ } }
         try work::list_repo{ &work, repo = 1, path = s.dir, under = 0 }
-        let diff = work::Ask::diff{ source = git::Source::unstaged, path = "a.txt", from = null, options = git::DiffOptions{ .. } }
-        @require(&t, try wait_answer{ &threads, &clock, &work, woken, seat = 1, repo = 1, ask = diff })
-        let ready{ data, version } = work::ask{ &work, seat = 1, repo = 1, ask = diff } else { return }
-        @expect(&t, count_added{ answer = data } == 1)
+        let both = work::Ask::sides{ source = git::Source::unstaged, path = "a.txt", from = null, most = 500 }
+        @require(&t, try wait_answer{ &threads, &clock, &work, woken, seat = 1, repo = 1, ask = both })
+        let ready{ data, version } = work::ask{ &work, seat = 1, repo = 1, ask = both } else { return }
+        @expect(&t, count_lines{ answer = data } == 2)
         // Another view of the same has it at once.
-        @expect(&t, work::ask{ &work, seat = 2, repo = 1, ask = diff } is ready)
+        @expect(&t, work::ask{ &work, seat = 2, repo = 1, ask = both } is ready)
         // The file changes, and so does the answer; a commit's never does.
         @require(&t, try wait_answer{ &threads, &clock, &work, woken, seat = 2, repo = 1, ask = work::Ask::commit{ oid = head } })
         let ready{ version = commit_version } = work::ask{ &work, seat = 2, repo = 1, ask = work::Ask::commit{ oid = head } } else { return }
         try scene::write{ &fs, &s, path = "a.txt", bytes = "one\ntwo\nthree\n" }
-        @require(&t, try wait_until{ &threads, &clock, &work, woken, check = has_added{ seat = 1, count = 2, _ } })
-        @expect(&t, not (work::ask{ &work, seat = 1, repo = 1, ask = diff } is ready{ version == version }))
+        @require(&t, try wait_until{ &threads, &clock, &work, woken, check = has_lines{ seat = 1, count = 3, _ } })
+        @expect(&t, not (work::ask{ &work, seat = 1, repo = 1, ask = both } is ready{ version == version }))
         @expect(&t, work::ask{ &work, seat = 2, repo = 1, ask = work::Ask::commit{ oid = head } } is ready{ version == commit_version })
         // The rest of them.
         let asks: [_]work::Ask = [
@@ -433,7 +435,7 @@ namespace work_tests {
         @require(&t, try wait_until{ &threads, &clock, &work, woken, check = has_seat_failed{ seat = 3, _ } })
         // What no view wants any more is dropped, before it is read or while it is.
         for i in 0..40 {
-            _ = work::ask{ &work, seat = 4, repo = 1, ask = work::Ask::diff{ source = git::Source::unstaged, path = "a.txt", from = null, options = git::DiffOptions{ context = i, .. } } }
+            _ = work::ask{ &work, seat = 4, repo = 1, ask = work::Ask::sides{ source = git::Source::unstaged, path = "a.txt", from = null, most = i + 100 } }
             if i % 3 == 0 { _ = try work::step{ &work, &clock } }
         }
         work::leave{ &work, seat = 4 }
@@ -444,8 +446,8 @@ namespace work_tests {
         sync::free{ guarded = woken }
     }
 
-    fn has_added { seat: u64, count: usize, work: *work::Work } -> bool {
-        for s in list::items{ list = work.seats } { if s.seat == seat { return count_added{ answer = &s.asked.part.data } == count } }
+    fn has_lines { seat: u64, count: usize, work: *work::Work } -> bool {
+        for s in list::items{ list = work.seats } { if s.seat == seat { return count_lines{ answer = &s.asked.part.data } == count } }
         return false
     }
 

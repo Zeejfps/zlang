@@ -1,4 +1,4 @@
-// The commit box under the lists of Changes: the title and the description, Amend, and Commit. During a
+// The commit box under the files of Changes: the title and the description, Amend, how much is staged, and Commit. During a
 // merge, or with files in conflict, how that stands is where Amend was, and Abort beside Commit. What the
 // box holds is commit_words.ctx's, and what it does change_acts.ctx's.
 
@@ -41,13 +41,32 @@ namespace zultree3 {
         let beside = width >= COMMIT_BESIDE
         let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = if beside { ui::Axis::row } else { ui::Axis::column }, box = ui::Box{ width = ui::GROW, gap = if beside { 8.0 } else { 6.0 }, align_y = if beside { ui::Align::center } else { ui::Align::start }, .. } }
         if kind == null { show_amend{ &ui, &app, view } }
-        if status_beside { if let o = operation { show_operation_status{ &ui, ongoing = o, busy } } } else if beside { ui::add_spacer{ &ui } }
+        if status_beside { if let o = operation { show_operation_status{ &ui, ongoing = o, busy } } } else {
+            show_staged_count{ &ui, lists = pane.lists }
+            if beside { ui::add_spacer{ &ui } }
+        }
         show_commit_button{ &ui, &app, view, beside }
         if let k = kind { add_abort_button{ &ui, &app, repo = view.repo, kind = k, enabled = not busy and view.changes.committing == 0 } }
         ui::end{ &ui, scope = row }
         ui::end{ &ui, scope }
         ui::end{ &ui, scope = box }
         keep_words{ store = &app.store, repo = view.repo, words } iferr {}
+    }
+
+    // How many of the files are staged whole, or that all are.
+    fn show_staged_count { mut ui: ui::Ui, lists: ChangeLists } {
+        if lists.whole.len == 0 { return }
+        let t = ui.theme
+        let lang = ui.lang
+        let all = lists.done == lists.whole.len
+        let id = ui::make_id{ ui, name = "staged" }
+        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ height = ui::fix{ size = t.control_height }, gap = 5.0, align_y = ui::Align::center, .. } }
+        if all { ui::add_icon{ &ui, icon = ui::lucide::circle_check, size = t.font_size, color = t.success } }
+        if all { ui::write_fmt{ &ui, text = @fmt("{}", tr::staged_all{ lang }) } } else { ui::write_fmt{ &ui, text = tr::staged_some{ lang, count = @as(i64, lists.done), total = @as(i64, lists.whole.len), _ } } }
+        let words = ui::take_text{ &ui }
+        ui::add_text{ &ui, text = words, style = ui::TextStyle{ size = get_small{ theme = t }, color = if all { t.success } else { t.text_muted }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = row }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "staged", value = @as(f32, lists.done), flags = if all { ui::NODE_CHECKED } else { 0 }, text = words }
     }
 
     // The most lines the description shows: in a low panel no more than a third of it.

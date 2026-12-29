@@ -1,10 +1,10 @@
 frames 4
 key digit_4 alt
 frames 4
-# Unstaged: 0 a 1 b 2 new
-click "unstaged/files/#0"
+# The tree is 0 a 1 b 2 c, which is staged, 3 new.
+click "tree files/#0"
 hold ctrl
-click "unstaged/files/#2"
+click "tree files/#3"
 hold
 frames 2
 click "stash changes"
@@ -13,21 +13,22 @@ expect "stash/stash message" focused
 expect "stash/go" disabled
 expect "stash/discard files/#0/ticked" checked
 expect "stash/discard files/#1/ticked" unchecked
-expect "stash/discard files/#3/ticked" unchecked
+expect "stash/discard files/#2/ticked" unchecked
+expect "stash/discard files/#3/ticked" checked
 type "two of them"
 frames 2
 shot {shot}-create.png
 key enter
 frames 5
-value "unstaged/title" 1
+text "staged" "1 of 2 files staged"
 # The other by the files' menu, with git's own message.
-click "unstaged/files/#0"
+click "tree files/#0"
 key menu
 frames 3
 shot {shot}-files-menu.png
 click "files menu/stash"
 frames 5
-value "unstaged/title" 0
+text "staged" "All files staged"
 # 0 [Local] 1 main 2 [Remote] 3 origin 4 main 5 [Stashes] 6 b's 7 two of them
 click "refs/#6"
 frames 3

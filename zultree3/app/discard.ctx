@@ -16,20 +16,30 @@ namespace zultree3 {
     // thrown away; others are written again.
     fn is_thrown { file: diffview::ChangeFile } -> bool { return file.status == diffview::FileStatus::untracked or file.status == diffview::FileStatus::added }
 
-    // `which`: the files ticked to begin with, all for none of them.
+    // What isn't staged of the files, to choose from. `which`: the files ticked to begin with, all for none of them.
     fn open_discard { mut app: App, view: *mut View, which: []u32 } {
         if not open_dialog{ &app, kind = DialogKind::discard{ repo = view.repo }, title = tr::discard_title{ lang = app.lang }, text = "" } { return }
-        let lists = &view.changes.lists
-        fill_discard{ into = &app.dialog.files, files = list::items{ list = lists.sides[UNSTAGED].files }, which, conflicted = true } iferr err{ error } {
+        list_loose{ &app, view, which } iferr err{ error } {
             close_dialog{ &app }
             note_trouble{ &app, error }
         }
     }
 
-    fn open_discard_of { mut app: App, repo: u64, path: []u8 } {
-        let view = find_view{ &app, repo } ifnull { return }
-        let at = find_listed{ lists = view.changes.lists, side = UNSTAGED, path } ifnull { return }
-        open_discard{ &app, view, which = [@as(u32, at)] }
+    fn list_loose { mut app: App, view: *mut View, which: []u32 } -> ! {
+        let heap = app.heap
+        let mut files = list::new(diffview::ChangeFile){ realloc = heap::alloc, heap }
+        defer list::free{ list = &files }
+        let mut ticked = list::new(u32){ realloc = heap::alloc, heap }
+        defer list::free{ list = &ticked }
+        let mut next: usize = 0
+        for f at i in list::items{ list = view.changes.lists.whole } {
+            // The places come in order.
+            while next < which.len and which[next] < i { next = next + 1 }
+            if not can_discard{ file = f } { continue }
+            if next < which.len and which[next] == i { try list::push{ list = &ticked, item = @as(u32, files.len) } }
+            try list::push{ list = &files, item = diffview::ChangeFile{ path = f.path, from = f.loose_from ifnull "", status = f.loose ifnull f.status, submodule = f.submodule, .. } }
+        }
+        try fill_discard{ into = &app.dialog.files, files = list::items{ list = files }, which = list::items{ list = ticked }, conflicted = true }
     }
 
     // `conflicted`: files in conflict too, which are ticked only where they are picked.
@@ -134,32 +144,37 @@ namespace zultree3 {
 
     // ---- a part of a file
 
-    fn open_discard_part { mut app: App, repo: u64, tab: u64, path: []u8, patch: []u8, version: u64, all: bool, lines: bool } {
+    // A part with its own texts.
+    struct PartDraft { keep: work::Keep, part: ?git::Part = null }
+
+    fn make_part_draft { heap: *mut heap::Heap } -> PartDraft { return PartDraft{ keep = work::make_keep{ heap }, .. } }
+
+    // `guard`: what the file, and what is staged of it, were as it was asked for (part_acts.ctx).
+    fn open_discard_part { mut app: App, repo: u64, part: git::Part, guard: u64, lines: bool } -> ! {
         let lang = app.lang
-        if not open_dialog{ &app, kind = DialogKind::discard_part{ repo, tab, version, all, lines }, title = if lines { tr::discard_lines_title{ lang } } else { tr::discard_hunk_title{ lang } }, text = path } { return }
-        set_text{ into = &app.dialog.patch, text = patch }
+        if not open_dialog{ &app, kind = DialogKind::discard_part{ repo, guard, lines }, title = if lines { tr::discard_lines_title{ lang } } else { tr::discard_hunk_title{ lang } }, text = part.file.path } { return }
+        let draft = &app.dialog.part
+        work::free_keep{ keep = &draft.keep }
+        draft.keep = work::make_keep{ heap = app.heap }
+        draft.part = null
+        let picked = try work::keep_room(git::LineRun){ keep = &draft.keep, count = part.picked.len }
+        for r at i in part.picked { picked[i] = r }
+        draft.part = git::Part{ file = git::DiffFile{ path = try work::keep_text{ keep = &draft.keep, text = part.file.path }, from = try work::keep_from{ keep = &draft.keep, from = part.file.from }, kept = part.file.kept }, options = part.options, shown = part.shown, picked }
     }
 
-    // The version of the diff that the pane of `tab` shows.
-    fn get_shown_version { app: App, tab: u64 } -> u64 {
-        if tab == TAB_DIFF { return app.views.diff.made }
-        for p in list::items{ list = app.views.panes } { if p.tab == tab { return p.diff.made } }
-        return 0
-    }
-
-    fn show_discard_part { mut ui: ui::Ui, mut app: App, repo: u64, tab: u64, version: u64, lines: bool } {
+    fn show_discard_part { mut ui: ui::Ui, mut app: App, repo: u64, guard: u64, lines: bool } {
         let lang = ui.lang
-        // What would be lost is what was looked at, or nothing.
-        let changed = app.dialog.ticket == 0 and get_shown_version{ app, tab } != version
-        let frame = begin_frame{ &ui, name = "discard part", title = list::items{ list = app.dialog.title }, size = SMALL, busy = app.dialog.ticket != 0 }
         let path = list::items{ list = app.dialog.text }
+        // What would be lost is what was looked at, or nothing.
+        let changed = app.dialog.ticket == 0 and (app.dialog.part.part == null or find_part_guard{ app, repo, path } != guard)
+        let frame = begin_frame{ &ui, name = "discard part", title = list::items{ list = app.dialog.title }, size = SMALL, busy = app.dialog.ticket != 0 }
         if lines { ui::write_fmt{ &ui, text = tr::discard_lines_body{ lang, path, _ } } } else { ui::write_fmt{ &ui, text = tr::discard_hunk_body{ lang, path, _ } } }
         let words = ui::take_text{ &ui }
         add_words{ &ui, text = words }
         let status = get_status{ app, busy = tr::discard_busy{ lang }, idle = if changed { Status::ask{ text = tr::discard_changed{ lang } } } else { Status::nothing } }
         let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_discard{ lang }, can_go = not changed, danger = true, status, .. } }
         if pressed == Pressed::go {
-            start_dialog_action{ &app, repo, action = work::Action::apply_patch{ patch = list::items{ list = app.dialog.patch }, to = git::Target::disk, reverse = true } }
+            if let part = app.dialog.part.part { start_dialog_action{ &app, repo, action = work::Action::move_part{ part, how = git::PartMove::discard } } }
             return
         }
         answer_frame{ &app, pressed }

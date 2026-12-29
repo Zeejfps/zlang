@@ -5,9 +5,6 @@ frames 2
 key digit_2 alt
 frames 2
 key digit_3 alt
-key digit_5 alt
-frames 2
-key digit_6 alt
 frames 2
 key digit_4 alt
 frames 3

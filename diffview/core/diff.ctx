@@ -1,10 +1,9 @@
 // A file's diff as a program shows it: read from git's unified text (`read_diff_text`) or given as
 // hunks and lines (`set_diff_hunks`), and the lines of the file the hunks leave out, from its whole
-// new text (`set_new_text`). A model alone: no git, no tasks, no window. What draws it is view.ctx;
-// what turns a part of it back into a patch is patch.ctx.
+// new text (`set_new_text`). A model alone: no git, no tasks, no window. What draws it is view.ctx.
 //
 // Every line is kept twice: as it is in the file (`raw`: tabs, a carriage return at its end), which
-// is what a copy and a patch give back, and as it is drawn (`code`: tabs as spaces to the next stop,
+// is what a copy gives back, and as it is drawn (`code`: tabs as spaces to the next stop,
 // no carriage return). A line's numbers, its hunk, the line it changed into (`pair`) are found when
 // it is read; its colours, and the words changed within it (words.ctx), the first time it is drawn,
 // so a diff of a hundred thousand lines costs its reading and then what is looked at.
@@ -79,7 +78,7 @@ namespace diffview {
     struct DiffGap { first: i64 = 1, last: i64 = 0, delta: i64 = 0, known: bool = true }
 
     // Changes to where things are bump `shape`, which has the view make its rows again. `wants_text`:
-    // hidden lines were asked for; `view_w` is the view's width in the last frame. `sides`: the lines of the
+    // hidden lines were asked for. `sides`: the lines of the
     // hunks are two versions to choose from, neither the one before: they are drawn so.
     struct DiffDoc {
         heap: *mut heap::Heap,
@@ -89,12 +88,12 @@ namespace diffview {
         // The whole new text: its lines, how far they are coloured, where they start in `raw` and
         // `code`, whether it was given, and whether the program was asked for it.
         file: list::List(CodeLine, heap::Heap), file_raw: u32 = 0, file_code: u32 = 0, file_colored: u32 = 0, file_state: syntax::State = syntax::State{ .. },
-        has_text: bool = false, asked_text: bool = false, open: list::List(OpenGap, heap::Heap),
+        has_text: bool = false, open: list::List(OpenGap, heap::Heap),
         lang: syntax::Lang, spans: list::List(ui::CodeSpan, heap::Heap), words: list::List(ui::text::Word, heap::Heap),
         added: u32 = 0, removed: u32 = 0, most: u32 = 0,
         next_old: u32 = 0, next_new: u32 = 0,       // the numbers of the line read next
         named: bool = false,            // the names are the diff's own: the program gave none
-        shape: u32 = 1, wants_text: bool = false, view_w: i32 = -1, sides: bool = false,
+        shape: u32 = 1, wants_text: bool = false, sides: bool = false,
         picks: LinePicks, marks: DiffMarks, view: DiffView, find: DiffFind,
     }
 
@@ -353,7 +352,6 @@ namespace diffview {
         list::clear{ list = &doc.marks.hunks }
         list::clear{ list = &doc.marks.lines }
         doc.has_text = false
-        doc.asked_text = false
         doc.wants_text = false
         doc.file_colored = 0
         doc.added = 0
@@ -469,7 +467,6 @@ namespace diffview {
         doc.has_text = false
         doc.file_raw = @as(u32, doc.raw.len)
         doc.file_code = @as(u32, doc.code.len)
-        doc.asked_text = true
         let mut at: usize = 0
         while at < text.len {
             let mut end = at

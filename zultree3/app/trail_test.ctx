@@ -1,25 +1,8 @@
-// What is picked, and Back and Forward.
+// Back and Forward.
 
 use std::{Fs, Mem, Test, heap}
 
 namespace zultree3_tests {
-    #test
-    fn a_file_pick_has_its_own_texts { mut t: Test, mut mem: Mem } {
-        let mut h = heap::new{ &mem }
-        let mut pick = zultree3::make_file_pick{ heap = &h }
-        let mut name: [5]u8 = "a.txt"
-        zultree3::set_file{ &pick, file = zultree3::PickedFile{ source = git::Source::staged, path = name[..], from = "b.txt" } }
-        name[0] = 'x'
-        @expect(&t, pick.file == zultree3::PickedFile{ source = git::Source::staged, path = "a.txt", from = "b.txt" })
-        // Of its own texts, and to nothing.
-        let own = pick.file
-        zultree3::set_file{ &pick, file = own }
-        @expect(&t, pick.file == own)
-        zultree3::set_file{ &pick, file = null }
-        @expect(&t, pick.file == null)
-        zultree3::free_file_pick{ &pick }
-    }
-
     fn is_open { closed: u64, tab: u64 } -> bool { return tab != closed }
 
     #test

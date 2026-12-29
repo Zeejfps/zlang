@@ -1,43 +1,45 @@
-# In conflict: 0 data.bin 1 large.psd 2 mod 3 pic.png 4 tangled.md
+# In conflict: 0 data.bin 1 large.psd 2 mod 3 pic.png 4 tangled.md. Once data.bin is as it was the others are one up.
 frames 4
 key digit_4 alt
 frames 6
 value "operation" 5
 shot {shot}-all.png
-click "unstaged/files/#0"
+click "tree files/#0"
 frames 5
 shot {shot}-binary.png
-expect "conflict/resolve" disabled
-click "conflict/mine"
+expect "data.bin/conflict/resolve" disabled
+click "data.bin/conflict/mine"
 frames 2
-click "conflict/resolve"
+click "data.bin/conflict/resolve"
 frames 6
-text "diff file" large.psd
+click "tree files/#0"
+frames 5
 shot {shot}-lfs.png
-click "conflict/theirs"
+click "large.psd/conflict/theirs"
 frames 2
-click "conflict/resolve"
+click "large.psd/conflict/resolve"
 frames 6
-text "diff file" mod
-frames 3
+click "tree files/#1"
+frames 5
 shot {shot}-module.png
-click "conflict/theirs"
+click "mod/conflict/theirs"
 frames 2
-click "conflict/resolve"
+click "mod/conflict/resolve"
 frames 6
-text "diff file" pic.png
-frames 3
+click "tree files/#2"
+frames 5
 shot {shot}-picture.png
-click "conflict/theirs"
+click "pic.png/conflict/theirs"
 frames 2
-click "conflict/resolve"
+click "pic.png/conflict/resolve"
 frames 6
-text "diff file" tangled.md
+click "tree files/#3"
+frames 5
 value "operation" 1
-expect "conflict/resolve" disabled
+expect "tangled.md/conflict/resolve" disabled
 shot {shot}-tangled.png
-click "conflict/mine"
+click "tangled.md/conflict/mine"
 frames 2
-click "conflict/resolve"
+click "tangled.md/conflict/resolve"
 frames 6
 value "operation" 0

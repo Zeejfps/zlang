@@ -1,5 +1,5 @@
-// What Changes lists: git's status with the moves the user has asked for over it, and where the
-// selection goes.
+// What Changes lists: git's status with the moves the user has asked for over it, and the last commit's files while
+// that is amended.
 
 use std::{Mem, Test, heap, list}
 
@@ -25,29 +25,27 @@ namespace zultree3_tests {
                 let cut = git::find_byte{ text = path, byte = ' ' } ifnull path.len
                 try git::push_fmt{ into = &status.text, text = @fmt("2 {} N... 100644 100644 100644 {} {} R100 {}\0{}\0", letters, hash, hash, path[..cut], path[cut + 1..]) }
             } else {
-                try git::push_fmt{ into = &status.text, text = @fmt("1 {} N... 100644 100644 100644 {} {} {}\0", letters, hash, hash, path) }
+                try git::push_fmt{ into = &status.text, text = @fmt("1 {} N... {} 100644 100644 {} {} {}\0", letters, if letters[0] == 'A' { "000000" } else { "100644" }, hash, hash, path) }
             }
         }
         try git::parse_status{ &status }
         return status
     }
 
-    // Both sides, `M a.txt, ? b.txt | A c.txt`.
-    fn write_sides { heap: *mut heap::Heap, lists: zultree3::ChangeLists } -> ![]u8 {
+    // The files, each with its box: `[x]`, `[-]`, `[ ]`, or none for one in conflict.
+    fn write_files { heap: *mut heap::Heap, lists: zultree3::ChangeLists } -> ![]u8 {
         let mut out = git::make_text{ heap }
-        for side in 0..2 {
-            if side == 1 { try git::push_fmt{ into = &out, text = @fmt(" | ") } }
-            for f at i in list::items{ list = lists.sides[side].whole } {
-                let letter = match f.status { added => "A", modified => "M", deleted => "D", renamed => "R", type_changed => "T", untracked => "?", conflicted => "!" }
-                try git::push_fmt{ into = &out, text = @fmt("{}{} {}", if i > 0 { ", " } else { "" }, letter, f.path) }
-            }
+        for f at i in list::items{ list = lists.whole } {
+            let letter = match f.status { added => "A", modified => "M", deleted => "D", renamed => "R", type_changed => "T", untracked => "?", conflicted => "!" }
+            let box = match f.check { on => "[x]", part => "[-]", off => "[ ]", none => "" }
+            try git::push_fmt{ into = &out, text = @fmt("{}{}{} {}", if i > 0 { ", " } else { "" }, box, letter, f.path) }
         }
         return try list::take{ list = &out }
     }
 
     fn see_status { version: u64, again: bool } -> zultree3::SeenAt { return zultree3::SeenAt{ status = version, status_again = again, .. } }
 
-    // The sides with one move over the status.
+    // The files with one move over the status.
     fn move_over { heap: *mut heap::Heap, text: []u8, kind: zultree3::MoveKind, paths: [][]u8 } -> ![]u8 {
         let mut status = try make_status{ heap, text }
         defer git::free_status{ &status }
@@ -55,7 +53,7 @@ namespace zultree3_tests {
         defer zultree3::free_change_lists{ &lists }
         try zultree3::add_move{ &lists, ticket = 1, kind, paths }
         _ = try zultree3::follow_lists{ &lists, status = &status, amend = null, head = null, seen = see_status{ version = 1, again = false }, tree = false }
-        return try write_sides{ heap, lists }
+        return try write_files{ heap, lists }
     }
 
     #test
@@ -64,21 +62,21 @@ namespace zultree3_tests {
         let heap = &h
         let stage = zultree3::MoveKind::stage
         let unstage = zultree3::MoveKind::unstage
-        @expect(&t, try move_over{ heap, text = ".M a\n? b\n.D c\nM. d", kind = stage, paths = ["a", "b", "c"] } == " | M a, A b, D c, M d")
-        // What was staged of a file already counts.
-        @expect(&t, try move_over{ heap, text = "AM a\nAD b\nMD c\nD. d\n? d", kind = stage, paths = ["a", "b", "c", "d"] } == " | A a, D c, M d")
-        @expect(&t, try move_over{ heap, text = "RM new old", kind = stage, paths = ["new"] } == " | R new")
-        @expect(&t, try move_over{ heap, text = "RD new old", kind = stage, paths = ["new"] } == " | D old")
-        // And back.
-        @expect(&t, try move_over{ heap, text = "M. a\nA. b\nD. c\nR. new old", kind = unstage, paths = ["a", "b", "c", "new", "old"] } == "M a, ? b, D c, ? new, D old | ")
-        @expect(&t, try move_over{ heap, text = "AM a\nAD b\nMD c\nD. d\n? d", kind = unstage, paths = ["a", "b", "c", "d"] } == "? a, D c, M d | ")
-        // A part leaves the file where it is too.
-        @expect(&t, try move_over{ heap, text = "? a\n.M b", kind = zultree3::MoveKind::stage_part, paths = ["a", "b"] } == "? a, M b | A a, M b")
-        @expect(&t, try move_over{ heap, text = "M. a", kind = zultree3::MoveKind::unstage_part, paths = ["a"] } == "M a | M a")
-        @expect(&t, try move_over{ heap, text = ".M a\nM. b", kind = zultree3::MoveKind::discard, paths = ["a"] } == " | M b")
-        @expect(&t, try move_over{ heap, text = ".M a\nM. b", kind = zultree3::MoveKind::commit, paths = [] } == "M a | ")
-        // One in conflict stays, and a file that isn't there is no matter.
-        @expect(&t, try move_over{ heap, text = "u a\n.M b", kind = stage, paths = ["a", "b", "gone"] } == "! a | M b")
+        @expect(&t, try move_over{ heap, text = ".M a\n? b\n.D c\nM. d", kind = stage, paths = ["a", "b", "c"] } == "[x]M a, [x]A b, [x]D c, [x]M d")
+        // What is staged in part, and a file taken out of the index that is still there.
+        @expect(&t, try move_over{ heap, text = "MM a\nAM b\nD. d\n? d", kind = zultree3::MoveKind::discard, paths = [] } == "[-]M a, [-]A b, [-]M d")
+        @expect(&t, try move_over{ heap, text = "MM a\nAM b\nD. d\n? d", kind = stage, paths = ["a", "b", "d"] } == "[x]M a, [x]A b, [x]M d")
+        // And back: a renamed file is two again, and one that was new is git's no more.
+        @expect(&t, try move_over{ heap, text = "M. a\nA. b\nD. c\nR. new old", kind = unstage, paths = ["a", "b", "c", "new", "old"] } == "[ ]M a, [ ]? b, [ ]D c, [ ]? new, [ ]D old")
+        @expect(&t, try move_over{ heap, text = "AD b\nMM c", kind = unstage, paths = ["b", "c"] } == "[ ]M c")
+        @expect(&t, try move_over{ heap, text = "? a\n.M b", kind = zultree3::MoveKind::stage_part, paths = ["a", "b"] } == "[-]? a, [-]M b")
+        @expect(&t, try move_over{ heap, text = "M. a", kind = zultree3::MoveKind::unstage_part, paths = ["a"] } == "[-]M a")
+        // What is staged of a file stays when the rest is discarded.
+        @expect(&t, try move_over{ heap, text = ".M a\nM. b\nMM c\nu d", kind = zultree3::MoveKind::discard, paths = ["a", "c", "d"] } == "[x]M b, [x]M c")
+        @expect(&t, try move_over{ heap, text = ".M a\nM. b\nMM c", kind = zultree3::MoveKind::commit, paths = [] } == "[ ]M a, [ ]M c")
+        // One in conflict isn't staged with the others, only when it is said to be resolved; and a file that isn't there is no matter.
+        @expect(&t, try move_over{ heap, text = "u a\n.M b", kind = stage, paths = ["a", "b", "gone"] } == "! a, [x]M b")
+        @expect(&t, try move_over{ heap, text = "u a\n.M b", kind = zultree3::MoveKind::resolve, paths = ["a", "b"] } == "[x]M a, [ ]M b")
     }
 
     #test
@@ -92,24 +90,24 @@ namespace zultree3_tests {
         try zultree3::add_move{ &lists, ticket = 5, kind = zultree3::MoveKind::stage, paths = ["a"] }
         try zultree3::add_move{ &lists, ticket = 6, kind = zultree3::MoveKind::stage, paths = ["b"] }
         follow_again{ &lists, status = &before, seen = see_status{ version = 1, again = false } }
-        @expect(&t, try write_sides{ heap, lists } == " | M a, M b" and zultree3::has_open_moves{ lists })
+        @expect(&t, try write_files{ heap, lists } == "[x]M a, [x]M b" and zultree3::has_open_moves{ lists })
         // Ended, but the status is still the one before.
         zultree3::end_move{ &lists, ticket = 5, done = true, seen = see_status{ version = 1, again = true } }
         follow_again{ &lists, status = &before, seen = see_status{ version = 1, again = true } }
-        @expect(&t, try write_sides{ heap, lists } == " | M a, M b")
+        @expect(&t, try write_files{ heap, lists } == "[x]M a, [x]M b")
         // The other was refused, and is back at once.
         zultree3::end_move{ &lists, ticket = 6, done = false, seen = see_status{ version = 1, again = true } }
         follow_again{ &lists, status = &before, seen = see_status{ version = 1, again = true } }
-        @expect(&t, try write_sides{ heap, lists } == "M b | M a" and not zultree3::has_open_moves{ lists })
+        @expect(&t, try write_files{ heap, lists } == "[x]M a, [ ]M b" and not zultree3::has_open_moves{ lists })
         follow_again{ &lists, status = &after, seen = see_status{ version = 2, again = false } }
-        @expect(&t, try write_sides{ heap, lists } == "M b, ? c | M a" and lists.moves.len == 0)
+        @expect(&t, try write_files{ heap, lists } == "[x]M a, [ ]M b, [ ]? c" and lists.moves.len == 0)
         // The same status read again ends one too.
         try zultree3::add_move{ &lists, ticket = 7, kind = zultree3::MoveKind::stage, paths = ["b"] }
         zultree3::end_move{ &lists, ticket = 7, done = true, seen = see_status{ version = 2, again = true } }
         follow_again{ &lists, status = &after, seen = see_status{ version = 2, again = true } }
-        @expect(&t, try write_sides{ heap, lists } == "? c | M a, M b")
+        @expect(&t, try write_files{ heap, lists } == "[x]M a, [x]M b, [ ]? c")
         follow_again{ &lists, status = &after, seen = see_status{ version = 2, again = false } }
-        @expect(&t, try write_sides{ heap, lists } == "M b, ? c | M a")
+        @expect(&t, try write_files{ heap, lists } == "[x]M a, [ ]M b, [ ]? c")
         zultree3::free_change_lists{ &lists }
         git::free_status{ status = &before }
         git::free_status{ status = &after }
@@ -125,17 +123,36 @@ namespace zultree3_tests {
         for tree in [false, true] {
             let mut lists = zultree3::make_change_lists{ heap }
             _ = try zultree3::follow_lists{ &lists, status = &status, amend = null, head = null, seen = see_status{ version = 1, again = false }, tree }
-            let wanted: []u8 = if tree { "? dir/B.txt, M dir/z.txt, M zoo/a.txt, ? A.txt, M b.txt, ! c.txt | " } else { "? A.txt, M b.txt, ! c.txt, ? dir/B.txt, M dir/z.txt, M zoo/a.txt | " }
-            @expect(&t, try write_sides{ heap, lists } == wanted)
-            @expect(&t, zultree3::count_all_movable{ lists, side = zultree3::UNSTAGED } == 5)
-            // After the last that leaves; before the first at the end; none when all leave.
-            let s = &lists.sides[0]
-            _ = try diffview::make_change_rows{ tree = &s.tree, from = zultree3::get_change_rows_from{ lists, side = 0 }, files = list::items{ list = s.files } }
-            @expect(&t, try zultree3::find_next_file{ lists, side = 0, moving = [0, 2] } == 3)
-            @expect(&t, try zultree3::find_next_file{ lists, side = 0, moving = [4, 5] } == 3)
-            @expect(&t, try zultree3::find_next_file{ lists, side = 0, moving = [0, 1, 2, 3, 4, 5] } == null)
+            let wanted: []u8 = if tree { "[ ]? dir/B.txt, [ ]M dir/z.txt, [ ]M zoo/a.txt, [ ]? A.txt, [ ]M b.txt, ! c.txt" } else { "[ ]? A.txt, [ ]M b.txt, ! c.txt, [ ]? dir/B.txt, [ ]M dir/z.txt, [ ]M zoo/a.txt" }
+            @expect(&t, try write_files{ heap, lists } == wanted)
+            @expect(&t, zultree3::count_stageable{ lists } == 5 and lists.conflicts == 1 and lists.staged == 0)
             zultree3::free_change_lists{ &lists }
         }
+        git::free_status{ &status }
+    }
+
+    // The boxes say what the commit would have, made again.
+    #test
+    fn an_amended_commits_files_are_listed { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let heap = &h
+        // The commit has own, both, more and out; of more some is staged on top, and out was taken out of it.
+        let mut status = try make_status{ heap, text = ".M both\nM. more\n.M loose\nMM out" }
+        let mut amend = git::make_amend{ heap }
+        for path in ["both", "more", "own"] { try list::push{ list = &amend.files, item = git::File{ path = try git::add_text{ text = &amend.text, bytes = path }, change = git::Change::modified, .. } } }
+        let mut head = git::Oid{ .. }
+        head.bytes[0] = 7
+        let mut lists = zultree3::make_change_lists{ heap }
+        _ = try zultree3::follow_lists{ &lists, status = &status, amend, head, seen = see_status{ version = 1, again = false }, tree = false }
+        @expect(&t, try write_files{ heap, lists } == "[-]M both, [ ]M loose, [x]M more, [ ]M out, [x]M own")
+        let own = git::Source::commit{ oid = head }
+        for f in list::items{ list = lists.whole } {
+            @expect(&t, (f.source == own) == (f.path == "own" or f.path == "out"))
+            // What is staged on top goes first, then what the commit has.
+            @expect(&t, (f.base == git::Base::parent) == (f.path == "own" or f.path == "both" or f.path == "loose"))
+        }
+        zultree3::free_change_lists{ &lists }
+        git::free_amend{ &amend }
         git::free_status{ &status }
     }
 }

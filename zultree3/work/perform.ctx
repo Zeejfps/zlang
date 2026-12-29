@@ -119,7 +119,6 @@ namespace work {
             stage{ paths } => { try git::stage{ &proc, &fs, &said, dir, paths } }
             unstage{ paths, base } => { try git::unstage{ &proc, &fs, &said, dir, paths, base } }
             discard{ paths } => { return Outcome::discarded{ how = try git::discard{ &proc, &fs, &said, dir, paths, away = throw_away{ heap, _ } } } }
-            apply_patch{ patch, to, reverse } => { return Outcome::applied{ how = try git::apply_patch{ &proc, &fs, &said, dir, patch, to, reverse } } }
             move_part{ part, how } => { return Outcome::part_moved{ how = try git::move_part{ &proc, &fs, &said, dir, part, how } } }
             commit{ message, options } => { return Outcome::committed{ how = try git::commit{ &proc, &fs, &said, dir, message, options } } }
             create_branch{ name, start, checkout } => { return Outcome::switched{ how = try git::create_branch{ &proc, &fs, &said, dir, name, start, checkout } } }

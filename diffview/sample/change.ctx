@@ -148,7 +148,7 @@ fn take_marks { mut c: Change, file: u32 } {
 fn show_change_tree { mut ui: ui::Ui, mut c: Change, mut s: Sample } {
     let files = list::items{ list = c.files }
     let ask = diffview::show_change_files{ &ui, id = "files", tree = &c.tree, from = diffview::RowsFrom{ version = c.version, files = files.len, count = @as(u64, files.len), tree = s.as_tree }, files,
-        opts = diffview::FilesOpts{ checks = true, current = diffview::get_reading{ stack = c.stack }, .. } }
+        opts = diffview::FilesOpts{ checks = true, current = diffview::get_marked{ stack = c.stack }, .. } }
     match ask {
         picked{ file } | opened{ file } => { diffview::go_to_file{ stack = &c.stack, path = files[file].path } }
         check{ file, folder, on } => {
@@ -173,22 +173,20 @@ fn show_change_stack { mut ui: ui::Ui, mut c: Change, mut s: Sample } {
     let actions = [diffview::DiffAction{ id = STAGE, label = "Stage", of = diffview::ActionOf::off, .. }, diffview::DiffAction{ id = UNSTAGE, label = "Unstage", of = diffview::ActionOf::on, .. }, diffview::DiffAction{ id = DISCARD, label = "Discard", danger = true, of = diffview::ActionOf::off, .. }]
     let look = if c.narrow { diffview::LIST_LOOK } else { diffview::StackLook{ .. } }
     let opts = diffview::StackOpts{ shape = s.shape, can_open = true, folded = c.narrow, fold_checked = not c.narrow, hunk_actions = if c.narrow { [] } else { actions[..] }, line_actions = if c.narrow { [] } else { actions[..] }, look, room = c.room, .. }
-    let mut frame = diffview::begin_file_stack{ &ui, id = "stack", stack = &c.stack, version = c.version, files, opts }
+    let mut frame = diffview::begin_file_stack{ &ui, id = "stack", stack = &c.stack, version = c.version, files, opts, head = diffview::measure_no_head }
     while true {
         match diffview::next_stack_slot{ &ui, stack = &c.stack, &frame } ifnull { break } {
             buttons{ file } => {
                 if not c.narrow and diffview::add_small_button{ &ui, name = "open", icon = ui::lucide::external_link, tip = "Open the file" } { say{ &s, text = files[file].path } }
             }
+            lead | head => {}
             body{ file } => { show_made_body{ &ui, m = list::items{ list = c.made }[file] } }
         }
     }
     match diffview::end_file_stack{ &ui, stack = &c.stack, &frame } {
         check{ file, on } => { check_file{ &c, file, on } }
         action{ file, id, pick } => {
-            let doc = diffview::get_file_diff{ stack = c.stack, path = files[file].path } ifnull { return }
-            let mut patch = diffview::make_patch{ doc = doc.*, pick, reverse = id != STAGE, heap = c.heap } iferr { return }
-            say{ &s, text = list::items{ list = patch } }
-            list::free{ list = &patch }
+            say{ &s, text = if id == STAGE { "Stage" } else if id == UNSTAGE { "Unstage" } else { "Discard" } }
             if pick is hunk{ hunk } { if id != DISCARD { check_hunk{ &c, file, hunk, on = id == STAGE } } }
         }
         none | menu | file_menu => { return }

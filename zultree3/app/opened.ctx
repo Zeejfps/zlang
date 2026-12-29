@@ -1,47 +1,29 @@
-// The tabs the user opened (tabs.ctx): a commit with its files and their diffs, one file's diff, or a
+// The tabs the user opened (tabs.ctx): a commit with its files and their diffs (commit_pane.ctx), or a
 // terminal (terminals.ctx), each on its own repo, active or not.
 
 namespace zultree3 {
-    // The tab's label: the commit's hash or the file's name, and the repo's where it isn't the
-    // active one's.
+    // The tab's label: the commit's hash, and the repo's name where it isn't the
+    // active one.
     fn name_opened { mut ui: ui::Ui, app: App, tab: u64 } -> []u8 {
         let o = find_opened{ tabs = app.tabs, tab } ifnull { return "" }
-        if o.shown is terminal { return name_terminal{ &ui, app, tab } }
+        let commit{ oid } = o.shown else { return name_terminal{ &ui, app, tab } }
         let mut hex: [git::HEX_MOST]u8
-        let name = match o.shown {
-            terminal => "",
-            commit{ oid } => git::format_oid{ oid, into = hex[..] }[..7],
-            diff{ path } => get_folder_name{ path },
-        }
+        let name = git::format_oid{ oid, into = hex[..] }[..7]
         if o.repo == app.store.active { ui::write_fmt{ &ui, text = @fmt("{}", name) } } else { ui::write_fmt{ &ui, text = @fmt("{} ({})", name, get_repo_name{ app, repo = o.repo }) } }
         return ui::take_text{ &ui }
     }
 
-    // All of what the label is short for: the commit's first line, or the file's path and which of its
-    // diffs it is; and the repo.
+    // All of what the label is short for, the commit's first line, and the repo.
     fn write_opened_tip { mut ui: ui::Ui, app: App, tab: u64 } -> []u8 {
-        let lang = ui.lang
         let o = find_opened{ tabs = app.tabs, tab } ifnull { return "" }
-        let repo = get_repo_name{ app, repo = o.repo }
-        let mut hex: [git::HEX_MOST]u8
-        match o.shown {
-            terminal => { return write_terminal_tip{ &ui, app, tab } }
-            commit{ oid } => {
-                let mut subject: []u8 = ""
-                for k in 0..2 {
-                    let a = find_asked{ work = app.work, seat = make_seat{ tab, which = SEAT_COMMIT } + k } ifnull { continue }
-                    if a.part.data is commit{ details } { subject = git::get_first_line{ text = git::view{ text = details.text, span = details.message } } }
-                }
-                ui::write_fmt{ &ui, text = @fmt("{}{}{}\n{}", git::format_oid{ oid, into = hex[..] }, if subject.len > 0 { "\n" } else { "" }, subject, repo) }
-            }
-            diff{ source, path } => {
-                let of = match source {
-                    unstaged | untracked | uncommitted => tr::diff_of_unstaged{ lang }, staged => tr::diff_of_staged{ lang }, conflicted => tr::diff_of_conflict{ lang },
-                    commit{ oid } | between{ new = oid } => git::format_oid{ oid, into = hex[..] }[..7],
-                }
-                ui::write_fmt{ &ui, text = @fmt("{}\n{}, {}", path, of, repo) }
-            }
+        let commit{ oid } = o.shown else { return write_terminal_tip{ &ui, app, tab } }
+        let mut subject: []u8 = ""
+        for k in 0..2 {
+            let a = find_asked{ work = app.work, seat = make_seat{ tab, which = SEAT_COMMIT } + k } ifnull { continue }
+            if a.part.data is commit{ details } { subject = git::get_first_line{ text = git::view{ text = details.text, span = details.message } } }
         }
+        let mut hex: [git::HEX_MOST]u8
+        ui::write_fmt{ &ui, text = @fmt("{}{}{}\n{}", git::format_oid{ oid, into = hex[..] }, if subject.len > 0 { "\n" } else { "" }, subject, get_repo_name{ app, repo = o.repo }) }
         return ui::take_text{ &ui }
     }
 
@@ -55,16 +37,6 @@ namespace zultree3 {
         }
         note_change{ &app }
     }
-
-    fn open_file { mut app: App, repo: u64, file: ?PickedFile } {
-        let f = file ifnull { return }
-        open_shown{ &app, repo, shown = Shown::diff{ source = f.source, path = f.path, from = f.from } }
-    }
-
-    const OPENED_WIDE: []u8 = "opened commit across"
-    const OPENED_TALL: []u8 = "opened commit down"
-    // As wide as this a commit's tab has its files beside the diff, else above it.
-    const OPENED_BESIDE: f32 = 760.0
 
     // `seat`: where it is in the dock.
     fn show_opened { mut ui: ui::Ui, mut app: App, tab: u64, seat: Seat } {
@@ -82,38 +54,6 @@ namespace zultree3 {
             show_note{ &ui, icon = ui::lucide::folder_x, title = if state.place is missing { tr::note_missing{ lang } } else { tr::note_not_repository{ lang } }, hint = if let r = store::find_repo{ store = app.store, repo } { r.path } else { "" } }
             return
         }
-        match o.shown {
-            terminal => {}
-            diff{ source, path, from } => { _ = show_diff_pane{ &ui, &app, pane = &pane.diff, repo, file = PickedFile{ source, path, from }, own = true } }
-            commit{ oid } => {
-                let slow = is_overdue_since{ app, since = pane.waited }
-                let seen = follow_commit{ &app, pane = &pane.commit, repo, oid, slow }
-                _ = is_overdue{ &ui, app, since = &pane.waited, waiting = seen.details == null and seen.why == null }
-                if seen.details == null { _ = show_commit_seen{ &ui, &app, pane = &pane.commit, seen, slow } } else { show_opened_commit{ &ui, &app, pane, repo, seen } }
-            }
-        }
-    }
-
-    // The commit and the diff of the file picked of it, side by side where there is room.
-    fn show_opened_commit { mut ui: ui::Ui, mut app: App, pane: *mut Pane, repo: u64, seen: CommitSeen } {
-        let id = ui::make_id{ ui, name = "opened commit" }
-        let width = if let r = ui::get_rect{ ui, id } { @as(f32, r.w) / ui::get_scale{ ui } } else { SIDE_WIDTH }
-        let beside = width >= OPENED_BESIDE
-        let key = if beside { OPENED_WIDE } else { OPENED_TALL }
-        let mut kept: [1]f32 = [0.0]
-        if not read_numbers{ store = app.store, key, into = kept[..] } or kept[0] < 0.05 or kept[0] > 0.95 { kept[0] = if beside { 0.36 } else { 0.5 } }
-        let mut sizes = [ui::SplitSize::share{ fraction = kept[0] }, ui::SplitSize::share{ fraction = 1.0 - kept[0] }]
-        let frame = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
-        let mut split = ui::begin_split{ &ui, id = if beside { "across" } else { "down" }, axis = if beside { ui::Axis::row } else { ui::Axis::column }, sizes = sizes[..], opts = ui::SplitOpts{ least = [120.0, 120.0], .. } }
-        while ui::next_split_part{ &ui, split = &split } {
-            if split.part == 0 {
-                if show_commit_pane{ &ui, &app, pane = &pane.commit, seen } == PaneAsk::opened { open_file{ &app, repo, file = pane.commit.file.file } }
-            } else if show_diff_pane{ &ui, &app, pane = &pane.diff, repo, file = pane.commit.file.file, own = false } {
-                open_file{ &app, repo, file = pane.commit.file.file }
-            }
-        }
-        ui::end{ &ui, scope = split.scope }
-        ui::end{ &ui, scope = frame }
-        if split.changed { keep_share{ store = &app.store, key, sizes = sizes[..] } }
+        if o.shown is commit{ oid } { show_commit{ &ui, &app, pane = &pane.commit, repo, oid, roomy = true } }
     }
 }

@@ -179,6 +179,8 @@ namespace zultree3_tests {
         zultree3::new_terminal{ &app, repo, folder = "" }
         zultree3::new_terminal{ &app, repo, folder = "" }
         _ = ui::float_dock_tab{ layout = &app.tabs.layout, tab = get_tab{ app, at = 1 }, place = ui::Placement{ width = 300.0, height = 200.0, .. } }
+        // Looked at last is History, as it was.
+        _ = ui::show_dock_tab{ layout = &app.tabs.layout, tab = zultree3::TAB_HISTORY }
         let mut with = json::new_writer{ realloc = heap::alloc, heap = &h }
         try zultree3::write_tabs{ tabs = app.tabs, writer = &with }
         @expect(&t, json::view{ writer = with } == json::view{ writer = plain })
