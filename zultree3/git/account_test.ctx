@@ -1,0 +1,229 @@
+// Accounts, with a credential manager of the tests' own (../fakegcm), which is also the server that
+// refuses and the helper that git asks.
+
+use std::{Fs, Mem, Proc, Test, Threads, fs, heap, list, task, test, thread}
+
+// The fake in a Scene: `dir` is its folder, whose files are said at the top of its main.ctx.
+namespace fake {
+    struct Fake { heap: *mut heap::Heap, dir: []u8 }
+
+    // The Scene's gits have the fake for their credential manager. Null, the test skipped, where it isn't built.
+    fn start { mut t: Test, mut fs: Fs, mut s: scene::Scene, accounts: []u8 } -> !?Fake {
+        return try set_up{ &t, &fs, heap = s.heap, root = s.root, config = "user.config", env = &s.said.env, accounts }
+    }
+
+    // The gits that go by `env` and by the file `config` in `root` have the fake for their credential manager
+    // and their helper, and reach every https server through it.
+    fn set_up { mut t: Test, mut fs: Fs, heap: *mut heap::Heap, root: []u8, config: []u8, mut env: [][]u8, accounts: []u8 } -> !?Fake {
+        let program = test::program{ &t, name = "fakegcm" } ifnull {
+            test::skip{ &t, why = "it needs the fakegcm that ctxc test builds for it" }
+            return null
+        }
+        let mut path = git::make_text{ heap }
+        _ = try git::add_text{ text = &path, bytes = program }
+        let own = list::items{ list = path }
+        for &c in own { if c == '\\' { c = '/' } }
+        let f = Fake{ heap, dir = try scene::join{ heap, a = root, b = "gcm" } }
+        try fs::make_dir{ &fs, path = f.dir }
+        try put{ &fs, f, name = "accounts", bytes = accounts }
+        let whole = try scene::join{ heap, a = root, b = config }
+        let old = try fs::read_all{ &fs, heap, realloc = heap::alloc, path = whole }
+        let mut text = git::make_text{ heap }
+        try git::push_fmt{ into = &text, text = @fmt("{}[credential]\n\thelper = {}\n[protocol \"ext\"]\n\tallow = always\n[url \"ext::{} remote https://\"]\n\tinsteadOf = https://\n", old, own, own) }
+        _ = try fs::write_all{ &fs, path = whole, bytes = list::items{ list = text } }
+        let mut fresh = git::make_args{ heap }
+        for e in env { try list::push{ list = &fresh, item = e } }
+        try git::set_env{ env = &fresh, entry = try scene::concat{ heap, a = "ZULTREE3_GCM=", b = own } }
+        try git::set_env{ env = &fresh, entry = try scene::concat{ heap, a = "FAKE_GCM=", b = f.dir } }
+        env = list::items{ list = fresh }
+        return f
+    }
+
+    fn put { mut fs: Fs, f: Fake, name: []u8, bytes: []u8 } -> ! { _ = try fs::write_all{ &fs, path = try scene::join{ heap = f.heap, a = f.dir, b = name }, bytes } }
+
+    fn read { mut fs: Fs, f: Fake, name: []u8 } -> ![]u8 {
+        return fs::read_all{ &fs, heap = f.heap, realloc = heap::alloc, path = try scene::join{ heap = f.heap, a = f.dir, b = name } } iferr { return "" }
+    }
+
+    // What it was run with since the last time this was asked.
+    fn take_log { mut fs: Fs, f: Fake } -> ![]u8 {
+        let log = try read{ &fs, f, name = "log" }
+        try put{ &fs, f, name = "log", bytes = "" }
+        return git::trim_end{ text = log }
+    }
+
+    // Whether the sign-in (`running`), or the browser it has opened (`page`), runs.
+    fn is_running { mut fs: Fs, f: Fake, name: []u8 } -> !bool {
+        let lock = (try fs::open_locked{ &fs, path = try scene::join{ heap = f.heap, a = f.dir, b = name } }) ifnull { return true }
+        try fs::close{ &fs, file = lock }
+        return false
+    }
+
+    fn wait_for_run { mut fs: Fs, mut threads: Threads, f: Fake, name: []u8 } -> !bool {
+        for _ in 0..2000 {
+            if fs::get_kind{ &fs, path = try scene::join{ heap = f.heap, a = f.dir, b = name } } is ok { if try is_running{ &fs, f, name } { return true } }
+            thread::sleep{ &threads, nanoseconds = 5000000 }
+        }
+        return false
+    }
+}
+
+namespace git_account_tests {
+    const MINUTE: u64 = 60000000000
+
+    // The names, a space between each; what stands for a manager that isn't there.
+    fn show { heap: *mut heap::Heap, accounts: git::Accounts } -> ![]u8 {
+        let version = match accounts.manager { missing => return "missing", old{ version } | there{ version } => version }
+        let mut out = git::make_text{ heap }
+        try git::push_fmt{ into = &out, text = @fmt("{}{}", if accounts.manager is old { "old " } else { "" }, git::view{ text = accounts.text, span = version }) }
+        for name in list::items{ list = accounts.names } { try git::push_fmt{ into = &out, text = @fmt(" {}", git::view{ text = accounts.text, span = name }) } }
+        return try list::take{ list = &out }
+    }
+
+    fn list_all { mut proc: Proc, mut fs: Fs, mut s: scene::Scene, host: []u8 } -> ![]u8 {
+        let mut accounts = try git::read_accounts{ &proc, &fs, said = &s.said, host }
+        defer git::free_accounts{ &accounts }
+        return try show{ heap = s.heap, accounts }
+    }
+
+    #test
+    fn lists_signs_in_and_out { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "accounts" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        // None is there.
+        @expect(&t, try list_all{ &proc, &fs, &s, host = "github.com" } == "missing")
+        @expect(&t, try git::sign_in{ &proc, &fs, said = &s.said, host = "github.com", name = "", most = MINUTE } is no_manager)
+        @expect(&t, not try git::sign_out{ &proc, &fs, said = &s.said, host = "github.com", name = "ann" })
+
+        let f = try fake::start{ &t, &fs, &s, accounts = "github.com ann\ngithub.corp.example cy\ngithub.com ann-work\n" } ifnull { return }
+        @expect(&t, try list_all{ &proc, &fs, &s, host = "github.com" } == "2.5.0 ann ann-work")
+        @expect(&t, try list_all{ &proc, &fs, &s, host = "github.corp.example" } == "2.5.0 cy")
+        @expect(&t, try fake::take_log{ &fs, f } == "github list\ngithub list --url https://github.corp.example")
+
+        try fake::put{ &fs, f, name = "login", bytes = "now bo" }
+        let first = try git::sign_in{ &proc, &fs, said = &s.said, host = "github.com", name = "", most = MINUTE }
+        @require(&t, first is done)
+        if first is done{ name } { @expect(&t, git::view{ text = s.said.err, span = name } == "bo") }
+        // The same again: there is nothing new.
+        @expect(&t, try git::sign_in{ &proc, &fs, said = &s.said, host = "github.com", name = "bo", most = MINUTE } is done{ name == git::Span{ at = 0, len = 0 } })
+        @expect(&t, try fake::take_log{ &fs, f } == "github list\ngithub login --browser\ngithub list\ngithub list\ngithub login --browser --username bo --force\ngithub list")
+        try fake::put{ &fs, f, name = "login", bytes = "now di" }
+        @expect(&t, try git::sign_in{ &proc, &fs, said = &s.said, host = "github.corp.example", name = "", most = MINUTE } is done)
+        @expect(&t, try list_all{ &proc, &fs, &s, host = "github.corp.example" } == "2.5.0 cy di")
+
+        try fake::put{ &fs, f, name = "login", bytes = "refuse" }
+        @expect(&t, try git::sign_in{ &proc, &fs, said = &s.said, host = "github.com", name = "", most = MINUTE } is refused)
+        try fake::put{ &fs, f, name = "login", bytes = "fail" }
+        @expect(&t, git::sign_in{ &proc, &fs, said = &s.said, host = "github.com", name = "", most = MINUTE } is git::git_failed)
+        @expect(&t, git::get_message{ said = s.said } == "fatal: Unable to reach the server.")
+
+        @expect(&t, try git::sign_out{ &proc, &fs, said = &s.said, host = "github.com", name = "ann" })
+        @expect(&t, not try git::sign_out{ &proc, &fs, said = &s.said, host = "github.com", name = "ann" })
+        @expect(&t, try git::sign_out{ &proc, &fs, said = &s.said, host = "github.corp.example", name = "cy" })
+        @expect(&t, try fake::read{ &fs, f, name = "accounts" } == "github.com ann-work\ngithub.com bo\ngithub.corp.example di\n")
+        // Nothing that the manager would take for an option, or another server.
+        for name in ["-x", "", "a\nb"] { @expect(&t, git::sign_out{ &proc, &fs, said = &s.said, host = "github.com", name } is git::bad_name) }
+        for host in ["", "-x", "a b", "a/b"] { @expect(&t, git::read_accounts{ &proc, &fs, said = &s.said, host } is git::bad_name) }
+    }
+
+    fn sign_in_slowly { mut proc: Proc, mut fs: Fs, mut threads: Threads, said: *mut git::Said } -> ! {
+        defer git::settle{ &proc, &fs, &threads, said = said }
+        _ = try git::sign_in{ &proc, &fs, said = said, host = "github.com", name = "", most = MINUTE }
+    }
+
+    // Stopped, or out of time, the manager is over once the call is, and the browser it opened goes on.
+    #test
+    fn a_sign_in_that_waits_is_ended { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "accounts-wait" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let f = try fake::start{ &t, &fs, &s, accounts = "" } ifnull { return }
+        try fake::put{ &fs, f, name = "login", bytes = "wait bo" }
+        {
+            let mut call: task::Task(!)
+            try task::start_concurrent{ &threads, task = &call, run = sign_in_slowly{ &proc, &fs, &threads, said = &s.said, _ } }
+            @expect(&t, try fake::wait_for_run{ &fs, &threads, f, name = "page" })
+            @expect(&t, try fake::is_running{ &fs, f, name = "running" })
+            @expect(&t, task::cancel{ &threads, task = &call } is task::cancelled)
+        }
+        @expect(&t, not try fake::is_running{ &fs, f, name = "running" })
+        @expect(&t, try fake::is_running{ &fs, f, name = "page" })
+        // For the other's browser to be over.
+        while try fake::is_running{ &fs, f, name = "page" } { thread::sleep{ &threads, nanoseconds = 20000000 } }
+        @expect(&t, try git::sign_in{ &proc, &fs, said = &s.said, host = "github.com", name = "", most = 1500000000 } is timed_out)
+        git::settle{ &proc, &fs, &threads, said = &s.said }
+        @expect(&t, not try fake::is_running{ &fs, f, name = "running" })
+        @expect(&t, try fake::is_running{ &fs, f, name = "page" })
+        @expect(&t, try fake::read{ &fs, f, name = "accounts" } == "")
+        while try fake::is_running{ &fs, f, name = "page" } { thread::sleep{ &threads, nanoseconds = 20000000 } }
+    }
+
+    // The name that git asks the credential helper for, whatever talks to the server.
+    #test
+    fn git_asks_for_the_profiles_account { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "accounts-asks" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "1\n", message = "first" }
+        let f = try fake::start{ &t, &fs, &s, accounts = "" } ifnull { return }
+        try scene::git{ &proc, &fs, &t, &s, args = ["remote", "add", "origin", "https://github.com/acme/x.git"] }
+        let plain = s.said.env
+        let tell = git::tell_no_one
+        // By git's own choice there is no name.
+        let refused = git::fetch{ &proc, &fs, said = &s.said, dir = s.dir, options = git::FetchOptions{ .. }, tell = tell{ _ } }
+        @require(&t, refused is git::needs_sign_in)
+        let host = git::find_refused_host{ words = git::get_message{ said = s.said } } ifnull { git::Span{ at = 0, len = 0 } }
+        @expect(&t, git::view{ text = s.said.err, span = host } == "github.com")
+        @expect(&t, try fake::take_log{ &fs, f } == "get github.com -")
+
+        // A setting that the environment has already stays.
+        let mut others = git::make_args{ heap = &h }
+        try git::add_args{ args = &others, more = plain }
+        try git::add_args{ args = &others, more = ["GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=z3.mine", "GIT_CONFIG_VALUE_0=yes"] }
+        let mut own = try git::make_profile_env{ &proc, heap = &h, others = list::items{ list = others }, profile = git::Profile{ name = "", email = "", account = git::Account{ host = "github.com", name = "ann" }, .. } }
+        defer git::free_profile_env{ env = &own }
+        for e in list::items{ list = own.entries } { try git::set_env{ env = &others, entry = e } }
+        s.said.env = list::items{ list = others }
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["config", "--get", "z3.mine"] } == "yes")
+        @expect(&t, git::fetch{ &proc, &fs, said = &s.said, dir = s.dir, options = git::FetchOptions{ .. }, tell = tell{ _ } } is git::needs_sign_in)
+        @expect(&t, try fake::take_log{ &fs, f } == "get github.com ann")
+        @expect(&t, git::publish{ &proc, &fs, said = &s.said, dir = s.dir, name = "main", remote = "origin", branch = "main", follow = true, tell = tell{ _ } } is git::needs_sign_in)
+        @expect(&t, try fake::take_log{ &fs, f } == "get github.com ann")
+        // A submodule's git, which git starts, has it too.
+        @expect(&t, git::add_submodule{ &proc, &fs, said = &s.said, dir = s.dir, url = "https://github.com/acme/lib.git", path = "lib", branch = "", force = false, tell = tell{ _ } } is git::needs_sign_in)
+        @expect(&t, try fake::take_log{ &fs, f } == "get github.com ann")
+        // Another host's is none of it, and a name in the URL goes before it.
+        try scene::git{ &proc, &fs, &t, &s, args = ["remote", "set-url", "origin", "https://git.example/acme/x.git"] }
+        @expect(&t, git::fetch{ &proc, &fs, said = &s.said, dir = s.dir, options = git::FetchOptions{ .. }, tell = tell{ _ } } is git::needs_sign_in)
+        @expect(&t, try fake::take_log{ &fs, f } == "get git.example -")
+        try scene::git{ &proc, &fs, &t, &s, args = ["remote", "set-url", "origin", "https://bo@github.com/acme/x.git"] }
+        @expect(&t, git::fetch{ &proc, &fs, said = &s.said, dir = s.dir, options = git::FetchOptions{ .. }, tell = tell{ _ } } is git::needs_sign_in)
+        @expect(&t, try fake::take_log{ &fs, f } == "get github.com bo")
+        // It goes before one that is set, for a part of the host too.
+        try scene::git{ &proc, &fs, &t, &s, args = ["remote", "set-url", "origin", "https://github.com/acme/x.git"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["config", "credential.https://github.com/acme.username", "cy"] }
+        @expect(&t, git::fetch{ &proc, &fs, said = &s.said, dir = s.dir, options = git::FetchOptions{ .. }, tell = tell{ _ } } is git::needs_sign_in)
+        @expect(&t, try fake::take_log{ &fs, f } == "get github.com ann")
+        // Nothing of it was written.
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["config", "--local", "--get-regexp", "credential"] } == "credential.https://github.com/acme.username cy")
+    }
+
+    #test
+    fn tells_hosts_apart { mut t: Test } {
+        for host in ["github.com", "GitHub.com", "github.corp.example", "github.corp.example:8443"] { @expect(&t, git::is_github_host{ host }) }
+        for host in ["", "github", "github.", "github.org", "github.x.", "gitlab.com", "git.example", "notgithub.com", "github.a b.c"] { @expect(&t, not git::is_github_host{ host }) }
+        let words: [_][]u8 = [
+            "fatal: Authentication failed for 'https://github.com/acme/x.git/'",
+            "fatal: could not read Password for 'https://ann@github.com': terminal prompts disabled",
+            "fatal: unable to access 'https://github.corp.example:8443/x/': The requested URL returned error: 403",
+            "git@github.com: Permission denied (publickey).",
+            "fatal: could not read Username for 'https://",
+        ]
+        let hosts: [_][]u8 = ["github.com", "github.com", "github.corp.example:8443", "", ""]
+        for own at i in words {
+            let span = git::find_refused_host{ words = own } ifnull { git::Span{ at = 0, len = 0 } }
+            @expect(&t, own[span.at..span.at + span.len] == hosts[i])
+        }
+    }
+}

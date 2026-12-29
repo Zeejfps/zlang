@@ -21,7 +21,7 @@ namespace diffview {
     struct WordPart { start: u32, end: u32, kept: bool = false }
 
     // The changed words of `line`, made if they were not: slices of doc.words.
-    fn get_changed_words { mut doc: DiffDoc, line: u32 } -> []ui::text::Word from doc {
+    fn get_changed_words { mut doc: DiffDoc, line: u32 } -> []ui::text::Word {
         if line >= FILE_LINE { return [] }
         let l = get_line{ doc, line }
         if l.pair == NO_LINE { return [] }

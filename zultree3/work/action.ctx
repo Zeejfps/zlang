@@ -74,14 +74,18 @@ namespace work {
         deinit_submodule{ path: []u8, force: bool },
         remove_submodule{ path: []u8, force: bool },
         // Upkeep
-        write_profile{ name: []u8, email: []u8, ssh_command: []u8 },
+        write_profile{ name: []u8, email: []u8, ssh_command: []u8, account: git::Account },
         clear_profile,
         use_untracked_cache,
         write_commit_graph{ paths: bool },
         remove_lock{ path: []u8, sure: bool },
         // These have no repo yet: they are given to `act` with repo 0
-        clone{ url: []u8, path: []u8, options: git::CloneOptions },
+        // `profile`: the one it is done as; 0: the one its URL matches.
+        clone{ url: []u8, path: []u8, options: git::CloneOptions, profile: u64 },
         init{ path: []u8, branch: []u8 },
+        // GitHub accounts, of the credential manager's. `name` empty: any. It waits for the user's browser.
+        sign_in{ host: []u8, name: []u8 },
+        sign_out{ host: []u8, name: []u8 },
     }
 
     // `done` for an action with nothing more to say; `not_done` for one whose fn says false, which
@@ -118,6 +122,7 @@ namespace work {
         cached{ how: git::CacheUse },
         lock_removed{ how: git::LockRemoved },
         cloned{ how: git::Cloned },
+        signed_in{ how: git::SignedIn },
     }
 
     fn free_outcome { mut outcome: Outcome } {
@@ -198,13 +203,15 @@ namespace work {
             stage_submodule{ path } => Action::stage_submodule{ path = try keep_text{ keep, text = path } },
             deinit_submodule{ path, force } => Action::deinit_submodule{ path = try keep_text{ keep, text = path }, force },
             remove_submodule{ path, force } => Action::remove_submodule{ path = try keep_text{ keep, text = path }, force },
-            write_profile{ name, email, ssh_command } => Action::write_profile{ name = try keep_text{ keep, text = name }, email = try keep_text{ keep, text = email }, ssh_command = try keep_text{ keep, text = ssh_command } },
+            write_profile{ name, email, ssh_command, account } => Action::write_profile{ name = try keep_text{ keep, text = name }, email = try keep_text{ keep, text = email }, ssh_command = try keep_text{ keep, text = ssh_command }, account = git::Account{ host = try keep_text{ keep, text = account.host }, name = try keep_text{ keep, text = account.name } } },
             clear_profile => Action::clear_profile,
             use_untracked_cache => Action::use_untracked_cache,
             write_commit_graph{ paths } => Action::write_commit_graph{ paths },
             remove_lock{ path, sure } => Action::remove_lock{ path = try keep_text{ keep, text = path }, sure },
-            clone{ url, path, options } => Action::clone{ url = try keep_text{ keep, text = url }, path = try keep_text{ keep, text = path }, options = try keep_clone{ keep, options } },
+            clone{ url, path, options, profile } => Action::clone{ url = try keep_text{ keep, text = url }, path = try keep_text{ keep, text = path }, options = try keep_clone{ keep, options }, profile },
             init{ path, branch } => Action::init{ path = try keep_text{ keep, text = path }, branch = try keep_text{ keep, text = branch } },
+            sign_in{ host, name } => Action::sign_in{ host = try keep_text{ keep, text = host }, name = try keep_text{ keep, text = name } },
+            sign_out{ host, name } => Action::sign_out{ host = try keep_text{ keep, text = host }, name = try keep_text{ keep, text = name } },
         }
     }
 
@@ -321,7 +328,8 @@ namespace work {
                 e.online = true
                 e.named = true
             }
-            init => {}
+            sign_in => { e.online = true }
+            init | sign_out => {}
         }
         return e
     }

@@ -218,7 +218,7 @@ namespace git {
     }
 
     // HEAD's first parent, or for a first commit the hash of a tree with nothing in it.
-    fn write_base { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, mut into: Text } -> ![]u8 from into {
+    fn write_base { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, mut into: Text } -> ![]u8 {
         list::clear{ list = &into }
         if let oid = try ask_commit{ &proc, &fs, said, dir, name = "HEAD^" } {
             let mut hex: [HEX_MOST]u8

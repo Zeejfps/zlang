@@ -59,11 +59,19 @@ namespace zultree3_tests {
         @expect(&t, part is partly)
         if part is partly{ line, words } { @expect(&t, line == tr::delete_not_merged{ lang } and git::starts_with{ text = words, prefix = "b: " }) }
         // What helps with a sign-in is another thing before there is a repository.
-        let fault = work::Outcome::failed{ fault = work::Fault::needs_sign_in{ why = git::SignIn::no_password } }
-        let mut clone = make_report{ heap = &h, action = work::Action::clone{ url = "u", path = "p", options = git::CloneOptions{ .. } }, outcome = fault, words = "" }
+        let fault = work::Outcome::failed{ fault = work::Fault::needs_sign_in{ why = git::SignIn::no_password, host = git::Span{ at = 0, len = 0 } } }
+        let mut clone = make_report{ heap = &h, action = work::Action::clone{ url = "u", path = "p", options = git::CloneOptions{ .. }, profile = 0 }, outcome = fault, words = "" }
         clone.repo = 0
         let cloned = zultree3::describe_outcome{ lang, report = &clone, &text }
         if cloned is wrong{ line } { @expect(&t, line == tr::fault_clone_no_password{ lang }) } else { @expect(&t, false) }
+        // To GitHub over https an account is what helps, wherever it was asked.
+        let words: []u8 = "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+        for host in [git::Span{ at = 0, len = 0 }, git::find_refused_host{ words } ifnull { git::Span{ at = 0, len = 0 } }] { for why in [git::SignIn::no_password, git::SignIn::refused, git::SignIn::key] {
+            let mut push = make_report{ heap = &h, action = work::Action::push{ name = "main", force = git::Force::no }, outcome = work::Outcome::failed{ fault = work::Fault::needs_sign_in{ why, host } }, words }
+            let pushed = zultree3::describe_outcome{ lang, report = &push, &text }
+            if pushed is wrong{ help } { @expect(&t, help == (if host.len > 0 and why != git::SignIn::key { zultree3::Help::sign_in } else { zultree3::Help::open_terminal })) } else { @expect(&t, false) }
+            work::free_report{ report = &push }
+        } }
         list::free{ list = &text }
         work::free_report{ report = &left }
         work::free_report{ report = &some }

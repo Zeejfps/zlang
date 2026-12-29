@@ -1,0 +1,81 @@
+// The submodules that need something, over the lists of Changes: those that aren't initialised, each with a
+// button for that, and in one line how many aren't at the commit the repository records. Such a one is among
+// the files too, by its name; and one in conflict is resolved there.
+
+use std::list
+
+namespace zultree3 {
+    // More of them scroll.
+    const MODULES_SHOWN: usize = 4
+
+    fn show_module_section { mut ui: ui::Ui, mut app: App, repo: u64 } {
+        let subs = see_data(git::Submodules){ seen = work::get_submodules{ work = app.work, repo } } ifnull { return }
+        let mut missing: usize = 0
+        let mut moved: usize = 0
+        for s in list::items{ list = subs.all } { match s.state {
+            not_initialised => { if s.recorded != null { missing = missing + 1 } }
+            conflicted => {}
+            there{ drift } => { if drift.moved { moved = moved + 1 } }
+        } }
+        if missing + moved == 0 { return }
+        let t = ui.theme
+        let lang = ui.lang
+        let working = find_updating{ app, repo }
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ bottom = 4.0 + t.border_width, .. }, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
+        {
+            let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height + 2.0 }, padding = ui::Insets{ left = 10.0, right = 4.0, .. }, align_y = ui::Align::center, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
+            ui::write_fmt{ &ui, text = tr::modules_head{ lang, count = @as(i64, missing + moved), _ } }
+            let words = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = words, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            let id = ui::make_id{ ui, name = "submodules" }
+            ui::describe_text{ &ui, id, role = ui::Role::label, label = "submodules", value = @as(f32, missing), flags = 0, text = words }
+            ui::end{ &ui, scope = head }
+        }
+        if moved > 0 {
+            let row = begin_module_row{ &ui }
+            ui::write_fmt{ &ui, text = tr::modules_moved{ lang, count = @as(i64, moved), _ } }
+            let words = ui::take_text{ &ui }
+            add_cut_text{ &ui, name = "modules moved", text = words, style = ui::TextStyle{ color = t.text, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            if add_flat_button{ &ui, name = "update submodules", icon = ui::lucide::arrow_down_to_line, tip = tr::modules_update{ lang }, enabled = working == null } { open_update_modules{ &app, repo, path = "" } }
+            ui::end{ &ui, scope = row }
+        }
+        if missing > 0 {
+            let shown = ui::begin_list{ &ui, id = "modules missing", count = @saturate(u32, missing), row_height = t.row_height, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.row_height * @as(f32, @min(missing, MODULES_SHOWN)) }, fill = t.surface, border_width = ui::inset{ by = 0.0 }, padding = ui::inset{ by = 0.0 }, .. }, .. } }
+            let mut at: usize = 0
+            for s in list::items{ list = subs.all } {
+                if not (s.state is not_initialised) or s.recorded == null { continue }
+                let i = at
+                at = at + 1
+                if i < shown.first or i >= shown.last { continue }
+                let path = git::view{ text = subs.text, span = s.path }
+                let el = ui::begin_list_row{ &ui, list = shown, index = @as(u32, i), selected = false }
+                ui::add_icon{ &ui, icon = ui::lucide::package, size = t.font_size + 1.0, color = t.text_muted }
+                ui::write_fmt{ &ui, text = @fmt("{}  ·  {}", path, tr::module_not_initialised{ lang }) }
+                let words = ui::take_text{ &ui }
+                add_cut_text{ &ui, name = "module missing", text = words, style = ui::TextStyle{ color = t.text, .. }, box = ui::Box{ width = ui::GROW, .. } }
+                let this = if let own = working { own.len == 0 or own == path } else { false }
+                if this { add_spinner{ &ui, size = t.font_size, color = t.text_muted } } else if add_flat_button{ &ui, name = "initialise", icon = ui::lucide::arrow_down_to_line, tip = tr::module_initialise{ lang }, enabled = working == null } {
+                    act{ &app, repo, action = work::Action::update_submodules{ paths = [path], options = git::UpdateOptions{ recursive = false, .. } } }
+                }
+                ui::end{ &ui, scope = el.scope }
+            }
+            ui::end{ &ui, scope = shown.scope }
+        }
+        ui::end{ &ui, scope = col }
+    }
+
+    fn begin_module_row { mut ui: ui::Ui } -> ui::Scope {
+        let t = ui.theme
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height }, padding = ui::Insets{ left = 9.0, right = 8.0, .. }, gap = 8.0, align_y = ui::Align::center, .. } }
+        ui::add_icon{ &ui, icon = ui::lucide::triangle_alert, size = t.font_size + 1.0, color = t.warning }
+        return row
+    }
+
+    // Which submodule of the repo is being updated, empty for all of them; null for none.
+    fn find_updating { app: App, repo: u64 } -> ?[]u8 {
+        let state = work::get_state{ work = app.work, repo } ifnull { return null }
+        let running = state.running ifnull { return null }
+        if running.action is update_submodules{ paths } { return if paths.len == 1 { paths[0] } else { "" } }
+        return null
+    }
+}

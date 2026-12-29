@@ -141,7 +141,7 @@ namespace git_merge_tests {
         let mut h = heap::new{ &mem }
         let mut s = try start{ &t, &proc, &fs, heap = &h, name = "profile" } ifnull { return }
         defer scene::end{ &fs, &s }
-        let mut own = try git::make_profile_env{ heap = &h, profile = git::Profile{ name = "Bob Örn", email = "bob@example.com", ssh_command = "ssh -i x" } }
+        let mut own = try git::make_profile_env{ &proc, heap = &h, others = [], profile = git::Profile{ name = "Bob Örn", email = "bob@example.com", ssh_command = "ssh -i x", .. } }
         @expect(&t, own.entries.len == 5)
         let mut env = git::make_args{ heap = &h }
         try git::add_args{ args = &env, more = s.said.env }
@@ -154,8 +154,11 @@ namespace git_merge_tests {
         @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = who[..] } == "Ann Example, bob@example.com")
         @expect(&t, try git::commit{ &proc, &fs, said = &s.said, dir = s.dir, message = "his", options = git::CommitOptions{ empty = true, .. } } is done)
         @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = who[..] } == "Bob Örn, bob@example.com")
-        @expect(&t, git::make_profile_env{ heap = &h, profile = git::Profile{ name = "a\nb", email = "x", .. } } is git::bad_name)
-        @expect(&t, git::make_profile_env{ heap = &h, profile = git::Profile{ name = "", email = "x", .. } } is git::bad_name)
+        @expect(&t, git::make_profile_env{ &proc, heap = &h, others = [], profile = git::Profile{ name = "a\nb", email = "x", .. } } is git::bad_name)
+        // One with no name yet leaves that to git.
+        let mut nameless = try git::make_profile_env{ &proc, heap = &h, others = [], profile = git::Profile{ name = "", email = "x", .. } }
+        @expect(&t, nameless.entries.len == 2 and list::items{ list = nameless.entries }[0] == "GIT_AUTHOR_EMAIL=x")
+        git::free_profile_env{ env = &nameless }
         git::free_profile_env{ env = &own }
     }
 

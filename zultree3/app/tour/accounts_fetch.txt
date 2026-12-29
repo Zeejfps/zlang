@@ -1,0 +1,82 @@
+frames 5
+click "repo.fetch"
+frames 5
+shot {shot}-fetch.png
+click "help"
+frames 5
+# There is no profile yet, and the accounts are seen all the same.
+expect "profiles/sign in" enabled
+click "add profile"
+frames 3
+key a ctrl
+type "Acme"
+click "profiles/profile host"
+type "github.com"
+frames 3
+value "profiles/profile account" 0
+expect "profiles/sign out" disabled
+click "profiles/sign in"
+frames 5
+text "profiles/account note" "Signed in as ann-acme. This profile uses it now."
+value "profiles/profile account" 2
+shot {shot}-in.png
+# What else was typed waits for Save.
+expect "profiles/go" enabled
+click "profiles/go"
+frames 2
+expect "profiles/go" disabled
+click "profiles/profile account"
+frames 3
+key up
+key enter
+frames 3
+value "profiles/profile account" 1
+expect "profiles/go" enabled
+click "profiles/sign out"
+frames 3
+expect "sign out account/cancel" focused
+shot {shot}-leave.png
+click "sign out account/go"
+frames 5
+text "profiles/account note" "Signed out."
+# It isn't there any more, and the profile's own is picked again.
+value "profiles/profile account" 2
+expect "profiles/sign out" disabled
+click "profiles/profile account"
+frames 3
+key up
+key enter
+frames 3
+value "profiles/profile account" 1
+expect "profiles/go" disabled
+click "profiles/cancel"
+frames 4
+text "status identity" Acme
+click "repo.fetch"
+frames 5
+expect "help"
+# From a clone and back: what was typed is there still.
+click "menu file"
+frames 2
+click "file.clone"
+frames 4
+type "https://github.com/acme/other.git"
+click "clone/clone parent"
+type "{root}/plain"
+frames 2
+key enter
+frames 6
+expect "clone/to accounts" enabled
+# Of what it had begun nothing is left: there is the notice of the fetch alone.
+expect "#2/failed"
+shot {shot}-clone.png
+click "clone/to accounts"
+frames 5
+value "profiles/profile account" 1
+key escape
+frames 4
+text "clone/clone url" "https://github.com/acme/other.git"
+text "clone/clone parent" "{root}/plain"
+text "clone/status" ""
+key escape
+frames 3

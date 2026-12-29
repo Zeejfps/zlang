@@ -148,6 +148,14 @@ namespace work {
             take_answer{ &work, job, out }
             return
         }
+        if job.kind == Kind::accounts {
+            match out {
+                accounts{ accounts } => { take_part(git::Accounts){ &work, part = &work.accounts, job, fresh = accounts, same = is_same_accounts, free = drop_accounts } }
+                failed{ why } => { take_failure{ &work, head = &work.accounts.head, job, why } }
+                else => { free_out{ heap = work.heap, out = &own } }
+            }
+            return
+        }
         let entry = find_entry{ work, repo = job.repo } ifnull {
             free_out{ heap = work.heap, out = &own }
             return
@@ -196,7 +204,7 @@ namespace work {
                 }
                 free_out{ heap = work.heap, out = &own }
             }
-            answer | progress | ended | gone => { free_out{ heap = work.heap, out = &own } }
+            answer | progress | ended | gone | accounts => { free_out{ heap = work.heap, out = &own } }
         }
         work.unsettled = true
     }
@@ -277,7 +285,7 @@ namespace work {
     union MaybeHead { none, head{ head: *mut Head } }
 
     // The part a kind of job reads.
-    fn get_head { entry: *mut Entry, kind: Kind } -> MaybeHead from entry {
+    fn get_head { entry: *mut Entry, kind: Kind } -> MaybeHead {
         return MaybeHead::head{ head = match kind {
             find => &entry.repo.head,
             ignores => &entry.ignores.head,
@@ -302,6 +310,7 @@ namespace work {
             break
         }
         if let asked = job.asked { end_read{ &work, head = &asked.part.head, job } }
+        if job.kind == Kind::accounts { end_read{ &work, head = &work.accounts.head, job } }
         if job.kind == Kind::act {
             work.changed = true
             // Its end was lost, for want of memory.
@@ -625,6 +634,10 @@ namespace work {
             }
         }
         work.changed = true
+        if action is sign_in | sign_out {
+            touch{ head = &work.accounts.head, at = work.now + 1, by_action = true }
+            work.unsettled = true
+        }
         // Fetched, by the user or not: the next can wait.
         if action is fetch and entry != null { end_fetch{ &work, entry, outcome, words, background = job.background } }
         let mut report = Report{ ticket, repo = job.repo, action, outcome, words, lock, aside, left_over, keep = job.keep }
@@ -694,7 +707,7 @@ namespace work {
 
     // The action that runs on the repo, or on another worktree of it. Those with no repo are one
     // family too, so clones run one after another.
-    fn find_running { work: Work, repo: u64 } -> ?*mut Job from work {
+    fn find_running { work: Work, repo: u64 } -> ?*mut Job {
         for j in list::items{ list = work.jobs } { if j.kind == Kind::act and is_on_family{ work, job = j, repo } { return j } }
         return null
     }
@@ -884,6 +897,7 @@ namespace work {
     fn start_reads { mut work: Work } -> ! {
         let mut all: usize = 0
         let mut others: usize = 0
+        if work.accounts_shown and work.accounts.head.stale and work.accounts.head.job == null { try start_accounts{ &work } }
         for j in list::items{ list = work.jobs } {
             if not is_read{ kind = j.kind } { continue }
             all = all + 1
@@ -903,6 +917,20 @@ namespace work {
                 }
             }
         }
+    }
+
+    fn start_accounts { mut work: Work } -> ! {
+        let job = try make_job{ work, entry = null, kind = Kind::accounts }
+        fill_accounts{ &work, job } iferr err{ error } {
+            free_job{ job }
+            return error
+        }
+        begin_read{ work, head = &work.accounts.head, job }
+    }
+
+    fn fill_accounts { mut work: Work, job: *mut Job } -> ! {
+        job.task = Task::accounts{ host = try keep_text{ keep = &job.keep, text = list::items{ list = work.accounts_host } } }
+        try order_job{ &work, job }
     }
 
     // Starts the read of the repo that is wanted most, of those that may start: false for none.

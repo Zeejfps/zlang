@@ -1,0 +1,27 @@
+frames 5
+click "status identity"
+frames 3
+click "identity menu/manage profiles"
+frames 4
+click "add profile"
+frames 3
+key a ctrl
+type "Acme"
+click "profiles/profile author"
+type "Ann Example"
+click "profiles/profile email"
+type "ann@acme.example"
+click "profiles/profile account"
+frames 3
+shot {shot}-list.png
+key down
+key down
+key enter
+frames 4
+shot {shot}.png
+click "profiles/sign in"
+frames 5
+shot {shot}-refused.png
+click "profiles/sign out"
+frames 3
+shot {shot}-leave.png

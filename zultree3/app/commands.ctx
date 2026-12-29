@@ -163,7 +163,7 @@ namespace zultree3 {
     }
 
     // The branch that HEAD is on its way to; null while it stays where it is.
-    fn get_moving_head { facts: Facts } -> ?[]u8 from facts {
+    fn get_moving_head { facts: Facts } -> ?[]u8 {
         let running = facts.running ifnull { return null }
         return match running.action {
             checkout_branch{ name } | checkout_remote{ name } | attach_head{ name } => name,
@@ -218,7 +218,7 @@ namespace zultree3 {
                 say_done{ &app, repo = 0, title = tr::done_copy_path{ lang = app.lang }, words = "" }
             }
             rename => { start_rename{ &app, key = make_repo_key{ repo = to } } }
-            remove => { open_remove{ &app, repo = to } }
+            remove => { ask_remove{ &app, repo = to } }
             diff_split | diff_wrap | diff_blanks | diff_whole => { toggle_diff{ &app, command } }
             back => { go{ &app, by = -1 } }
             forward => { go{ &app, by = 1 } }

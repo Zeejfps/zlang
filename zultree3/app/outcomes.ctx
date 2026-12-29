@@ -7,8 +7,11 @@
 use std::list
 
 namespace zultree3 {
-    // What may be done about how it ended: `help_text` is the lock's file, for one that is in the way.
-    union Help { none, remove_lock{ sure: bool }, open_terminal, make_branch{ oid: git::Oid }, show_stash{ oid: git::Oid }, keep_aside }
+    // What may be done about how it ended: `help_text` is the lock's file, for one that is in the way; what
+    // was left behind, a path a line; or the folder to be opened. `sign_in`: an account of GitHub's.
+    union Help { none, remove_lock{ sure: bool }, open_terminal, make_branch{ oid: git::Oid }, show_stash{ oid: git::Oid }, keep_aside, drop_aside, clear_leftovers, open_folder, sign_in }
+
+    // `drop_aside`: the same action as `keep_aside`, of a note that names nothing.
 
     // `quiet`: nothing need be said, as the app shows it. `stopped`: the user asked for that. `asks`:
     // nothing was done, as something would be lost (losing.ctx). `partly`: it was done, and there is
@@ -20,20 +23,20 @@ namespace zultree3 {
         wrong{ line: []u8, words: []u8, help: Help, help_text: []u8 },
     }
 
-    fn make_wrong { line: []u8, words: []u8 } -> End from line and words { return End::wrong{ line, words, help = Help::none, help_text = "" } }
+    fn make_wrong { line: []u8, words: []u8 } -> End { return End::wrong{ line, words, help = Help::none, help_text = "" } }
 
-    fn make_partly { title: []u8, line: []u8, words: []u8 } -> End from title and line and words { return End::partly{ title, line, words, help = Help::none } }
+    fn make_partly { title: []u8, line: []u8, words: []u8 } -> End { return End::partly{ title, line, words, help = Help::none } }
 
     // Whether what was asked for was done.
     fn is_well { end: End } -> bool { return end is quiet or end is done or end is partly }
 
     // `text` is room for what has a name in it; the End lasts as long as that and the report.
-    fn describe_outcome { lang: l10n::Lang, report: *work::Report, mut text: git::Text } -> End from report and text {
+    fn describe_outcome { lang: l10n::Lang, report: *work::Report, mut text: git::Text } -> End {
         let words = list::items{ list = report.words }
         match report.outcome {
             would_lose => { return End::asks }
             failed{ fault } => { return describe_fault{ lang, report, fault } }
-            done => { return if report.action is fetch { End::done{ text = tr::done_fetch{ lang } } } else { End::quiet } }
+            done => { return match report.action { fetch => End::done{ text = tr::done_fetch{ lang } }, clear_leftover => End::done{ text = tr::done_leftovers{ lang } }, else => End::quiet } }
             not_done => { return describe_not_done{ lang, action = report.action, words } }
             // Where kept, the notice of the stash tells of it (Report.aside).
             aside_kept{ how } => {
@@ -90,7 +93,10 @@ namespace zultree3 {
                     moved => make_partly{ title = tr::abort_over{ lang }, line = tr::abort_moved{ lang }, words },
                 }
             }
-            merged{ how } => { return describe_merged{ lang, how, action = report.action, words } }
+            merged{ how } => {
+                if report.action is update_submodules { return describe_updated{ lang, how, words } }
+                return describe_merged{ lang, how, action = report.action, words }
+            }
             pulled{ how } => { return describe_pulled{ lang, how, words } }
             pushed{ how } => { return describe_pushed{ lang, how, action = report.action, words } }
             remote_edited{ how } => {
@@ -136,7 +142,7 @@ namespace zultree3 {
                     has_submodules => { return make_wrong{ line = tr::worktree_has_submodules{ lang }, words } }
                     left{ path } => { git::push_fmt{ into = &text, text = tr::worktree_left{ lang, path = git::view{ text = report.words, span = path }, _ } } iferr {} }
                 }
-                return make_partly{ title = tr::worktree_removed{ lang }, line = list::items{ list = text }, words }
+                return End::partly{ title = tr::worktree_removed{ lang }, line = list::items{ list = text }, words, help = Help::open_folder }
             }
             module_removed{ how } => {
                 return match how {
@@ -161,13 +167,27 @@ namespace zultree3 {
                     not_empty => make_wrong{ line = tr::folder_not_empty{ lang }, words },
                 }
             }
+            signed_in{ how } => {
+                return match how {
+                    done => End::quiet,
+                    refused => make_wrong{ line = tr::account_refused{ lang }, words },
+                    timed_out => make_wrong{ line = tr::account_late{ lang }, words = "" },
+                    // Where one signs in it is seen that there is none.
+                    no_manager => End::quiet,
+                }
+            }
         }
     }
 
-    fn describe_fault { lang: l10n::Lang, report: *work::Report, fault: work::Fault } -> End from report {
+    fn describe_fault { lang: l10n::Lang, report: *work::Report, fault: work::Fault } -> End {
         let words = list::items{ list = report.words }
         if fault is stopped { return End::stopped }
         let lock = list::items{ list = report.lock }
+        let github = if fault is needs_sign_in{ why, host } { (why == git::SignIn::no_password or why == git::SignIn::refused) and git::is_github_host{ host = git::view{ text = report.words, span = host } } } else { false }
+        if github {
+            let line = if fault is needs_sign_in{ why == git::SignIn::refused } { tr::fault_account_refused{ lang } } else { tr::fault_account{ lang } }
+            return End::wrong{ line, words, help = Help::sign_in, help_text = "" }
+        }
         let help = match fault { locked => if lock.len > 0 { Help::remove_lock{ sure = false } } else { Help::none }, needs_sign_in => if report.repo != 0 { Help::open_terminal } else { Help::none }, else => Help::none }
         let mut line = get_fault_line{ lang, fault, words }
         // There is no repository yet to fetch in.
@@ -176,7 +196,7 @@ namespace zultree3 {
     }
 
     // Of an action whose fn says no: that says there why.
-    fn describe_not_done { lang: l10n::Lang, action: work::Action, words: []u8 } -> End from words {
+    fn describe_not_done { lang: l10n::Lang, action: work::Action, words: []u8 } -> End {
         return match action {
             // It is a repository already.
             init => End::quiet,
@@ -188,11 +208,14 @@ namespace zultree3 {
             // Its commit was staged already.
             stage_submodule => End::quiet,
             deinit_submodule => make_wrong{ line = tr::folder_changed{ lang }, words },
+            clear_leftover => make_wrong{ line = tr::leftover_gone{ lang }, words },
+            // It was none of the manager's any more.
+            sign_out => End::quiet,
             else => make_wrong{ line = tr::failed_other{ lang }, words },
         }
     }
 
-    fn describe_switched { lang: l10n::Lang, how: git::Switched, words: []u8, mut text: git::Text } -> End from words and text {
+    fn describe_switched { lang: l10n::Lang, how: git::Switched, words: []u8, mut text: git::Text } -> End {
         match how {
             done{ warned, left } => {
                 if let oid = left {
@@ -215,7 +238,7 @@ namespace zultree3 {
 
     // Of a merge, a rebase, a pick or a revert, and of an operation that was gone on with. What is done is
     // in History.
-    fn describe_merged { lang: l10n::Lang, how: git::Merged, action: work::Action, words: []u8 } -> End from words {
+    fn describe_merged { lang: l10n::Lang, how: git::Merged, action: work::Action, words: []u8 } -> End {
         let goes_on = action is continue_operation | skip_operation
         return match how {
             done => if is_squash{ action } { End::done{ text = tr::done_squash{ lang } } } else { End::quiet },
@@ -231,6 +254,17 @@ namespace zultree3 {
         }
     }
 
+    // Of submodules that were to come to their commits. What stopped is inside one of them.
+    fn describe_updated { lang: l10n::Lang, how: git::Merged, words: []u8 } -> End {
+        return match how {
+            done => End::done{ text = tr::done_modules{ lang } },
+            up_to_date | nothing => End::done{ text = tr::done_pull_nothing{ lang } },
+            conflicts | stopped | stash_conflicts => make_partly{ title = tr::modules_stopped{ lang }, line = tr::modules_conflicts{ lang }, words },
+            would_overwrite => make_wrong{ line = tr::modules_overwrite{ lang }, words },
+            busy | not_fast_forward | needs_parent => make_wrong{ line = tr::pull_busy{ lang }, words },
+        }
+    }
+
     fn get_stopped_title { lang: l10n::Lang, action: work::Action } -> []u8 {
         return match action { merge => tr::stopped_merge{ lang }, rebase => tr::stopped_rebase{ lang }, cherry_pick => tr::stopped_cherry_pick{ lang }, revert => tr::stopped_revert{ lang }, else => tr::stopped_again{ lang } }
     }
@@ -238,6 +272,8 @@ namespace zultree3 {
     // Whether what is left to do is in Changes: files in conflict, an operation that has stopped, or what a
     // squash has staged.
     fn ends_in_changes { report: *work::Report } -> bool {
+        // Inside a submodule, that is.
+        if report.action is update_submodules { return false }
         let how = match report.outcome {
             merged{ how = own } => own,
             pulled{ how = own } => if own is merged{ how = inner } { inner } else { return false },
@@ -247,7 +283,7 @@ namespace zultree3 {
         return how is conflicts | stopped | stash_conflicts or (how is done and is_squash{ action = report.action })
     }
 
-    fn describe_pulled { lang: l10n::Lang, how: git::Pulled, words: []u8 } -> End from words {
+    fn describe_pulled { lang: l10n::Lang, how: git::Pulled, words: []u8 } -> End {
         return match how {
             merged{ how = merged } => match merged {
                 done => End::done{ text = tr::done_pull{ lang } },
@@ -266,7 +302,7 @@ namespace zultree3 {
         }
     }
 
-    fn describe_pushed { lang: l10n::Lang, how: git::Pushed, action: work::Action, words: []u8 } -> End from words {
+    fn describe_pushed { lang: l10n::Lang, how: git::Pushed, action: work::Action, words: []u8 } -> End {
         return match how {
             done => End::done{ text = tr::done_push{ lang } },
             up_to_date => End::done{ text = tr::done_push_nothing{ lang } },
@@ -276,7 +312,7 @@ namespace zultree3 {
         }
     }
 
-    fn describe_applied { lang: l10n::Lang, how: git::StashApplied, action: work::Action, words: []u8 } -> End from words {
+    fn describe_applied { lang: l10n::Lang, how: git::StashApplied, action: work::Action, words: []u8 } -> End {
         return match how {
             applied{ how = merged } => match merged {
                 done | up_to_date | nothing => End::done{ text = tr::done_apply{ lang } },
@@ -301,7 +337,7 @@ namespace zultree3 {
             not_merged => tr::delete_not_merged{ lang },
             checked_out => tr::delete_checked_out{ lang },
             refused => tr::push_refused{ lang },
-            needs_sign_in{ why } => get_fault_line{ lang, fault = work::Fault::needs_sign_in{ why }, words = "" },
+            needs_sign_in{ why } => get_fault_line{ lang, fault = work::Fault::needs_sign_in{ why, host = git::Span{ at = 0, len = 0 } }, words = "" },
             failed => tr::failed_other{ lang },
         }
     }
@@ -314,7 +350,7 @@ namespace zultree3 {
         if said.len > 0 { git::push_fmt{ into = &text, text = @fmt("{}\n\n", said) } iferr {} }
     }
 
-    fn describe_deleted { lang: l10n::Lang, report: *work::Report, mut text: git::Text } -> End from text {
+    fn describe_deleted { lang: l10n::Lang, report: *work::Report, mut text: git::Text } -> End {
         let deleted{ each } = report.outcome else { return End::quiet }
         let delete_branches{ unwanted } = report.action else { return End::quiet }
         let all = list::items{ list = each.all }
@@ -343,7 +379,7 @@ namespace zultree3 {
         return if gone == 0 { make_wrong{ line, words } } else { make_partly{ title = tr::done_delete_some{ lang }, line, words } }
     }
 
-    fn describe_tagged { lang: l10n::Lang, report: *work::Report, mut text: git::Text } -> End from report and text {
+    fn describe_tagged { lang: l10n::Lang, report: *work::Report, mut text: git::Text } -> End {
         let tagged{ here, remotes } = report.outcome else { return End::quiet }
         let mut name: []u8 = ""
         let mut to: [][]u8 = []
@@ -390,6 +426,9 @@ namespace zultree3 {
             fast_forward => tr::failed_forward{ lang }, delete_branches => tr::failed_delete{ lang },
             merge => tr::failed_merge{ lang }, rebase => tr::failed_rebase{ lang }, cherry_pick => tr::failed_cherry_pick{ lang }, revert => tr::failed_revert{ lang }, reset => tr::failed_reset{ lang },
             take_side | take_both | resolve | mark_resolved => tr::failed_resolve{ lang }, keep_aside => tr::failed_aside{ lang },
+            add_worktree => tr::failed_worktree{ lang }, remove_worktree => tr::failed_remove_worktree{ lang }, prune_worktrees => tr::failed_prune{ lang }, unlock_worktree => tr::failed_unlock{ lang },
+            add_submodule => tr::failed_module{ lang }, update_submodules => tr::failed_modules{ lang }, remove_submodule => tr::failed_remove_module{ lang },
+            write_profile => tr::failed_identity{ lang }, clear_leftover => tr::failed_leftovers{ lang },
             create_stash => tr::failed_stash{ lang }, apply_stash | pop_stash => tr::failed_apply{ lang },
             else => tr::failed_other{ lang },
         }
@@ -397,7 +436,7 @@ namespace zultree3 {
 
     // What the fault is, in a line or two; git's own first line for those that have no words of their
     // own.
-    fn get_fault_line { lang: l10n::Lang, fault: work::Fault, words: []u8 } -> []u8 from words {
+    fn get_fault_line { lang: l10n::Lang, fault: work::Fault, words: []u8 } -> []u8 {
         return match fault {
             locked => tr::fault_locked{ lang },
             no_git => tr::fault_no_git{ lang },
@@ -412,7 +451,7 @@ namespace zultree3 {
 
     // The line of git's that says what is wrong: the first that begins `fatal:` or `error:`, without
     // that; or the first there is.
-    fn find_said { words: []u8 } -> []u8 from words {
+    fn find_said { words: []u8 } -> []u8 {
         let mut at: usize = 0
         while at < words.len {
             let line = git::get_first_line{ text = words[at..] }

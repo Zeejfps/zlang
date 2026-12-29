@@ -13,7 +13,7 @@ use std::{Clock, Fs, Proc, Threads, clock, fs, heap, list, mutex, sync, task}
 
 namespace work {
     // What a job reads, or does. The first are a repo's parts, each with a Head.
-    enum Kind: u8 { find, ignores, summary, status, refs, operation, worktrees, submodules, identity, search, more, ask, act, look, watch_files, watch_shared, wait_back }
+    enum Kind: u8 { find, ignores, summary, status, refs, operation, worktrees, submodules, identity, search, more, ask, act, look, accounts, watch_files, watch_shared, wait_back }
 
     // The kinds that have a Head.
     const PARTS: [_]Kind = [Kind::find, Kind::ignores, Kind::summary, Kind::status, Kind::refs, Kind::operation, Kind::worktrees, Kind::submodules, Kind::identity, Kind::search]
@@ -36,6 +36,7 @@ namespace work {
         ask{ ask: Ask },
         act{ ticket: u64, action: Action, as: As, quietly: bool, accept: []git::Accepted },
         look{ paths: [][]u8 },
+        accounts{ host: []u8 },
         watch{ root: Root },
         wait_back{ missing: bool },
     }
@@ -100,6 +101,7 @@ namespace work {
         progress{ progress: git::Progress },
         ended{ outcome: Outcome, words: git::Text, lock: git::Text, aside: ?git::Oid, left_over: git::Text },
         gone{ which: []mut bool },              // of a look's paths
+        accounts{ accounts: git::Accounts },
         watching,
         changed{ changes: Changes },
         watch_over{ why: ?NoWatch },            // null: the folder is gone
@@ -175,6 +177,10 @@ namespace work {
                 list::free{ list = &l }
                 let mut names = left_over
                 list::free{ list = &names }
+            }
+            accounts{ accounts } => {
+                let mut own = accounts
+                git::free_accounts{ accounts = &own }
             }
             gone{ which } => { _ = std::alloc::resize(bool, heap::Heap){ realloc = heap::alloc, heap, mem = which, count = 0 } iferr {} }
             not_found | progress | watching | changed | watch_over | back => {}
@@ -326,6 +332,7 @@ namespace work {
                 for path at i in paths { which[i] = is_gone{ &fs, path } }
                 post{ box, job, out = Out::gone{ which }, wake }
             }
+            accounts{ host } => { post{ box, job, out = Out::accounts{ accounts = try git::read_accounts{ &proc, &fs, &said, host } }, wake } }
             watch{ root } => { try watch_folder{ &fs, &clock, box, job, root, wake } }
             wait_back{ missing } => {
                 if try wait_for_return{ &proc, &fs, &said, path = dir, missing } { post{ box, job, out = Out::back, wake } }

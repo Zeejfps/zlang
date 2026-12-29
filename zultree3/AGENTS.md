@@ -4,7 +4,8 @@
 
 ## Read first
 
-1. `ctxlang/docs/quickref.md`: the language. `ctxlang/docs/spec.md` for what it leaves out.
+1. `ctxlang/docs/quickref.md`: the language, with a page a topic in `quickref/`, opened when a change is about it.
+   `ctxlang/docs/spec.md` for what it leaves out.
 2. `kotor/AGENTS.md`: the building and style rules.
 3. `ui/AGENTS.md`, for anything that draws. Its rules hold here: units, verbs for function names,
    words as messages, no parsing of ctxlang outside the compiler.
@@ -34,6 +35,7 @@ In Git Bash, from the worktree's root:
 
 ```
 kotor/tools/ctxc check zultree3/git            # every error, nothing built: use it while writing
+kotor/tools/ctxc check --os linux zultree3/git # the same for another system: linux, macos or windows
 kotor/tools/ctxc test zultree3/git             # a package's tests
 kotor/tools/ctxc test zultree3/git lanes       # the tests whose names contain a word
 ```
@@ -47,6 +49,9 @@ kotor/tools/ctxc test zultree3/git lanes       # the tests whose names contain a
 - Tests that need a repository make a small one in a temporary folder, with its own name, email and
   dates, and never read or write the user's git settings. They never use a real repository for
   anything that writes, and never the network: a remote is a bare repository in a folder.
+- A test never runs the user's Git Credential Manager, not even to list: its accounts are theirs. The
+  repositories of `scene` and `demo` have none (`ZULTREE3_GCM=none`); `fake::start` and `fake::set_up`
+  (`git/account_test.ctx`) give them the tests' own, `fakegcm/`.
 - A test skips, and says why, when `git` is not there.
 - What draws is tested by script and golden as `ui/tests` does, and by looking at a picture at scale
   1 and 1.5, dark and light.
@@ -56,6 +61,7 @@ kotor/tools/ctxc test zultree3/git lanes       # the tests whose names contain a
 - Solve a problem or leave it out and say why. No "for now" or "later" in code or comments.
 - Raise a bound that is in the way rather than squeezing under it. Text and lists that depend on the
   repository (paths, messages, file counts, commits) have no fixed most: they are on the heap.
+- Contracts (`from`, `into`) aren't written on a function with a body: the compiler infers them.
 - A state that can't happen can't be written down: an `enum` with fields, not a bag of optionals.
 - Git's output is read once, where it comes in, into a type. Nothing after that parses text.
 

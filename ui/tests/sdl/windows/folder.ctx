@@ -272,3 +272,19 @@ fn names_the_dialog_as_the_sdk_does { mut t: Test } {
     // HRESULT_FROM_WIN32(ERROR_CANCELLED) and SIGDN_FILESYSPATH
     @expect(&t, @as(i64, ui_sdl::ERROR_CANCELLED_RESULT) + 0x100000000 == 0x800704C7 and ui_sdl::SIGDN_FILESYSPATH == 0x80058000)
 }
+
+// For a file: the dialog picks files that are there, and no folders.
+#test
+fn asks_for_a_file { mut t: Test } {
+    let mut dialog = make_fake_dialog{}
+    dialog.table = &dialog.methods[0]
+    dialog.show_answer = ui_sdl::ERROR_CANCELLED_RESULT
+    let mut owner: u8 = 0
+    let mut box = make_test_box{ title = "T", owner = &owner }
+    ui_sdl::drive_folder_dialog{ box = &box, dialog = @cast(*mut u8, &dialog), folder = null }
+    @expect(&t, dialog.options & ui_sdl::FOS_PICKFOLDERS != 0)
+    box.files = true
+    dialog.options = 0
+    ui_sdl::drive_folder_dialog{ box = &box, dialog = @cast(*mut u8, &dialog), folder = null }
+    @expect(&t, dialog.options & ui_sdl::FOS_PICKFOLDERS == 0 and dialog.options & ui_sdl::FOS_FILEMUSTEXIST != 0)
+}

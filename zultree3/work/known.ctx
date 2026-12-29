@@ -25,7 +25,8 @@ namespace work {
     // `no_git`: there is no git on PATH. `locked`: another git has the lock file whose path is in the
     // `lock` beside this (Action::remove_lock). `bad_name`: a name or a path git would take for
     // something else. `ambiguous_name`: one that a tag and a branch both have. `stopped`: it was cancelled.
-    union Fault { git_failed, no_git, locked, needs_sign_in{ why: git::SignIn }, bad_name, ambiguous_name, stopped, other }
+    // `host`: the https server that wants the user to sign in, in the words; empty for one over ssh.
+    union Fault { git_failed, no_git, locked, needs_sign_in{ why: git::SignIn, host: git::Span }, bad_name, ambiguous_name, stopped, other }
 
     fn free_failure { mut failure: Failure } {
         list::free{ list = &failure.words }
@@ -57,7 +58,7 @@ namespace work {
                 return out
             }
             git::needs_sign_in{ why } => {
-                out.fault = Fault::needs_sign_in{ why }
+                out.fault = Fault::needs_sign_in{ why, host = git::find_refused_host{ words = list::items{ list = out.words } } ifnull { git::Span{ at = 0, len = 0 } } }
                 return out
             }
             git::bad_name | git::bad_path => { out.fault = Fault::bad_name }
@@ -85,7 +86,7 @@ namespace work {
     }
 
     // The branch HEAD is on; empty for none.
-    fn get_head_name { at: git::Where } -> []u8 from at {
+    fn get_head_name { at: git::Where } -> []u8 {
         return match at.head {
             branch{ name } | unborn{ name } => git::view{ text = at.text, span = name },
             detached => "",
@@ -93,7 +94,7 @@ namespace work {
     }
 
     // The branch it follows, `origin/main`; empty for none.
-    fn get_upstream_name { at: git::Where } -> []u8 from at {
+    fn get_upstream_name { at: git::Where } -> []u8 {
         return match at.upstream {
             gone{ name } | there{ name } => git::view{ text = at.text, span = name },
             none => "",
@@ -157,7 +158,7 @@ namespace work {
 
     // The commit at `at` of `history.count`. Its texts and parents are found in `log`
     // (git::get_parents), its row's lines in `graph` (git::get_incoming).
-    fn get_commit { history: *History, at: usize } -> Found from history {
+    fn get_commit { history: *History, at: usize } -> Found {
         let pages = list::items{ list = history.pages }
         let mut lo: usize = 0
         let mut hi = pages.len
@@ -255,6 +256,10 @@ namespace work {
         return false
     }
 
+    fn drop_accounts { mut own: git::Accounts } { git::free_accounts{ accounts = &own } }
+
+    fn is_same_accounts { a: *git::Accounts, b: *git::Accounts } -> bool { return is_same_text{ a = a.text, b = b.text } and a.manager == b.manager }
+
     // ---- inside
 
     // How a part is being kept up. `stale`: it is to be read (again). `job` reads it now, and `drop`
@@ -270,7 +275,7 @@ namespace work {
         return Part(T){ head = Head{ why = Failure{ fault = Fault::other, words = git::make_text{ heap }, lock = git::make_text{ heap } }, .. }, data }
     }
 
-    fn see(T) { part: *Part(T) } -> Seen(T) from part {
+    fn see(T) { part: *Part(T) } -> Seen(T) {
         let again = part.head.stale or part.head.job != null
         if part.head.failed { return Seen(T)::failed{ why = &part.head.why, version = part.head.version, older = if part.head.has { &part.data } else { null }, again } }
         if part.head.has { return Seen(T)::ready{ data = &part.data, version = part.head.version, again } }

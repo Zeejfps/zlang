@@ -38,5 +38,8 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     for dir in ["../demo", "../git", "../store", "../../json_gen/codec", "../../png"] { build::add_sources{ &b, exe = tour, dir } }
     if not json_gen::generate{ &b, &fs, &mem, exe = tour } { return 1 }
     build::tests_need{ &b, exe = tour, program = exe }
+    // In the place of the credential manager, whose accounts are the user's.
+    let fake = build::exe{ &b, name = "fakegcm", root = "../fakegcm" }
+    for own in [exe, tour] { build::tests_need{ &b, exe = own, program = fake } }
     return 0
 }

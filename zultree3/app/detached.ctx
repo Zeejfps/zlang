@@ -1,0 +1,67 @@
+// What is said over the branches while HEAD is on none: that its commits are kept by no branch or tag, with a
+// way to make one; and of a submodule at the tip of a branch, where the repository around it leaves it, the
+// way to that branch.
+
+use std::list
+
+namespace zultree3 {
+    const SEAT_HELD: u64 = 15
+
+    union Loose { no, at_risk, on_tip{ name: []u8 } }
+
+    fn find_loose { mut app: App, repo: u64, refs: *git::Refs } -> Loose {
+        let seat = make_seat{ tab = TAB_BRANCHES, which = SEAT_HELD }
+        let detached{ commit } = refs.head else {
+            work::leave{ work = &app.work, seat }
+            return Loose::no
+        }
+        // An operation leaves it so while it runs.
+        let ongoing = see_data(work::Ongoing){ seen = work::get_operation{ work = app.work, repo } } ifnull { return Loose::no }
+        if not (ongoing.operation.doing is nothing) { return Loose::no }
+        if is_submodule_repo{ app, repo } { if let name = find_tip_branch{ refs, commit } { return Loose::on_tip{ name } } }
+        let seen = work::ask{ work = &app.work, seat, repo, ask = work::Ask::is_held{ oid = commit } }
+        let answer = see_data(work::Answer){ seen } ifnull { return Loose::no }
+        return if answer.* is is_held{ yes == false } { Loose::at_risk } else { Loose::no }
+    }
+
+    fn is_submodule_repo { app: App, repo: u64 } -> bool {
+        let r = store::find_repo{ store = app.store, repo } ifnull { return false }
+        let found = find_inside{ insides = list::items{ list = app.repos.insides }, windows = app.windows, repo = r } ifnull { return false }
+        return r.under != 0 and found.submodule
+    }
+
+    // A branch that HEAD can go on without a commit of that branch lost: one that is at the commit, or a
+    // remote's that is, whose own isn't here or is only behind it.
+    fn find_tip_branch { refs: *git::Refs, commit: git::Oid } -> ?[]u8 {
+        for b in list::items{ list = refs.branches } { if b.tip == commit and b.worktree == null { return git::view{ text = refs.text, span = b.name } } }
+        for r in list::items{ list = refs.remote_branches } {
+            if r.tip != commit { continue }
+            let name = git::view{ text = refs.text, span = r.name }
+            let own = find_branch{ refs = refs.*, name } ifnull { return name }
+            if own.worktree == null and own.tracking is remote{ ahead == 0 } { return name }
+        }
+        return null
+    }
+
+    fn show_detached { mut ui: ui::Ui, mut app: App, repo: u64, refs: *git::Refs } {
+        let loose = find_loose{ &app, repo, refs }
+        if loose is no { return }
+        let t = ui.theme
+        let lang = ui.lang
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 10.0, right = 10.0, top = 8.0, bottom = 8.0 }, gap = 8.0, fill = ui::get_warning_surface{ theme = t }, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
+        if loose is on_tip{ name } { ui::write_fmt{ &ui, text = tr::detached_on_tip{ lang, name, _ } } } else { ui::write_fmt{ &ui, text = @fmt("{}", tr::detached_at_risk{ lang }) } }
+        let words = ui::take_text{ &ui }
+        ui::add_text{ &ui, text = words, style = ui::TextStyle{ color = t.text, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        let id = ui::make_id{ ui, name = "detached" }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "detached", value = 0.0, flags = 0, text = words }
+        let enabled = not is_moving{ app, repo }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, .. } }
+        if loose is on_tip{ name } {
+            ui::write_fmt{ &ui, text = tr::detached_switch{ lang, name, _ } }
+            let label = ui::take_text{ &ui }
+            if add_look_button{ &ui, name = "attach head", label, icon = ui::lucide::git_branch, look = ButtonLook::filled, enabled, tip = "" } { act{ &app, repo, action = work::Action::attach_head{ name } } }
+        } else if add_look_button{ &ui, name = "keep commits", label = tr::notice_make_branch{ lang }, icon = ui::lucide::git_branch, look = ButtonLook::filled, enabled, tip = tr::detached_tip{ lang } } { open_create_branch{ &app, repo, folder = "" } }
+        ui::end{ &ui, scope = row }
+        ui::end{ &ui, scope = el }
+    }
+}

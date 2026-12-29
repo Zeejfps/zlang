@@ -55,8 +55,12 @@ namespace git {
         let result = run_add{ &proc, &fs, &said, dir, args, tell }
         // git says so once it has found nothing in the way, and makes the first folder then.
         let began = says{ said, parts = ["Cloning into '"] } and not says{ said, parts = ["already exists and is not an empty directory"] }
+        // git has taken away then what it had cloned: what is there now, another has made since.
+        let cleared = says{ said, parts = ["into submodule path '"] }
         if not (result is ok{ value == true }) {
-            if fresh and began { try note_undo{ &said, undo = Undo::module, dir, path = name, token = branch } } else if result is std::task::cancelled | std::task::deadline_passed { try leave{ &said, name } }
+            if fresh and began and cleared {
+                if try look_at{ &fs, path = list::items{ list = full } } != null or try look_at{ &fs, path = list::items{ list = place } } != null { try leave{ &said, name } }
+            } else if fresh and began { try note_undo{ &said, undo = Undo::module{ locked = false }, dir, path = name, token = branch } } else if result is std::task::cancelled | std::task::deadline_passed { try leave{ &said, name } }
         }
         return try result
     }
@@ -66,10 +70,16 @@ namespace git {
         let mut asked = make_text{ heap = said.heap }
         defer list::free{ list = &asked }
         try push_fmt{ into = &asked, text = @fmt("modules/{}", name) }
+        try find_git_path{ &proc, &fs, said, dir, name = list::items{ list = asked }, &into }
+    }
+
+    // Where the repository at `dir` has its own file or folder `name` (`index.lock`), into `into` (emptied
+    // first): a worktree has some for itself.
+    fn find_git_path { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, name: []u8, mut into: Text } -> ! {
         let mut found = make_text{ heap = said.heap }
         defer list::free{ list = &found }
-        let own = try ask_line{ &proc, &fs, said, dir, args = ["rev-parse", "--git-path", list::items{ list = asked }], into = &found }
-        if own.len == 0 { return git_failed{ step = "look for the submodule's repository" } }
+        let own = try ask_line{ &proc, &fs, said, dir, args = ["rev-parse", "--git-path", name], into = &found }
+        if own.len == 0 { return git_failed{ step = "look for the repository's own files" } }
         let path = view{ text = found, span = own }
         list::clear{ list = &into }
         if fs::has_root{ path } { _ = try add_text{ text = &into, bytes = path } } else { try join_path{ dir, path, &into } }
@@ -316,7 +326,7 @@ namespace git {
 
     // `path` as git writes it, in `into`: the index must have a submodule there, so that none of
     // these ever takes a file or a folder away.
-    fn find_module { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, mut into: Text } -> ![]u8 from into {
+    fn find_module { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, mut into: Text } -> ![]u8 {
         let name = trim_separators{ path = try make_git_path{ &proc, path, &into } }
         let mut out = make_text{ heap = said.heap }
         defer list::free{ list = &out }

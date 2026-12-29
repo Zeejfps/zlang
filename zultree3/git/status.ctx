@@ -133,7 +133,7 @@ namespace git {
         }
     }
 
-    fn cut { text: []u8, span: Span } -> []u8 from text {
+    fn cut { text: []u8, span: Span } -> []u8 {
         return text[span.at..span.at + span.len]
     }
 

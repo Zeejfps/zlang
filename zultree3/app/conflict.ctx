@@ -216,7 +216,7 @@ namespace zultree3 {
     }
 
     // The names git has after the markers of the first conflict, for sides nothing else names.
-    fn get_marker_names { of: ConflictText, text: []u8 } -> [2][]u8 from text {
+    fn get_marker_names { of: ConflictText, text: []u8 } -> [2][]u8 {
         for part in list::items{ list = of.parts } { if part is clash{ clash } { return [git::cut{ text, span = clash.our_name }, git::cut{ text, span = clash.their_name }] } }
         return ["", ""]
     }

@@ -137,7 +137,8 @@ namespace demo {
             try list::push{ list = &env, item = try list::take{ list = &entry } }
         }
         try list::push{ list = &env, item = try store::join_texts{ heap = d.heap, texts = ["GIT_CONFIG_GLOBAL=", d.root, "/git.config"] } }
-        for fixed in ["GIT_CONFIG_NOSYSTEM=1", "GIT_EDITOR=true", "GIT_TERMINAL_PROMPT=0"] { try list::push{ list = &env, item = fixed } }
+        // Without a credential manager, as the user's own has their accounts (../git/account.ctx).
+        for fixed in ["GIT_CONFIG_NOSYSTEM=1", "GIT_EDITOR=true", "GIT_TERMINAL_PROMPT=0", "ZULTREE3_GCM=none"] { try list::push{ list = &env, item = fixed } }
         return try list::take{ list = &env }
     }
 
@@ -217,7 +218,7 @@ namespace demo {
             first = false
         }
         try store::move_group{ store = &s, group = rest, before = 0 }
-        _ = try store::add_profile{ store = &s, profile = store::Profile{ id = 0, name = "Harbor work", author = "Ann Example", email = "ann@harbor.example", ssh_key = "", matches = [store::Match{ host = "git.harbor.example", owner = "" }] } }
+        _ = try store::add_profile{ store = &s, profile = store::Profile{ id = 0, name = "Harbor work", author = "Ann Example", email = "ann@harbor.example", ssh_key = "", matches = [store::Match{ host = "git.harbor.example", owner = "" }], .. } }
         try store::write{ &fs, store = &s }
     }
 

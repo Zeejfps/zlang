@@ -13,15 +13,16 @@ namespace zultree3 {
     // opened, or was last filled with by itself. `remote` and `branch` are what the dialog is of.
     struct Form {
         name: git::Text, more: git::Text, last: git::Text, was: git::Text, remote: git::Text, branch: git::Text,
+        account: git::Text,                             // of a profile, a name (accounts.ctx)
         checks: [3]bool = [false; 3], choice: i32 = 0,
         body: ui::TextEdit,
         rows: list::List(CleanRow, heap::Heap),         // clean_dialog.ctx's
-        step: u8 = 0,
+        step: u8 = 0, made: u64 = 0,                    // what a field was made up from, hashed
     }
 
     fn make_form { heap: *mut heap::Heap } -> Form {
         return Form{
-            name = git::make_text{ heap }, more = git::make_text{ heap }, last = git::make_text{ heap }, was = git::make_text{ heap }, remote = git::make_text{ heap }, branch = git::make_text{ heap },
+            name = git::make_text{ heap }, more = git::make_text{ heap }, last = git::make_text{ heap }, was = git::make_text{ heap }, remote = git::make_text{ heap }, branch = git::make_text{ heap }, account = git::make_text{ heap },
             body = ui::make_text_edit{ heap }, rows = list::new(CleanRow){ realloc = heap::alloc, heap }, ..
         }
     }
@@ -30,7 +31,7 @@ namespace zultree3 {
     fn open_form { mut app: App, kind: DialogKind, title: []u8 } -> bool {
         if not open_dialog{ &app, kind, title, text = "" } { return false }
         let f = &app.dialog.form
-        for text in [&f.name, &f.more, &f.last, &f.was, &f.remote, &f.branch] { list::clear{ list = &text.* } }
+        for text in [&f.name, &f.more, &f.last, &f.was, &f.remote, &f.branch, &f.account] { list::clear{ list = &text.* } }
         f.checks = [false; 3]
         f.choice = 0
         f.step = 0
@@ -40,10 +41,10 @@ namespace zultree3 {
         return true
     }
 
-    fn see_text { text: git::Text } -> []u8 from text { return list::items{ list = text } }
+    fn see_text { text: git::Text } -> []u8 { return list::items{ list = text } }
 
     // What a user types around a name isn't of it.
-    fn see_name { text: git::Text } -> []u8 from text { return git::trim{ text = list::items{ list = text } } }
+    fn see_name { text: git::Text } -> []u8 { return git::trim{ text = list::items{ list = text } } }
 
     fn add_form_label { mut ui: ui::Ui, label: []u8 } {
         ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = ui.theme.text_muted, size = get_small{ theme = ui.theme }, .. }, box = ui::Box{ .. } }
@@ -162,7 +163,7 @@ namespace zultree3 {
 
     // ---- the status
 
-    fn get_form_status { app: App, busy: []u8, bad: ?[]u8, idle: Status } -> Status from app and busy and bad and idle {
+    fn get_form_status { app: App, busy: []u8, bad: ?[]u8, idle: Status } -> Status {
         if app.dialog.ticket == 0 { if let text = bad { return Status::bad{ text } } }
         return get_status{ app, busy, idle }
     }
@@ -214,7 +215,7 @@ namespace zultree3 {
     }
 
     // A commit's subject, from the history as far as it is read; empty where it isn't there.
-    fn find_subject { app: App, repo: u64, oid: git::Oid } -> []u8 from app {
+    fn find_subject { app: App, repo: u64, oid: git::Oid } -> []u8 {
         let history = see_data(work::History){ seen = work::get_history{ work = app.work, repo } } ifnull { return "" }
         for page in list::items{ list = history.pages } { for c in list::items{ list = page.log.commits } { if c.oid == oid { return git::view{ text = page.log.text, span = c.subject } } } }
         return ""

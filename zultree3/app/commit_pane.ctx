@@ -49,7 +49,7 @@ namespace zultree3 {
     struct CommitSeen { details: ?git::Details = null, fresh: bool = false, why: ?*work::Failure = null }
 
     // `slow`: see look_up.
-    fn follow_commit { mut app: App into pane, pane: *mut CommitPane, repo: u64, oid: git::Oid, slow: bool } -> CommitSeen from app and pane {
+    fn follow_commit { mut app: App, pane: *mut CommitPane, repo: u64, oid: git::Oid, slow: bool } -> CommitSeen {
         let looked = look_up{ work = &app.work, hold = &pane.hold, repo, ask = work::Ask::commit{ oid }, slow }
         let mut out = CommitSeen{ fresh = looked.fresh, .. }
         if looked.seen is failed{ why } { out.why = why }
@@ -81,12 +81,12 @@ namespace zultree3 {
         }
     }
 
-    fn get_path_before { text: git::Text, file: git::File } -> ?[]u8 from text {
+    fn get_path_before { text: git::Text, file: git::File } -> ?[]u8 {
         return match file.change { renamed{ from } | copied{ from } => git::view{ text, span = from }, else => null }
     }
 
     // git's file as the files' list has it.
-    fn to_change_file { text: git::Text, file: git::File } -> diffview::ChangeFile from text {
+    fn to_change_file { text: git::Text, file: git::File } -> diffview::ChangeFile {
         let mut out = diffview::ChangeFile{ path = git::view{ text, span = file.path }, submodule = git::is_submodule{ file }, .. }
         if file.change is renamed{ from } { out.from = git::view{ text, span = from } }
         out.status = match file.change {

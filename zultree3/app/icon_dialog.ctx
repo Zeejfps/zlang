@@ -1,0 +1,303 @@
+// Customize Icon: a repo's picture, or its folder's colour from twelve, or any. Nothing is kept until Save.
+// A colour picked takes the picture's place, and a picture the colour's.
+
+use std::{Fs, heap, list}
+
+namespace zultree3 {
+    // `picture`: the one chosen, none for a folder; `fresh`: it isn't the repo's yet. `color` null: the
+    // folder has none of its own. `bad`: what was picked last is no picture.
+    struct IconDraft {
+        hsv: Hsv = Hsv{ .. }, color: ?u32 = null, picture: ui_pic::Picture = ui_pic::Picture{ .. }, fresh: bool = false, bad: bool = false, failed: bool = false,
+        next: ui_pic::Picture = ui_pic::Picture{ .. }, has_next: bool = false,       // just picked
+        unread: bool = false,               // the repo's own is to be read
+        hue: ui_pic::Picture = ui_pic::Picture{ .. }, white: ui_pic::Picture = ui_pic::Picture{ .. }, black: ui_pic::Picture = ui_pic::Picture{ .. },
+    }
+
+    fn open_customize { mut app: App, repo: u64 } {
+        if not open_form{ &app, kind = DialogKind::customize{ repo }, title = tr::icon_title{ lang = app.lang } } { return }
+        let d = &app.icon
+        d.fresh = false
+        d.bad = false
+        d.failed = false
+        d.color = get_folder_color{ store = app.store, repo }
+        d.hsv = to_hsv{ rgb = d.color ifnull PLAIN_FOLDER, before = Hsv{ .. } }
+        d.unread = true
+        write_draft_hex{ &app }
+    }
+
+    // The picture the repo has.
+    fn read_draft_picture { mut fs: Fs, mut app: App, repo: u64 } {
+        let d = &app.icon
+        d.unread = false
+        let name = store::get_note{ store = app.store, repo, key = ICON_IMAGE } ifnull { return }
+        if not is_icon_name{ name } { return }
+        let path = write_icon_path{ store = app.store, name } iferr { return }
+        defer store::free_text{ heap = app.heap, text = path }
+        d.picture = read_icon{ &fs, heap = app.heap, path } iferr { ui_pic::Picture{ .. } }
+    }
+
+    // What the picker begins with where the folder has no colour of its own: near to what it is drawn in.
+    const PLAIN_FOLDER: u32 = 0x9A9CA1
+
+    fn write_draft_hex { mut app: App } {
+        list::clear{ list = &app.dialog.form.name }
+        git::push_fmt{ into = &app.dialog.form.name, text = @fmt("{}", write_hex{ rgb = app.icon.color ifnull PLAIN_FOLDER, _ }) } iferr {}
+    }
+
+    // The file the picker gave.
+    fn take_icon_file { mut fs: Fs, mut app: App, path: []u8 } {
+        if not (app.dialog.kind is customize) { return }
+        let picture = read_icon{ &fs, heap = app.heap, path } iferr {
+            app.icon.bad = true
+            note_change{ &app }
+            return
+        }
+        // Its textures go with the next frame (show_customize), which has the window.
+        app.icon.next = picture
+        app.icon.has_next = true
+        app.icon.bad = false
+        app.icon.failed = false
+        if read_hex{ text = see_text{ text = app.dialog.form.name } } == null { write_draft_hex{ &app } }
+        note_change{ &app }
+    }
+
+    fn drop_draft_picture { mut ui: ui::Ui, mut app: App } {
+        ui_pic::free_picture{ &ui, heap = app.heap, pic = &app.icon.picture }
+        app.icon.fresh = false
+        app.icon.bad = false
+        app.icon.failed = false
+    }
+
+    // After the dialog has closed.
+    fn drop_draft { mut ui: ui::Ui, mut app: App } {
+        if app.dialog.kind is customize { return }
+        let d = &app.icon
+        for p in [&d.picture, &d.next, &d.hue, &d.white, &d.black] { if p.pixels.width > 0 { ui_pic::free_picture{ &ui, heap = app.heap, pic = &p.* } } }
+    }
+
+    fn pick_color { mut ui: ui::Ui, mut app: App, rgb: u32 } {
+        drop_draft_picture{ &ui, &app }
+        app.icon.color = rgb
+        app.icon.hsv = to_hsv{ rgb, before = app.icon.hsv }
+        write_draft_hex{ &app }
+    }
+
+    fn pick_hsv { mut ui: ui::Ui, mut app: App, hsv: Hsv } {
+        drop_draft_picture{ &ui, &app }
+        app.icon.hsv = hsv
+        app.icon.color = to_rgb{ color = hsv }
+        write_draft_hex{ &app }
+    }
+
+    fn show_customize { mut ui: ui::Ui, mut fs: Fs, mut app: App, repo: u64 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let found = store::find_repo{ store = app.store, repo } ifnull {
+            close_dialog{ &app }
+            return
+        }
+        if app.icon.unread { read_draft_picture{ &fs, &app, repo } }
+        if app.icon.has_next {
+            drop_draft_picture{ &ui, &app }
+            app.icon.picture = app.icon.next
+            app.icon.next = ui_pic::Picture{ .. }
+            app.icon.has_next = false
+            app.icon.fresh = true
+        }
+        let frame = begin_frame{ &ui, name = "customize", title = tr::icon_title{ lang }, size = FrameSize{ width = 460.0, height = 480.0 }, busy = false }
+        let pictured = app.icon.picture.pixels.width > 0
+        {
+            let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 12.0, align_y = ui::Align::center, .. } }
+            let id = ui::make_id{ ui, name = "icon preview" }
+            let slot = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 40.0 }, height = ui::fix{ size = 40.0 }, align_x = ui::Align::center, align_y = ui::Align::center, .. } }
+            if not show_picture_in{ &ui, heap = app.heap, picture = &app.icon.picture, side = 40.0 } { ui::add_icon{ &ui, icon = ui::lucide::folder_git_2, size = 32.0, color = if let rgb = app.icon.color { paint{ hex = rgb } } else { t.text_muted } } }
+            ui::end{ &ui, scope = slot }
+            ui::describe{ &ui, id, role = ui::Role::label, label = "icon preview", value = if pictured { 1.0 } else { 0.0 }, flags = 0 }
+            let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 4.0, .. } }
+            add_cut_text{ &ui, name = "icon of", text = found.name, style = ui::TextStyle{ color = t.text, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            if ui::add_button{ &ui, label = if pictured { tr::icon_replace{ lang } } else { tr::icon_choose{ lang } }, opts = ui::Opts{ id = "choose image", .. } } { app.wish = Wish{ kind = WishKind::pick_icon } }
+            ui::end{ &ui, scope = col }
+            ui::end{ &ui, scope = row }
+        }
+        {
+            let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. } }
+            ui::add_text{ &ui, text = tr::icon_color{ lang }, style = ui::TextStyle{ color = t.text, .. }, box = ui::Box{ .. } }
+            ui::add_spacer{ &ui }
+            if ui::add_button{ &ui, label = tr::icon_default{ lang }, opts = ui::Opts{ id = "default color", enabled = pictured or app.icon.color != null, .. } } {
+                drop_draft_picture{ &ui, &app }
+                app.icon.color = null
+                app.icon.hsv = to_hsv{ rgb = PLAIN_FOLDER, before = app.icon.hsv }
+                write_draft_hex{ &app }
+            }
+            ui::end{ &ui, scope = row }
+        }
+        show_swatches{ &ui, &app, pictured }
+        show_color_area{ &ui, &app }
+        show_hue_strip{ &ui, &app }
+        let mut entered = false
+        {
+            let row = begin_form_row{ &ui, label = tr::icon_hex{ lang } }
+            let before = @hash(see_text{ text = app.dialog.form.name })
+            entered = add_bare_field{ &ui, name = "icon hex", text = &app.dialog.form.name, hint = "", enabled = true }
+            if @hash(see_text{ text = app.dialog.form.name }) != before { if let rgb = read_hex{ text = see_text{ text = app.dialog.form.name } } {
+                drop_draft_picture{ &ui, &app }
+                app.icon.color = rgb
+                app.icon.hsv = to_hsv{ rgb, before = app.icon.hsv }
+            } }
+            ui::end{ &ui, scope = row }
+        }
+        let valid = read_hex{ text = see_text{ text = app.dialog.form.name } } != null
+        let status = if app.icon.failed { Status::bad{ text = tr::icon_not_kept{ lang } } } else if app.icon.bad { Status::bad{ text = tr::icon_bad{ lang } } } else if not valid { Status::bad{ text = tr::icon_bad_hex{ lang } } } else { Status::nothing }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_save{ lang }, can_go = valid and not app.icon.bad, status, entered, .. } }
+        if pressed == Pressed::go {
+            keep_icon{ &fs, &app, repo } iferr {
+                app.icon.failed = true
+                return
+            }
+            close_dialog{ &app }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    fn keep_icon { mut fs: Fs, mut app: App, repo: u64 } -> ! {
+        if app.icon.picture.pixels.width > 0 {
+            if app.icon.fresh { try import_icon{ &fs, store = &app.store, repo, pixels = app.icon.picture.pixels } }
+            return
+        }
+        try store::set_note{ store = &app.store, repo, key = ICON_IMAGE, value = "" }
+        try set_folder_color{ store = &app.store, repo, color = app.icon.color }
+    }
+
+    // ---- the colours
+
+    fn show_swatches { mut ui: ui::Ui, mut app: App, pictured: bool } {
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, .. } }
+        for rgb at i in FOLDER_COLORS {
+            if i > 0 { ui::add_spacer{ &ui } }
+            let key = ui::push_key{ &ui, key = @as(u64, i) }
+            let id = ui::make_id{ ui, name = "swatch" }
+            let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+            let on = not pictured and app.icon.color == rgb
+            let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 24.0 }, height = ui::fix{ size = 24.0 }, align_x = ui::Align::center, align_y = ui::Align::center, fill = paint{ hex = rgb }, radius = ui::round{ radius = ui.theme.radius }, .. } }
+            if on { ui::add_icon{ &ui, icon = ui::lucide::check, size = 14.0, color = paint{ hex = if needs_dark_mark{ rgb } { 0x000000 } else { 0xFFFFFF } } } }
+            if it.focused { ui::add_focus_ring{ &ui, radius = ui.theme.radius } }
+            ui::end{ &ui, scope = el }
+            ui::describe{ &ui, id, role = ui::Role::button, label = "swatch", value = @as(f32, i), flags = if on { ui::NODE_SELECTED } else { 0 } }
+            if it.clicked or (it.focused and ui::take_activation{ &ui, it }) { pick_color{ &ui, &app, rgb } }
+            ui::end{ &ui, scope = key }
+        }
+        ui::end{ &ui, scope = row }
+    }
+
+    // A strip of colours, a texture of its own, stretched over whatever room it has.
+    fn fill_strip { heap: *mut heap::Heap, mut into: ui_pic::Picture, width: u32, height: u32, color: &fn{ x: f32, y: f32 } -> ui::Color } {
+        if into.pixels.width > 0 { return }
+        let rgba = std::alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = @as(usize, width * height * 4) } iferr { return }
+        for y in 0..height { for x in 0..width {
+            let c = color{ x = @as(f32, x) / @as(f32, @max(width - 1, 1)), y = @as(f32, y) / @as(f32, @max(height - 1, 1)) }
+            let at = @as(usize, (y * width + x) * 4)
+            rgba[at] = c.r
+            rgba[at + 1] = c.g
+            rgba[at + 2] = c.b
+            rgba[at + 3] = c.a
+        } }
+        into.pixels = image::Pixels{ width, height, rgba }
+    }
+
+    fn get_hue_at { x: f32, y: f32 } -> ui::Color {
+        _ = y
+        return paint{ hex = to_rgb{ color = Hsv{ hue = x * 360.0, strength = 1.0, bright = 1.0 } } }
+    }
+
+    fn get_white_at { x: f32, y: f32 } -> ui::Color {
+        _ = y
+        return ui::Color{ r = 255, g = 255, b = 255, a = @round_saturate(u8, 255.0 * (1.0 - x)) }
+    }
+
+    fn get_black_at { x: f32, y: f32 } -> ui::Color {
+        _ = x
+        return ui::Color{ r = 0, g = 0, b = 0, a = @round_saturate(u8, 255.0 * y) }
+    }
+
+    fn paint_strip { mut ui: ui::Ui, heap: *mut heap::Heap, mut picture: ui_pic::Picture, rect: ui::Rect } {
+        let p = picture.pixels
+        let image = ui_pic::show_rendition{ &ui, heap, source = p, r = &picture.view, width = p.width, height = p.height } ifnull {
+            ui::set_animating{ &ui }
+            return
+        }
+        // From the middle of its first pixel to that of its last, so that its ends are whole.
+        let u = 0.5 / @as(f32, p.width)
+        let v = 0.5 / @as(f32, p.height)
+        ui::paint_image{ &ui, rect, image, uv = ui::Uv{ u0 = u, v0 = v, u1 = 1.0 - u, v1 = 1.0 - v }, tint = ui::Color{ r = 255, g = 255, b = 255, .. }, quarter = 0, angle = 0.0, blend = ui::Blend::alpha }
+    }
+
+    fn paint_knob { mut ui: ui::Ui, x: i32, y: i32, rgb: u32, focused: bool } {
+        let r = ui::to_pixels{ ui, length = if focused { 8.0 } else { 6.0 } }
+        let one = ui::to_pixels{ ui, length = 1.0 }
+        let sizes: [3]i32 = [r + one, r, r - 2 * one]
+        for size at i in sizes {
+            let fill = if i == 0 { 0x000000 } else if i == 1 { 0xFFFFFF } else { rgb }
+            ui::paint_rect{ &ui, rect = ui::Rect{ x = x - size, y = y - size, w = 2 * size, h = 2 * size }, style = ui::RectStyle{ fill = paint{ hex = fill }, radius = ui::round{ radius = @as(f32, size) }, .. } }
+        }
+    }
+
+    // How far along `size` a pointer is that is `at` pixels in.
+    fn get_share { at: i32, size: i32 } -> f32 { return @clamp(@as(f32, at) / @as(f32, @max(size - 1, 1)), 0.0, 1.0) }
+
+    // How strong the colour is goes from left to right, how bright from the bottom up.
+    fn show_color_area { mut ui: ui::Ui, mut app: App } {
+        let d = &app.icon
+        fill_strip{ heap = app.heap, into = &d.white, width = 256, height = 1, color = get_white_at }
+        fill_strip{ heap = app.heap, into = &d.black, width = 1, height = 256, color = get_black_at }
+        let id = ui::make_id{ ui, name = "color area" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 140.0 }, .. } }
+        let mut hsv = d.hsv
+        if let rect = ui::get_rect{ ui, id } {
+            let whole = ui::Rect{ x = 0, y = 0, w = rect.w, h = rect.h }
+            ui::paint_rect{ &ui, rect = whole, style = ui::RectStyle{ fill = paint{ hex = to_rgb{ color = Hsv{ hue = hsv.hue, strength = 1.0, bright = 1.0 } } }, .. } }
+            paint_strip{ &ui, heap = app.heap, picture = &d.white, rect = whole }
+            paint_strip{ &ui, heap = app.heap, picture = &d.black, rect = whole }
+            if it.held {
+                let p = ui::get_pointer{ ui }
+                hsv.strength = get_share{ at = p.x - rect.x, size = rect.w }
+                hsv.bright = 1.0 - get_share{ at = p.y - rect.y, size = rect.h }
+            }
+            if it.focused {
+                let step = 0.02
+                if ui::take_key{ &ui, key = ui::Key::left, mods = 0 } { hsv.strength = @max(hsv.strength - step, 0.0) }
+                if ui::take_key{ &ui, key = ui::Key::right, mods = 0 } { hsv.strength = @min(hsv.strength + step, 1.0) }
+                if ui::take_key{ &ui, key = ui::Key::down, mods = 0 } { hsv.bright = @max(hsv.bright - step, 0.0) }
+                if ui::take_key{ &ui, key = ui::Key::up, mods = 0 } { hsv.bright = @min(hsv.bright + step, 1.0) }
+            }
+            paint_knob{ &ui, x = @round(i32, hsv.strength * @as(f32, rect.w)), y = @round(i32, (1.0 - hsv.bright) * @as(f32, rect.h)), rgb = to_rgb{ color = hsv }, focused = it.focused }
+        } else { ui::set_animating{ &ui } }
+        ui::end{ &ui, scope = el }
+        ui::describe{ &ui, id, role = ui::Role::slider, label = "color area", value = hsv.strength, flags = 0 }
+        if hsv != app.icon.hsv { pick_hsv{ &ui, &app, hsv } }
+    }
+
+    fn show_hue_strip { mut ui: ui::Ui, mut app: App } {
+        let d = &app.icon
+        fill_strip{ heap = app.heap, into = &d.hue, width = 361, height = 1, color = get_hue_at }
+        let row = begin_form_row{ &ui, label = tr::icon_hue{ lang = ui.lang } }
+        let id = ui::make_id{ ui, name = "color hue" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 16.0 }, .. } }
+        let mut hsv = d.hsv
+        if let rect = ui::get_rect{ ui, id } {
+            paint_strip{ &ui, heap = app.heap, picture = &d.hue, rect = ui::Rect{ x = 0, y = 0, w = rect.w, h = rect.h } }
+            if it.held { hsv.hue = 360.0 * get_share{ at = ui::get_pointer{ ui }.x - rect.x, size = rect.w } }
+            if it.focused {
+                if ui::take_key{ &ui, key = ui::Key::left, mods = 0 } { hsv.hue = @max(hsv.hue - 4.0, 0.0) }
+                if ui::take_key{ &ui, key = ui::Key::right, mods = 0 } { hsv.hue = @min(hsv.hue + 4.0, 360.0) }
+            }
+            paint_knob{ &ui, x = @round(i32, hsv.hue / 360.0 * @as(f32, rect.w)), y = rect.h / 2, rgb = to_rgb{ color = Hsv{ hue = hsv.hue, strength = 1.0, bright = 1.0 } }, focused = it.focused }
+        } else { ui::set_animating{ &ui } }
+        ui::end{ &ui, scope = el }
+        ui::describe{ &ui, id, role = ui::Role::slider, label = "color hue", value = hsv.hue, flags = 0 }
+        ui::end{ &ui, scope = row }
+        if hsv != app.icon.hsv { pick_hsv{ &ui, &app, hsv } }
+    }
+}

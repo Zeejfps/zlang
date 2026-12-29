@@ -1,5 +1,6 @@
-// The commit box under the lists of Changes: the title and the description, Amend, and Commit. What it
-// holds is commit_words.ctx's, and what it does change_acts.ctx's.
+// The commit box under the lists of Changes: the title and the description, Amend, and Commit. During a
+// merge, or with files in conflict, how that stands is where Amend was, and Abort beside Commit. What the
+// box holds is commit_words.ctx's, and what it does change_acts.ctx's.
 
 use std::list
 
@@ -24,22 +25,43 @@ namespace zultree3 {
         let title_id = ui::make_id{ ui, name = "commit title" }
         let body_id = ui::make_id{ ui, name = "commit body" }
         if ui::is_focused{ ui, id = title_id } or ui::is_focused{ ui, id = body_id } { if take_command_key{ &ui, app, command = Command::commit } { run_command{ &app, command = Command::commit, repo = 0 } } }
+        let kind: ?OperationKind = if let o = operation { find_operation_kind{ operation = o.operation } } else { null }
+        let busy = is_operating{ app, repo = view.repo }
+        // Where there is no room for how it stands beside the buttons, that is over the fields.
+        let mut status_beside = false
+        if let o = operation { if let k = kind {
+            let need = measure_operation_status{ &ui, ongoing = o } + measure_operation_buttons{ &ui, kind = k } + ui::to_pixels{ ui, length = measure_commit_button{ &ui, view } + 16.0 + 24.0 }
+            status_beside = @as(f32, need) / ui::get_scale{ ui } <= width
+            if not status_beside { show_operation_status{ &ui, ongoing = o, busy } }
+        } }
         show_title_field{ &ui, words }
-        // As high as its lines, in a low panel no higher than a third of it.
-        let line = ui::measure_line{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size } }.height
-        let lines = @clamp(@as(u32, @max(height * 0.3 * ui::get_scale{ ui } / @as(f32, @max(line, 1)), 0.0)), 1, 12)
+        let lines = count_body_lines{ &ui, height }
         _ = ui::add_text_editor{ &ui, label = "commit body", edit = &words.body, rules = ui::EditorRules{ hint = tr::commit_body_hint{ lang }, min_lines = @min(2, lines), max_lines = lines, tab = ui::TabKey::focus, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
         // In a very narrow panel Commit has a line of its own.
         let beside = width >= COMMIT_BESIDE
         let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = if beside { ui::Axis::row } else { ui::Axis::column }, box = ui::Box{ width = ui::GROW, gap = if beside { 8.0 } else { 6.0 }, align_y = if beside { ui::Align::center } else { ui::Align::start }, .. } }
-        let normal = if let o = operation { o.operation.doing is nothing and o.operation.conflicts == 0 } else { true }
-        if normal { show_amend{ &ui, &app, view } }
-        if beside { ui::add_spacer{ &ui } }
+        if kind == null { show_amend{ &ui, &app, view } }
+        if status_beside { if let o = operation { show_operation_status{ &ui, ongoing = o, busy } } } else if beside { ui::add_spacer{ &ui } }
         show_commit_button{ &ui, &app, view, beside }
+        if let k = kind { add_abort_button{ &ui, &app, repo = view.repo, kind = k, enabled = not busy and view.changes.committing == 0 } }
         ui::end{ &ui, scope = row }
         ui::end{ &ui, scope }
         ui::end{ &ui, scope = box }
         keep_words{ store = &app.store, repo = view.repo, words } iferr {}
+    }
+
+    // The most lines the description shows: in a low panel no more than a third of it.
+    fn count_body_lines { mut ui: ui::Ui, height: f32 } -> u32 {
+        let line = ui::measure_line{ &ui, font = ui.theme.font, size = ui::to_font_size{ ui, size = ui.theme.font_size } }.height
+        return @clamp(@as(u32, @max(height * 0.3 * ui::get_scale{ ui } / @as(f32, @max(line, 1)), 0.0)), 1, 12)
+    }
+
+    // How high the box is with nothing written in it, in logical units.
+    fn measure_commit_box { mut ui: ui::Ui, height: f32 } -> f32 {
+        let t = ui.theme
+        let line = @as(f32, ui::measure_line{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size } }.height) / ui::get_scale{ ui }
+        let body = @as(f32, @min(2, count_body_lines{ &ui, height })) * line + (t.control_height - t.font_size)
+        return 16.0 + 12.0 + 2.0 * t.control_height + body + t.border_width
     }
 
     fn show_title_field { mut ui: ui::Ui, words: *mut CommitWords } {
@@ -65,6 +87,19 @@ namespace zultree3 {
         note_change{ &app }
     }
 
+    fn get_commit_label { lang: l10n::Lang, merging: bool, busy: bool } -> []u8 {
+        return if merging { if busy { tr::commit_merge_busy{ lang } } else { tr::commit_merge{ lang } } } else if busy { tr::commit_busy{ lang } } else { tr::command_commit{ lang } }
+    }
+
+    // Wide enough for its longest word, so that nothing moves when it changes.
+    fn measure_commit_button { mut ui: ui::Ui, view: *mut View } -> f32 {
+        let lang = ui.lang
+        let merging = view.changes.words.mode is merge
+        let mut wide: f32 = 120.0
+        for busy in [false, true] { wide = @max(wide, get_button_width{ &ui, label = get_commit_label{ lang, merging, busy } }) }
+        return wide
+    }
+
     fn show_commit_button { mut ui: ui::Ui, mut app: App, view: *mut View, beside: bool } {
         let t = ui.theme
         let lang = ui.lang
@@ -72,11 +107,9 @@ namespace zultree3 {
         let why = get_commit_hindrance{ view }
         let merging = pane.words.mode is merge
         let busy = pane.asked or pane.committing != 0
-        let label = if merging { if busy { tr::commit_merge_busy{ lang } } else { tr::commit_merge{ lang } } } else if busy { tr::commit_busy{ lang } } else { tr::command_commit{ lang } }
+        let label = get_commit_label{ lang, merging, busy }
         if is_slow{ &ui, name = "committing", waiting = busy } { add_spinner{ &ui, size = t.font_size + 1.0, color = t.text_muted } }
-        // Wide enough for its longest word, so that nothing moves when it changes.
-        let mut wide: f32 = 120.0
-        for l in [if merging { tr::commit_merge{ lang } } else { tr::command_commit{ lang } }, if merging { tr::commit_merge_busy{ lang } } else { tr::commit_busy{ lang } }] { wide = @max(wide, get_button_width{ &ui, label = l }) }
+        let wide = measure_commit_button{ &ui, view }
         let hindered = match why {
             none | busy => "",
             conflicts => tr::hindered_conflicts{ lang }, no_title => tr::hindered_no_title{ lang }, nothing_staged => tr::hindered_nothing_staged{ lang },

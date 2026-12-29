@@ -7,6 +7,9 @@ namespace work {
     // and ssh never may: they ask by a program of the user's or not at all.)
     const QUIET_ENV: [_][]u8 = ["GCM_INTERACTIVE=never", "GIT_ASKPASS=", "SSH_ASKPASS="]
 
+    // How long a sign-in waits for the user's browser, in nanoseconds: ten minutes.
+    const SIGN_IN_MOST: u64 = 600000000000
+
     fn perform { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut said: git::Said, box: *mut Box, job: *mut Job, wake: &thread fn{} } {
         let act{ action, as, quietly, accept } = job.task else { return }
         said.accept = accept
@@ -46,7 +49,8 @@ namespace work {
             let mut command = git::make_text{ heap = said.heap }
             defer list::free{ list = &command }
             if p.ssh_key.len > 0 { _ = try git::write_ssh_command{ path = p.ssh_key, into = &command } }
-            let mut own = try git::make_profile_env{ heap = said.heap, profile = git::Profile{ name = p.author, email = p.email, ssh_command = list::items{ list = command } } }
+            let account = git::Account{ host = p.account.host, name = p.account.name }
+            let mut own = try git::make_profile_env{ &proc, heap = said.heap, others = list::items{ list = env }, profile = git::Profile{ name = p.author, email = p.email, ssh_command = list::items{ list = command }, account } }
             defer git::free_profile_env{ env = &own }
             for e in list::items{ list = own.entries } { try list::push{ list = &env, item = e } }
             return try run_with{ &proc, &fs, &threads, &said, env = list::items{ list = env }, box, job, action, wake }
@@ -173,13 +177,15 @@ namespace work {
             stage_submodule{ path } => { return say_done{ yes = try git::stage_submodule{ &proc, &fs, &said, dir, path } } }
             deinit_submodule{ path, force } => { return say_done{ yes = try git::deinit_submodule{ &proc, &fs, &said, dir, path, force } } }
             remove_submodule{ path, force } => { return Outcome::module_removed{ how = try git::remove_submodule{ &proc, &fs, &said, dir, path, force } } }
-            write_profile{ name, email, ssh_command } => { try git::write_profile{ &proc, &fs, &said, dir, profile = git::Profile{ name, email, ssh_command } } }
+            write_profile{ name, email, ssh_command, account } => { try git::write_profile{ &proc, &fs, &said, dir, profile = git::Profile{ name, email, ssh_command, account } } }
             clear_profile => { try git::clear_profile{ &proc, &fs, &said, dir } }
             use_untracked_cache => { return Outcome::cached{ how = try git::use_untracked_cache{ &proc, &fs, &said, dir } } }
             write_commit_graph{ paths } => { try git::write_commit_graph{ &proc, &fs, &said, dir, paths } }
             remove_lock{ path, sure } => { return Outcome::lock_removed{ how = try git::remove_lock{ &proc, &fs, &said, dir, path, sure } } }
             clone{ url, path, options } => { return Outcome::cloned{ how = try git::clone{ &proc, &fs, &threads, &said, url, path, options, tell } } }
             init{ path, branch } => { return say_done{ yes = try git::init{ &proc, &fs, &said, path, branch } } }
+            sign_in{ host, name } => { return Outcome::signed_in{ how = try git::sign_in{ &proc, &fs, &said, host, name, most = SIGN_IN_MOST } } }
+            sign_out{ host, name } => { return say_done{ yes = try git::sign_out{ &proc, &fs, &said, host, name } } }
         }
         return Outcome::done
     }

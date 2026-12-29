@@ -68,7 +68,7 @@ namespace zultree3 {
     fn get_head_commit { head: git::Head } -> ?git::Oid { return match head { branch{ commit } | detached{ commit } => commit, unborn => null } }
 
     // The repo's operation, once it is known and isn't one that has just been committed.
-    fn see_operation { app: App, view: *mut View } -> ?*work::Ongoing from app {
+    fn see_operation { app: App, view: *mut View } -> ?*work::Ongoing {
         let seen = work::get_operation{ work = app.work, repo = view.repo }
         if view.changes.old_operation != 0 {
             if get_seen_version{ seen } == view.changes.old_operation and is_again{ seen } { return null }
@@ -103,7 +103,7 @@ namespace zultree3 {
     }
 
     // The last commit's files while it is amended; its message goes into the box when it has come.
-    fn follow_amend { mut app: App, view: *mut View, head: ?git::Oid } -> ?git::Amend from app and view {
+    fn follow_amend { mut app: App, view: *mut View, head: ?git::Oid } -> ?git::Amend {
         let pane = &view.changes
         let seat = make_seat{ tab = TAB_CHANGES, which = SEAT_AMEND }
         if view.repo != app.store.active { return null }
@@ -146,7 +146,7 @@ namespace zultree3 {
         set_file{ pick = &view.change, file = if let i = at { to_picked{ file = list::items{ list = pane.lists.sides[side].whole }[i] } } else { null } }
     }
 
-    fn to_picked { file: ListedFile } -> PickedFile from file { return PickedFile{ source = file.source, path = file.path, from = file.from } }
+    fn to_picked { file: ListedFile } -> PickedFile { return PickedFile{ source = file.source, path = file.path, from = file.from } }
 
     fn select_file { pane: *mut ChangesPane, side: usize, file: u32 } {
         let tree = &pane.lists.sides[side].tree
@@ -157,7 +157,7 @@ namespace zultree3 {
     // ---- what is selected
 
     // The places of the files selected, on the side the selection is on.
-    fn get_chosen { pane: *mut ChangesPane } -> []u32 from pane {
+    fn get_chosen { pane: *mut ChangesPane } -> []u32 {
         let s = &pane.lists.sides[pane.side]
         let of = ChosenOf{ version = pane.lists.version, select = s.tree.select.version, folds = s.tree.folds_version, side = pane.side }
         if pane.chosen_of != of {

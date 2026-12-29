@@ -256,7 +256,7 @@ namespace trash {
     // ---- Linux
 
     // The output of `argv`, a line, added to `into`; it must succeed.
-    fn ask { mut proc: Proc, argv: [][]u8, mut into: git::Text } -> ![]u8 from into {
+    fn ask { mut proc: Proc, argv: [][]u8, mut into: git::Text } -> ![]u8 {
         let mut child = try proc::spawn{ &proc, argv, options = proc::Options{ stdin = proc::Stdio::ignore, stdout = proc::Stdio::pipe, stderr = proc::Stdio::ignore, .. } }
         let at = into.len
         if try git::read_child{ &proc, &child, out = &into } != 0 { return refused }

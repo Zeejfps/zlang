@@ -1,0 +1,9 @@
+# The commit box stays, with Abort beside Commit.
+frames 4
+key digit_4 alt
+frames 6
+expect "operation"
+expect "commit title"
+expect "commit" disabled
+expect "abort" enabled
+shot {shot}.png

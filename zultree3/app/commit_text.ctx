@@ -56,7 +56,7 @@ namespace zultree3 {
 
     fn get_said { texts: [][]u8, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 { return if part == 0 and key < texts.len { texts[key] } else { null } }
 
-    fn write_parents { mut ui: ui::Ui, app: App, details: git::Details } -> []u8 from ui {
+    fn write_parents { mut ui: ui::Ui, app: App, details: git::Details } -> []u8 {
         let lang = ui.lang
         let mut b = utf8::builder{ realloc = std::heap::alloc, heap = app.heap }
         defer utf8::free{ b = &b }
@@ -70,7 +70,7 @@ namespace zultree3 {
     }
 
     // Without the empty lines it begins with, and the breaks at its end.
-    fn trim_breaks { text: []u8 } -> []u8 from text {
+    fn trim_breaks { text: []u8 } -> []u8 {
         let mut from: usize = 0
         for c at i in text {
             if c == '\n' { from = i + 1 }
@@ -99,7 +99,7 @@ namespace zultree3 {
     }
 
     // The first letters of the first two words, `?` for none; into 8 bytes.
-    fn find_initials { text: []u8, into: []mut u8 } -> []u8 from into {
+    fn find_initials { text: []u8, into: []mut u8 } -> []u8 {
         let mut n: usize = 0
         let mut words: usize = 0
         let mut fresh = true

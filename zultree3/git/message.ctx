@@ -82,7 +82,7 @@ namespace git {
         return true
     }
 
-    fn trim_nuls { text: []u8 } -> []u8 from text {
+    fn trim_nuls { text: []u8 } -> []u8 {
         let mut n = text.len
         while n > 0 and text[n - 1] == 0 { n = n - 1 }
         return text[..n]

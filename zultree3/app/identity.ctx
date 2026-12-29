@@ -1,0 +1,115 @@
+// Who the user is in the active repo: the status bar's button with its menu, and the field of a dialog that
+// asks which profile something is done as. The profiles themselves are profiles_dialog.ctx's.
+
+use std::{heap, list}
+
+namespace zultree3 {
+    const IDENTITY_MENU: []u8 = "identity menu"
+
+    // The profile's name where one is in use, or else who git commits as.
+    fn show_identity { mut ui: ui::Ui, mut app: App } {
+        let lang = ui.lang
+        let t = ui.theme
+        let repo = app.store.active
+        if repo == 0 { return }
+        let mut who: []u8 = ""
+        let mut icon = ui::lucide::pencil_line
+        if let p = work::get_profile{ work = app.work, repo } { who = p.name } else {
+            let id = see_data(work::Identity){ seen = work::get_identity{ work = app.work, repo } } ifnull { return }
+            let name: []u8 = if let n = id.git.name { git::view{ text = id.git.text, span = n.value } } else { "" }
+            let email: []u8 = if let e = id.git.email { git::view{ text = id.git.text, span = e.value } } else { "" }
+            if name.len == 0 and email.len == 0 {
+                icon = ui::lucide::triangle_alert
+                who = tr::status_no_identity{ lang }
+            } else {
+                if email.len == 0 { ui::write_fmt{ &ui, text = @fmt("{}", name) } } else if name.len == 0 { ui::write_fmt{ &ui, text = @fmt("{}", email) } } else { ui::write_fmt{ &ui, text = @fmt("{} <{}>", name, email) } }
+                who = ui::take_text{ &ui }
+            }
+        }
+        let anchor = ui::make_id{ ui, name = "status identity" }
+        let pressed = add_part_button{ &ui, name = "status identity", icon, text = who, tip = "", color = t.text_muted }
+        let menu = ui::begin_button_menu{ &ui, id = IDENTITY_MENU, anchor, open = pressed, opts = ui::Opts{ .. } }
+        if menu.open { add_identity_items{ &ui, &app, repo } }
+        ui::end{ &ui, scope = menu }
+    }
+
+    fn add_identity_items { mut ui: ui::Ui, mut app: App, repo: u64 } {
+        let lang = ui.lang
+        let own = work::get_profile{ work = app.work, repo }
+        let used = if let p = own { p.id } else { 0 }
+        let count = store::count_profiles{ store = app.store }
+        let mut chosen: u64 = 0
+        for i in 0..count {
+            let p = store::get_profile{ store = app.store, at = i }
+            let key = ui::push_key{ &ui, key = p.id }
+            let mut on = p.id == used
+            if ui::add_menu_check{ &ui, label = p.name, value = &on, opts = ui::Opts{ id = "profile", .. } } { chosen = p.id }
+            ui::end{ &ui, scope = key }
+        }
+        if count > 0 { ui::add_menu_separator{ &ui } }
+        let pinned = store::get_pinned{ store = app.store, repo } != 0
+        if ui::add_menu_item{ &ui, label = tr::identity_auto{ lang }, opts = ui::Opts{ id = "auto detect", icon = ui::lucide::globe, enabled = pinned, .. } } { unpin_profile{ &app, repo } }
+        if let p = own {
+            let whole = git::trim{ text = p.author }.len > 0 and git::trim{ text = p.email }.len > 0
+            if ui::add_menu_item{ &ui, label = tr::identity_write{ lang }, opts = ui::Opts{ id = "write identity", icon = ui::lucide::pin, enabled = whole, .. } } { write_identity{ &app, repo, profile = p } }
+        }
+        ui::add_menu_separator{ &ui }
+        if ui::add_menu_item{ &ui, label = tr::identity_manage{ lang }, opts = ui::Opts{ id = "manage profiles", icon = ui::lucide::settings, .. } } { open_profiles{ &app, profile = used } }
+        if chosen != 0 { pin_profile{ &app, repo, profile = chosen } }
+    }
+
+    fn pin_profile { mut app: App, repo: u64, profile: u64 } {
+        store::pin_profile{ store = &app.store, repo, profile } iferr {}
+        give_profiles{ &app } iferr err{ error } { note_trouble{ &app, error } }
+        note_change{ &app }
+    }
+
+    // One under another goes by that one's too, whose is taken off with its own.
+    fn unpin_profile { mut app: App, repo: u64 } {
+        let mut at = repo
+        for _ in 0..DEEPEST {
+            let r = store::find_repo{ store = app.store, repo = at } ifnull { break }
+            store::pin_profile{ store = &app.store, repo = at, profile = 0 } iferr {}
+            at = r.under
+        }
+        give_profiles{ &app } iferr err{ error } { note_trouble{ &app, error } }
+        note_change{ &app }
+    }
+
+    // Into the repository's own config, so that every git goes by it, and not this program alone.
+    fn write_identity { mut app: App, repo: u64, profile: store::Profile } {
+        let mut command = git::make_text{ heap = app.heap }
+        defer list::free{ list = &command }
+        if profile.ssh_key.len > 0 { _ = git::write_ssh_command{ path = profile.ssh_key, into = &command } iferr err{ error } {
+            note_trouble{ &app, error }
+            return
+        } }
+        act{ &app, repo, action = work::Action::write_profile{ name = git::trim{ text = profile.author }, email = git::trim{ text = profile.email }, ssh_command = see_text{ text = command }, account = if profile.account.name.len > 0 { git::Account{ host = profile.account.host, name = profile.account.name } } else { git::Account{ .. } } } }
+    }
+
+    // ---- in a dialog
+
+    // Which profile something is done as at `url`: `choice` 0 for the one that matches it, which is then
+    // said, or the one at `choice` - 1.
+    fn add_profile_field { mut ui: ui::Ui, app: App, url: []u8, mut choice: i32, enabled: bool } {
+        let lang = ui.lang
+        let mut names = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &names }
+        let mut profiles = list::new(store::Profile){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &profiles }
+        store::list_profiles(heap::Heap){ store = app.store, into = &profiles } iferr { return }
+        let mut matched = git::make_text{ heap = app.heap }
+        defer list::free{ list = &matched }
+        let mut first: []u8 = tr::identity_auto{ lang }
+        if let id = store::match_profile{ profiles = list::items{ list = profiles }, url } { for p in list::items{ list = profiles } { if p.id == id {
+            git::push_fmt{ into = &matched, text = tr::identity_matched{ lang, name = p.name, _ } } iferr { return }
+            first = see_text{ text = matched }
+        } } }
+        list::push{ list = &names, item = first } iferr { return }
+        for p in list::items{ list = profiles } { list::push{ list = &names, item = p.name } iferr { return } }
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 3.0, .. } }
+        add_form_label{ &ui, label = tr::identity_field{ lang } }
+        _ = ui::add_combo{ &ui, label = "identity", value = &choice, items = list::items{ list = names }, opts = ui::Opts{ enabled, box = ui::Box{ width = ui::GROW, .. }, .. } }
+        ui::end{ &ui, scope = col }
+    }
+}

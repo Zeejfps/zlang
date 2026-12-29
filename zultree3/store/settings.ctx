@@ -52,7 +52,7 @@ namespace store {
     }
 
     // The keys the user has given `name`; null where they are the app's own.
-    fn get_shortcut { store: Store, name: []u8 } -> ?[]u8 from store {
+    fn get_shortcut { store: Store, name: []u8 } -> ?[]u8 {
         let at = find_shortcut_at{ store, name } ifnull { return null }
         return list::items{ list = store.shortcuts }[at].shortcut.keys
     }

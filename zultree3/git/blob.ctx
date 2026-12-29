@@ -49,7 +49,8 @@ namespace git {
         let places: [3]Place = [Place::stage{ stage = Stage::base }, Place::stage{ stage = Stage::ours }, Place::stage{ stage = Stage::theirs }]
         let mut found: [3]Found = [Found::missing, Found::missing, Found::missing]
         try read_blobs{ &proc, &fs, &said, dir, places = places[..], name, most, &into, found = found[..] }
-        if found[0] is missing and found[1] is missing and found[2] is missing { return null }
+        // Of a submodule each side has a commit, which is no file here: it is in conflict all the same.
+        if found[0] is missing and found[1] is missing and found[2] is missing { if try find_sides{ &proc, &fs, &said, dir, path } == null { return null } }
         return Versions{ base = found[0], ours = found[1], theirs = found[2] }
     }
 
@@ -76,7 +77,8 @@ namespace git {
     }
 
     // The files at `places`, from one `git cat-file --batch`, which answers each with a line, `HASH
-    // KIND SIZE` or `... missing`, then the content and a line feed.
+    // KIND SIZE`, then the content and a line feed, or `... missing`; of a submodule's commit a newer git
+    // says `... submodule`.
     fn read_blobs { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, places: []Place, name: []u8, most: usize, mut into: Text, found: []mut Found } -> ! {
         // Asked for a line each; a path with a line break needs -z, git 2.38's.
         let ends_lines = find_byte{ text = name, byte = '\n' } == null
@@ -161,7 +163,7 @@ namespace git {
                 } else if is_file {
                     found[batch.index] = Found::too_large{ size = s }
                 }
-            } else if ends_with{ text = whole, suffix = " missing" } {
+            } else if ends_with{ text = whole, suffix = " missing" } or ends_with{ text = whole, suffix = " submodule" } {
                 batch.index = batch.index + 1
             }
         }
@@ -173,7 +175,7 @@ namespace git {
     }
 
     // `bytes` without the UTF-8 byte order mark at its start.
-    fn skip_mark { bytes: []u8 } -> []u8 from bytes {
+    fn skip_mark { bytes: []u8 } -> []u8 {
         return if starts_with{ text = bytes, prefix = "\xEF\xBB\xBF" } { bytes[3..] } else { bytes }
     }
 

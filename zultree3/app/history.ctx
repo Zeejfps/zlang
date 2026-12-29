@@ -148,7 +148,7 @@ namespace zultree3 {
         }
     }
 
-    fn get_row_commit { view: *mut View, history: *work::History, at: usize } -> ?work::Found from history {
+    fn get_row_commit { view: *mut View, history: *work::History, at: usize } -> ?work::Found {
         let place = list::items{ list = view.rows }[at]
         if place >= history.count { return null }
         return work::get_commit{ history, at = place }

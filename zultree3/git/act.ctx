@@ -50,7 +50,7 @@ namespace git {
     const LOOK_EVERY: u64 = 50000000
 
     // The lock file that made the last action fail with `locked`.
-    fn get_lock { said: Said } -> []u8 from said {
+    fn get_lock { said: Said } -> []u8 {
         return list::items{ list = said.lock }
     }
 
@@ -99,7 +99,7 @@ namespace git {
 
         let mut child = try launch{ &proc, &fs, &said, dir, call = own, stdout = proc::Stdio::file{ file = output }, stderr = proc::Stdio::file{ file = err } }
         let code = follow{ &proc, &fs, &child, words, &raw, every, tell } iferr err{ error } {
-            stop_action{ &proc, said, child }
+            stop_action{ &proc, said, child, alone = call.program.len > 0 }
             // What it has said so far tells how far it got.
             clean_words{ raw = list::items{ list = raw }, into = &said.err } iferr {}
             return error
@@ -117,9 +117,23 @@ namespace git {
     // Ends an action's git at once, with all it started. On Windows what a shell of git's has started
     // (a hook's programs, ssh) is no part of the group that ends together: such a shell takes its
     // children out of it. They are found by who started them, while that runs, so another program is
-    // left to end them all, and settle waits until it has.
-    fn stop_action { mut proc: Proc, said: Said, child: proc::Child } {
+    // left to end them all, and settle waits until it has. `alone`: what it has started goes on.
+    fn stop_action { mut proc: Proc, said: Said, child: proc::Child, alone: bool } {
         let mut own = child
+        if alone {
+            // Without its group it is ended by itself.
+            own.group = 0
+            proc::kill{ &proc, child = own } iferr {}
+            own.group = child.group
+            if let strays = said.strays {
+                if strays.child == null {
+                    strays.child = own
+                    return
+                }
+            }
+            proc::release{ &proc, child = &own }
+            return
+        }
         if is_windows{ &proc } {
             if let strays = said.strays {
                 if strays.child == null and end_tree{ &proc, heap = said.heap, child } is ok {
@@ -294,7 +308,7 @@ namespace git {
     }
 
     // `refs/heads/NAME`, or another prefix's, in `into` (emptied first).
-    fn write_ref { prefix: []u8, name: []u8, mut into: Text } -> ![]u8 from into {
+    fn write_ref { prefix: []u8, name: []u8, mut into: Text } -> ![]u8 {
         list::clear{ list = &into }
         _ = try add_text{ text = &into, bytes = prefix }
         _ = try add_text{ text = &into, bytes = name }
@@ -364,11 +378,22 @@ namespace git {
         return null
     }
 
+    // The host in the URL that `words` say it was, with its port, in them; null where that isn't https.
+    // `Authentication failed for 'https://HOST/PATH/'`, `could not read Username for 'https://NAME@HOST'`.
+    fn find_refused_host { words: []u8 } -> ?Span {
+        let sign: []u8 = "'https://"
+        let mut from = (find_text{ text = words, part = sign } ifnull { return null }) + sign.len
+        let mut end = from
+        while end < words.len and words[end] != '/' and words[end] != '\'' and words[end] > ' ' { end = end + 1 }
+        if let at = find_last_byte{ text = words[from..end], byte = '@' } { from = from + at + 1 }
+        return if end > from { Span{ at = from, len = end - from } } else { null }
+    }
+
     // ---- ssh
 
     // `GIT_SSH_COMMAND=...`, in `into`: the ssh git would run in `dir`, told never to ask. Empty,
     // for git to go by itself, where that is a program whose options aren't known.
-    fn make_ssh_entry { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, mut into: Text } -> ![]u8 from into {
+    fn make_ssh_entry { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, mut into: Text } -> ![]u8 {
         let key: []u8 = "GIT_SSH_COMMAND="
         let mut set = make_text{ heap = into.heap }
         defer list::free{ list = &set }

@@ -7,7 +7,7 @@ use std::{Fs, Proc, fs, proc, slice}
 namespace zultree3 {
     // The app's data folder (above), into `into`: `given`, else the platform's. Null when the
     // platform's base folder is not set, or the path does not fit.
-    fn find_app_folder { mut proc: Proc, given: ?[]u8, into: []mut u8 } -> ?[]u8 from given and into {
+    fn find_app_folder { mut proc: Proc, given: ?[]u8, into: []mut u8 } -> ?[]u8 {
         if let g = given { return g }
         let windows = proc::os{ &proc } == std::Os::windows
         let base = proc::env{ &proc, name = if windows { "LOCALAPPDATA" } else { "HOME" } } ifnull { return null }
@@ -16,6 +16,16 @@ namespace zultree3 {
         slice::copy(u8){ dst = into[..base.len], src = base }
         slice::copy(u8){ dst = into[base.len..base.len + tail.len], src = tail }
         return into[..base.len + tail.len]
+    }
+
+    // The user's `.ssh`, into `into`; empty where it can't be told.
+    fn find_key_folder { mut proc: Proc, into: []mut u8 } -> []u8 {
+        let home = proc::env{ &proc, name = if proc::os{ &proc } == std::Os::windows { "USERPROFILE" } else { "HOME" } } ifnull { return "" }
+        let tail: []u8 = "/.ssh"
+        if home.len + tail.len > into.len { return "" }
+        slice::copy(u8){ dst = into[..home.len], src = home }
+        slice::copy(u8){ dst = into[home.len..home.len + tail.len], src = tail }
+        return into[..home.len + tail.len]
     }
 
     // Makes `dir` and each folder on the way to it that is not there, past its root: a drive's

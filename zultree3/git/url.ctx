@@ -14,7 +14,7 @@ namespace git {
     // `port` is empty where the URL gives none; `path` has no `/` at its start.
     struct Url { kind: UrlKind, user: []u8, host: []u8, port: []u8, path: []u8 }
 
-    fn part_url { url: []u8 } -> ?Url from url {
+    fn part_url { url: []u8 } -> ?Url {
         let text = trim{ text = url }
         let kinds: [4]UrlKind = [UrlKind::http, UrlKind::https, UrlKind::ssh, UrlKind::git]
         let schemes: [4][]u8 = ["http://", "https://", "ssh://", "git://"]
@@ -63,7 +63,7 @@ namespace git {
         return true
     }
 
-    fn trim_slashes { text: []u8 } -> []u8 from text {
+    fn trim_slashes { text: []u8 } -> []u8 {
         let mut from: usize = 0
         let mut to = text.len
         while from < to and text[from] == '/' { from = from + 1 }
@@ -71,7 +71,7 @@ namespace git {
         return text[from..to]
     }
 
-    fn get_owner { url: Url } -> []u8 from url {
+    fn get_owner { url: Url } -> []u8 {
         return url.path[..find_byte{ text = url.path, byte = '/' } ifnull url.path.len]
     }
 

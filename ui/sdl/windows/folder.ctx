@@ -51,6 +51,7 @@ namespace ui_sdl {
 
     const FOS_NOCHANGEDIR: u32 = 0x8
     const FOS_PICKFOLDERS: u32 = 0x20
+    const FOS_FILEMUSTEXIST: u32 = 0x1000
     const FOS_FORCEFILESYSTEM: u32 = 0x40
     const FOS_PATHMUSTEXIST: u32 = 0x800
     const SIGDN_FILESYSPATH: u32 = 0x80058000
@@ -100,6 +101,7 @@ namespace ui_sdl {
         heap: ?*mut u8 = null, free: ?HeapFreeAny = null,
         title: [FOLDER_TITLE_MOST + 1]u16 = [0; FOLDER_TITLE_MOST + 1],
         start: [FOLDER_PATH_MOST + 1]u16 = [0; FOLDER_PATH_MOST + 1], has_start: bool = false,
+        files: bool = false,
         picked: bool = false, path: [FOLDER_PATH_MOST]u8 = [0; FOLDER_PATH_MOST], path_len: usize = 0,
     }
 
@@ -167,7 +169,7 @@ namespace ui_sdl {
         let box = @cast(*mut FolderBox, p)
         let picker = &folders.pickers[at]
         // Two references: the record's and the thread's.
-        box.* = FolderBox{ refs = 2, kind = folders.kind, process = w.process, calls = w.calls, heap, free = w.free, .. }
+        box.* = FolderBox{ files = picker.files, refs = 2, kind = folders.kind, process = w.process, calls = w.calls, heap, free = w.free, .. }
         if let info = get_native_window{ &sdl, host, window = picker.window } {
             if info.subsystem == SYSWM_WINDOWS { box.owner = info.window }
         }
@@ -271,7 +273,7 @@ namespace ui_sdl {
     }
 
     // The dialog set up, shown and read, through its table alone (so a test drives it with an
-    // object of its own): folders of the file system that exist, over its own options; the box's
+    // object of its own): folders of the file system that exist, or files, over its own options; the box's
     // title; `folder` (a shell item, or none) as the folder it starts in; shown owned by the box's
     // owner while it is still a window of this process (`find_picker_owner`); the item picked read
     // as a path into the box's answer.
@@ -281,7 +283,7 @@ namespace ui_sdl {
         let mut options: u32 = 0
         if let get = get_com_method{ object = dialog, index = DIALOG_GET_OPTIONS } { _ = @cast(PickerGetNumber, get){ this = dialog, out = &options } }
         let set_options = get_com_method{ object = dialog, index = DIALOG_SET_OPTIONS } ifnull { return }
-        if @cast(PickerSetNumber, set_options){ this = dialog, value = options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR } < 0 { return }
+        if @cast(PickerSetNumber, set_options){ this = dialog, value = options | (if box.files { FOS_FILEMUSTEXIST } else { FOS_PICKFOLDERS }) | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR } < 0 { return }
         if box.title[0] != 0 {
             if let set_title = get_com_method{ object = dialog, index = DIALOG_SET_TITLE } { _ = @cast(PickerSetText, set_title){ this = dialog, text = &box.title[0] } }
         }

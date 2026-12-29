@@ -4,7 +4,7 @@
 namespace zultree3 {
     // The tab's label: the commit's hash or the file's name, and the repo's where it isn't the
     // active one's.
-    fn name_opened { mut ui: ui::Ui, app: App, tab: u64 } -> []u8 from ui {
+    fn name_opened { mut ui: ui::Ui, app: App, tab: u64 } -> []u8 {
         let o = find_opened{ tabs = app.tabs, tab } ifnull { return "" }
         let mut hex: [git::HEX_MOST]u8
         let name = match o.shown {
@@ -17,7 +17,7 @@ namespace zultree3 {
 
     // All of what the label is short for: the commit's first line, or the file's path and which of its
     // diffs it is; and the repo.
-    fn write_opened_tip { mut ui: ui::Ui, app: App, tab: u64 } -> []u8 from ui {
+    fn write_opened_tip { mut ui: ui::Ui, app: App, tab: u64 } -> []u8 {
         let lang = ui.lang
         let o = find_opened{ tabs = app.tabs, tab } ifnull { return "" }
         let repo = get_repo_name{ app, repo = o.repo }

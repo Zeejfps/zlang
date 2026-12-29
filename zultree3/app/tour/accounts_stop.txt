@@ -1,0 +1,31 @@
+# Nothing is waited for but what the test holds it at.
+wait 60
+click "status identity"
+frames 3
+click "identity menu/manage profiles"
+frames 4
+click "add profile"
+frames 3
+click "profiles/sign in"
+frames 3
+expect "profiles/profile author" disabled
+expect "profiles/go" disabled
+text "profiles/account note" "Waiting for your browser. Sign in to GitHub there."
+shot {shot}-waits.png
+shot {root}/hold.png
+frames 2
+# Escape stops that, and the dialog stays.
+key escape
+frames 2
+shot {root}/hold.png
+frames 4
+text "profiles/account note" "The sign-in was cancelled."
+expect "profiles/profile author" enabled
+click "profiles/sign in"
+frames 3
+shot {root}/hold.png
+frames 4
+text "profiles/account note" "The sign-in was refused in the browser."
+shot {shot}-refused.png
+click "profiles/cancel"
+frames 3

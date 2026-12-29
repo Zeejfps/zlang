@@ -75,6 +75,15 @@ repos-ungrouped = Ungrouped
 repo-switch-worktree = Switch to worktree
 repo-switch-submodule = Switch to submodule
 repo-rename-worktree = Rename worktree
+repo-reset-name = Reset name to folder
+repo-customize = Customize Icon…
+repo-new-worktree = New worktree…
+repo-prune = Prune worktrees
+repo-add-module = Add submodule…
+repo-update-modules = Update all submodules…
+worktree-remove = Remove worktree…
+module-update = Update submodule…
+module-deinit = Deinit submodule…
 group-new = New group
 group-rename = Rename group
 group-remove = Delete group
@@ -94,20 +103,31 @@ welcome-hint = Open one from your computer, clone one, or make a new one. You ca
 ## The status bar.
 status-stop = Stop
 status-no-identity = No identity
+identity-auto = Auto-detect by remote
+identity-write = Pin to repo (write git config)
+identity-manage = Manage profiles…
+# The profile that the address matches, in place of a choice.
+# @arg name: []u8
+identity-matched = { $name } (auto)
+identity-field = Identity
 doing-fetch = Fetching
 doing-pull = Pulling
 doing-push = Pushing
 doing-clone = Cloning
+doing-modules = Updating submodules
 doing-other = Working
 
 ## Notices.
 notice-dismiss = Dismiss
 notice-details = Show details
+notice-sign-in = Sign in…
 notice-remove-lock = Remove lock
 notice-remove-lock-sure = Remove it anyway
 notice-make-branch = Create branch
 notice-show-stash = Show stash
 notice-keep-aside = Put in a stash
+notice-drop-aside = Move it away
+notice-clear = Clear away
 done-fetch = Fetched
 done-pull = Pulled
 done-pull-nothing = Already up to date
@@ -127,6 +147,8 @@ done-delete = Branch deleted
 done-delete-many = Branches deleted
 done-delete-some = Some branches are deleted
 done-switch = Checked out
+done-modules = Submodules updated
+done-leftovers = Cleared away
 done-lock = The lock is removed: try again
 done-merge = Merged
 done-squash = The merge is staged as one change
@@ -167,6 +189,15 @@ failed-revert = Revert failed
 failed-reset = Reset failed
 failed-resolve = Resolve conflict failed
 failed-aside = The changes weren't put in a stash
+failed-worktree = The worktree wasn't created
+failed-remove-worktree = The worktree wasn't removed
+failed-prune = Prune failed
+failed-unlock = The worktree wasn't unlocked
+failed-module = The submodule wasn't added
+failed-modules = Submodule update failed
+failed-remove-module = The submodule wasn't removed
+failed-identity = The identity wasn't written
+failed-leftovers = It wasn't cleared away
 failed-other = That didn't work
 fault-locked = Another Git is at work here, or one stopped and left its lock behind.
 fault-no-git = Git isn't installed, or isn't on the PATH.
@@ -175,6 +206,8 @@ fault-no-password = The remote wants you to sign in, and no password is stored. 
 fault-refused = The remote refused the name or the password, or you may not do this there.
 fault-key = The remote takes none of your SSH keys.
 fault-host = SSH doesn't know this server yet. Fetch once in a terminal to accept its key.
+fault-account = GitHub wants you to sign in for this.
+fault-account-refused = GitHub refused the account, or it may not do this there.
 fault-clone-no-password = The remote wants you to sign in, and no password is stored. Clone it once in a terminal to sign in.
 fault-clone-host = SSH doesn't know this server yet. Connect to it once in a terminal to accept its key.
 pull-stopped = Pulled, with conflicts
@@ -185,10 +218,20 @@ aside-kept = Git had put them aside and couldn't bring them back. Nothing of the
 aside-left-title = Changes of yours are put aside
 aside-left = Git put your changes aside for a merge that didn't finish, and only it knows where they are. If no merge is running, put them in the stashes: nothing is lost by it, and until then nothing can be merged.
 aside-none = Nothing is put aside any more.
+aside-broken-title = Git's note of changes put aside is broken
+aside-broken = It names no changes that are still there, and until it is out of the way Git merges nothing. It can be moved away: a copy of it stays in the repository's Git folder.
 aside-bad-title = Git's note of changes put aside was broken
 aside-bad = It named no changes that are still there, so it was moved out of the way. Merges work again.
 left-over-title = Something was left behind
 left-over = It had begun to make this, which isn't sure to be its own, or can't be deleted. The details name it.
+left-over-folder = The folder stays
+left-over-clone = The clone is stopped, but not all it had begun could be deleted: something else has been saved there, or another program has it open. Look into it, and delete it yourself.
+left-over-worktree = The worktree wasn't made, but not all of it could be deleted again: something else has been saved there, or another program has it open. Look into it, and delete it yourself.
+left-over-module = The submodule wasn't added, but not all of it could be deleted again: something else has been saved there, or another program has it open. The details name it.
+# What a crash of the program left on the disk.
+leftovers-title = Something is left of a crash
+leftovers = A clone or a new worktree was being made here when zultree was ended. An unfinished folder is deleted; a worktree that is in its place stays, and is only unlocked. The details name them.
+leftover-gone = It is gone already, or another program is at work on it.
 aside-conflicts = Your changes that were put aside are in conflict with it. They are in the files, and in a stash too.
 operation-over = Done
 warned-after = It is done, but something after it failed. The details say what.
@@ -245,11 +288,16 @@ folder-changed = Files in it are changed or new, and would be lost.
 worktree-added = Worktree added
 worktree-removed = Worktree removed
 worktree-not-one = There is no worktree there any more.
-worktree-locked = The worktree is locked: unlock it first.
+worktree-locked = The worktree is locked. Unlock it to remove it.
 worktree-has-submodules = It has submodules, so Git wants to be told to remove it all the same.
+# @arg reason: []u8
+worktree-locked-why = The worktree is locked: { $reason }. Unlock it to remove it.
 # @arg path: []u8
 worktree-left = { $path } couldn't be deleted, as another program has it open. Git has forgotten the worktree.
 module-list-changed = .gitmodules has changes that aren't staged. Stage them or take them back first.
+modules-stopped = Submodules updated, with conflicts
+modules-conflicts = A submodule stopped in the middle of its merge or rebase. Switch to it to resolve that, or to abort it.
+modules-overwrite = Files changed in a submodule would be overwritten. Commit or stash them there first.
 clone-warned = Cloned, with warnings
 abort-over = The operation is over
 abort-moved = HEAD had been moved since it began, so Git took nothing back: commits and files are as they were left.
@@ -276,6 +324,7 @@ button-rename = Rename
 button-add = Add
 button-save = Save
 button-clone = Clone
+button-sign-out = Sign out
 button-browse = Browse…
 button-publish = Publish
 button-force = Force push
@@ -285,6 +334,8 @@ button-delete-tag = Delete Tag
 button-drop = Drop
 button-keep = Keep
 button-anyway = Go on anyway
+button-update = Update
+button-deinit = Deinit
 dialog-stopping = Stopping
 remove-title = Remove from the list
 # @arg name: []u8
@@ -337,6 +388,9 @@ losing-more = { $count ->
    *[other] and { $count } before it
 }
 losing-other = Git would delete or write over these, and it has no copy of them.
+losing-worktree = Only this worktree keeps what is listed. Without it nothing shows those commits any more, and Git deletes them in time.
+losing-module = Only this submodule's folder keeps what is listed. Without it nothing shows those commits any more.
+losing-modules = Git would move these submodules to other commits or write over their files, and nothing else keeps what is listed.
 losing-files = Files that would be gone
 losing-folders = Folders that would be gone, with all in them
 losing-links = Links that would be deleted: what they point to stays
@@ -355,6 +409,142 @@ phase-prepare = The remote prepares
 phase-receive = Receiving
 phase-resolve = Putting it together
 phase-files = Writing the files
+
+## Worktrees.
+worktree-title = New worktree
+worktree-into = Create in
+worktree-into-note = Parent folder. The worktree is created in a new subfolder here.
+worktree-start-note = Branch, tag, or commit SHA.
+worktree-branch = New branch (optional)
+worktree-branch-note = Leave blank to check out the start point as it is.
+worktree-force = Force (a branch checked out elsewhere, or a path Git still knows)
+worktree-init = Initialize submodules
+worktree-recurse = Recurse into nested submodules
+worktree-busy = Creating the worktree
+worktree-remove-title = Remove worktree
+# @arg name: []u8
+worktree-remove-body = Remove worktree '{ $name }'? Its branch stays.
+worktree-remove-force = Remove even if dirty
+worktree-remove-note = Git refuses if the worktree has uncommitted changes. Tick the box to remove it anyway.
+worktree-remove-busy = Removing the worktree
+worktree-unlock = Unlock worktree
+# In a row's tooltip, under its path.
+worktree-missing = The folder isn't there
+worktree-is-locked = locked
+# What git ignores in a folder that is about to be deleted.
+# @arg count: i64
+ignored-files = { $count ->
+    [one] One ignored file goes with it, which Git has no copy of:
+   *[other] { $count } ignored files and folders go with it, which Git has no copy of:
+}
+ignored-none = There are no ignored files in it.
+ignored-looking = Looking for ignored files
+ignored-unknown = Git couldn't say whether there are ignored files in it.
+
+## Submodules.
+module-add-title = Add submodule
+module-path = Path inside parent
+module-path-note = Where to clone the submodule, relative to the parent root.
+module-branch = Track branch (optional)
+module-branch-note = Leave blank to pin to the upstream HEAD at clone time.
+module-force = Force (allow paths previously used)
+module-add-busy = Adding the submodule
+module-update-all = Update all submodules
+module-update-one = Update submodule
+# @arg name: []u8
+module-update-all-body = Bring every submodule of '{ $name }' to the commit it records.
+# @arg name: []u8
+module-update-one-body = Bring '{ $name }' to the commit the repository records.
+module-init = Initialize missing submodules
+module-by-checkout = Checkout: reset to the recorded commit
+module-update-note = Merge or rebase may stop on conflicts inside the submodule. Switch to it then: its Changes will offer Abort.
+module-update-busy = Updating submodules
+module-remove-title = Deinit submodule
+# @arg name: []u8
+module-remove-body = Deinit and remove submodule '{ $name }'?
+module-remove-note = Its files go, and its removal is staged for your next commit.
+module-remove-force = Deinit even if dirty
+module-remove-busy = Removing the submodule
+# @arg count: i64
+modules-head = Submodules ({ $count })
+# @arg count: i64
+modules-moved = { $count ->
+    [one] One isn't at the commit recorded here
+   *[other] { $count } aren't at the commits recorded here
+}
+modules-update = Update submodules
+module-initialise = Initialize submodule
+module-not-initialised = not initialized
+module-conflicted = in conflict
+module-out-of-date = not at the commit recorded
+
+## Identity profiles.
+profiles-title = Manage profiles
+profiles-list = Profiles
+profiles-add = Add profile
+profiles-new = New Profile
+profiles-delete = Delete profile
+# @arg name: []u8
+profiles-delete-body = Delete “{ $name }”?
+profiles-delete-note = This profile will be permanently removed.
+profile-name = Profile name
+profile-name-hint = Work
+profile-author = Author name
+profile-email = Author email
+profile-key = SSH key (optional)
+profile-key-note = Used for fetch and push from repos matched by this profile.
+profile-account = GitHub account (optional)
+# @arg host: []u8
+profile-account-on = Account on { $host } (optional)
+profile-account-note = Used for fetch and push over https. A name in the remote’s own address goes first. Git Credential Manager keeps the password.
+account-none = None
+# An account of the profile's that isn't signed in any more.
+# @arg name: []u8
+account-out = { $name } (not signed in)
+account-sign-in = Sign in with GitHub…
+account-get = Get it…
+account-no-manager = Git Credential Manager, which signs in and keeps the passwords, isn’t installed. Git for Windows brings it.
+account-old-manager = This Git Credential Manager is too old to list accounts. A newer Git for Windows brings a newer one.
+account-waiting = Waiting for your browser. Sign in to GitHub there.
+account-leaving = Signing out…
+# @arg name: []u8
+account-signed-in = Signed in as { $name }. This profile uses it now.
+# Where there is no profile yet.
+# @arg name: []u8
+account-signed-in-only = Signed in as { $name }.
+account-again = Signed in. It is an account that was in the list already.
+account-signed-out = Signed out.
+account-stopped = The sign-in was cancelled.
+account-refused = The sign-in was refused in the browser.
+account-late = Nothing came from the browser in ten minutes, so the sign-in was given up.
+account-sign-out = Sign out
+# @arg name: []u8
+account-sign-out-body = Sign out of “{ $name }”?
+account-sign-out-note = Other programs that use Git Credential Manager, such as Git in a terminal, lose it too.
+profile-host = Match: host
+profile-host-note = Repos whose remote is on this host use this profile.
+profile-owner = Match: owner (optional)
+profile-owner-note = Limit to one org or user. Leave blank to match any repo on the host.
+
+## A repo's icon.
+icon-title = Customize Icon
+icon-choose = Choose image…
+icon-replace = Replace image…
+icon-color = Folder color
+icon-default = Use default
+icon-hue = Hue
+icon-hex = Hex
+icon-bad = Choose a valid PNG, JPEG, or ICO image no larger than 24 MB.
+icon-bad-hex = Give a color as six hex digits, like #6195E8.
+icon-not-kept = The icon couldn't be saved. Is the app's data folder writable?
+
+## HEAD on no branch.
+detached-at-risk = Your latest commits aren't on any branch.
+detached-tip = Create a branch here so these commits aren't lost
+# @arg name: []u8
+detached-on-tip = This is the tip of '{ $name }'.
+# @arg name: []u8
+detached-switch = Switch to { $name }
 
 ## Settings.
 settings-title = Settings
@@ -747,6 +937,7 @@ operation-in-conflict = { $count ->
    *[other] { $count } files are in conflict
 }
 operation-resolved = All conflicts resolved
+operation-busy = Working…
 # @arg name: []u8
 operation-commit = Commit: “{ $name }”
 # @arg step: i64
@@ -903,6 +1094,9 @@ diff-of-conflict = in conflict
 pick-open = Open a repository
 pick-new = Where the new repository goes
 pick-clone = Choose where to clone
+pick-worktree = Select worktree location
+pick-key = Choose SSH key
+pick-icon = Choose a repository icon
 # A folder or a page the system couldn't open.
 failed-open = It couldn't be opened
 

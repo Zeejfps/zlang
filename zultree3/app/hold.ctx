@@ -22,13 +22,13 @@ namespace zultree3 {
     // `asked` is what `seen` answers: the ask itself while `fresh`, else the one before.
     struct Looked { seen: work::Seen(work::Answer), asked: ?*mut work::Asked, fresh: bool }
 
-    fn find_asked { work: work::Work, seat: u64 } -> ?*mut work::Asked from work {
+    fn find_asked { work: work::Work, seat: u64 } -> ?*mut work::Asked {
         for s in list::items{ list = work.seats } { if s.seat == seat { return s.asked } }
         return null
     }
 
     // `slow`: it has been waited for too long to go on showing the one before.
-    fn look_up { mut work: work::Work, mut hold: Hold, repo: u64, ask: work::Ask, slow: bool } -> Looked from work {
+    fn look_up { mut work: work::Work, mut hold: Hold, repo: u64, ask: work::Ask, slow: bool } -> Looked {
         let front = hold.seat + hold.turn
         let back = hold.seat + 1 - hold.turn
         if let a = find_asked{ work, seat = front } {

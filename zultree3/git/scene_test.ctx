@@ -68,7 +68,8 @@ namespace scene {
         try list::push{ list = &env, item = try list::take{ list = &author } }
         try list::push{ list = &env, item = try list::take{ list = &committer } }
         try list::push{ list = &env, item = try list::take{ list = &config } }
-        for fixed in ["GIT_CONFIG_NOSYSTEM=1", "GIT_EDITOR=true"] { try list::push{ list = &env, item = fixed } }
+        // Never the user's own credential manager, whose accounts are theirs: none, unless a test has a fake.
+        for fixed in ["GIT_CONFIG_NOSYSTEM=1", "GIT_EDITOR=true", "ZULTREE3_GCM=none"] { try list::push{ list = &env, item = fixed } }
         s.said.env = try list::take{ list = &env }
     }
 

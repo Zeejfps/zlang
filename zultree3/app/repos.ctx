@@ -46,7 +46,11 @@ namespace zultree3 {
                 for s in list::items{ list = subs.all } {
                     // Its path is from the repo's folder.
                     let path = try join_path{ keep = &app.repos.paths, folder = r.path, name = git::view{ text = subs.text, span = s.path } }
-                    try list::push{ list = &app.repos.insides, item = Inside{ under = r.id, submodule = true, path, branch = "", usable = not (s.state is not_initialised) } }
+                    let state = match s.state {
+                        not_initialised => InsideState::not_initialised, conflicted => InsideState::conflicted,
+                        there{ drift } => if drift.moved { InsideState::moved } else if drift.changed or drift.untracked { InsideState::changed } else { InsideState::fine },
+                    }
+                    try list::push{ list = &app.repos.insides, item = Inside{ under = r.id, submodule = true, path, branch = "", state, name = git::view{ text = subs.text, span = s.path }, url = git::view{ text = subs.text, span = s.url } } }
                 }
             }
             if r.under != 0 { continue }
@@ -55,7 +59,7 @@ namespace zultree3 {
                 let path = git::view{ text = trees.text, span = w.path }
                 if w.main or git::is_same_path{ a = path, b = r.path, windows = app.windows } { continue }
                 let branch = if w.checkout is branch{ name } { git::view{ text = trees.text, span = name } } else { "" }
-                try list::push{ list = &app.repos.insides, item = Inside{ under = r.id, submodule = false, path, branch, usable = w.prunable == null } }
+                try list::push{ list = &app.repos.insides, item = Inside{ under = r.id, submodule = false, path, branch, state = if w.prunable != null { InsideState::missing } else if w.locked != null { InsideState::locked } else { InsideState::fine }, .. } }
             }
         }
     }
@@ -178,6 +182,11 @@ namespace zultree3 {
             if ui::take_first_shortcut{ &ui, shortcuts = [get_keys{ app, command = Command::remove }] } != null { open_remove_group{ &app, group = id } }
             return
         }
+        if row is inside{ inside } {
+            if ui::take_first_shortcut{ &ui, shortcuts = [get_keys{ app, command = Command::rename }] } != null { rename_inside{ &app, inside } }
+            if ui::take_first_shortcut{ &ui, shortcuts = [get_keys{ app, command = Command::remove }] } != null { remove_inside{ &app, inside } }
+            return
+        }
         if row is repo{ id } { take_keys{ &ui, &app, reach = Reach::repos, repo = id } }
         _ = list
     }
@@ -204,7 +213,7 @@ namespace zultree3 {
         match row {
             group => { toggle_fold{ &app, row } }
             repo{ id } => { pick_repo{ &app, repo = id } }
-            inside{ inside } => { if inside.usable { list_folder{ &app, path = inside.path, under = inside.under } } }
+            inside{ inside } => { if is_usable{ inside } { list_folder{ &app, path = inside.path, under = inside.under } } }
         }
         note_change{ &app }
     }
@@ -309,7 +318,8 @@ namespace zultree3 {
         let facts = get_facts{ app, repo } ifnull { return }
         let gone = facts.place is missing | not_repository
         let active = repo == app.store.active
-        ui::add_icon{ &ui, icon = if place.depth == 0 { ui::lucide::folder_git_2 } else { get_inside_icon{ app, repo = facts.repo } }, size = t.font_size + 1.0, color = if gone { t.text_disabled } else if active { t.text } else { t.text_muted } }
+        let ink = if gone { t.text_disabled } else if active { t.text } else { t.text_muted }
+        if place.depth == 0 { show_repo_icon{ &ui, &app, repo, size = t.font_size + 1.0, color = ink, gone } } else { ui::add_icon{ &ui, icon = get_inside_icon{ app, repo = facts.repo }, size = t.font_size + 1.0, color = ink } }
         if renaming {
             show_rename{ &ui, &app, list }
             return
@@ -349,7 +359,7 @@ namespace zultree3 {
     }
 
     // The branch, or where a detached HEAD is; nothing while it isn't known.
-    fn get_head_words { mut ui: ui::Ui, facts: Facts } -> []u8 from ui and facts {
+    fn get_head_words { mut ui: ui::Ui, facts: Facts } -> []u8 {
         if not facts.detached { return facts.branch }
         let commit = facts.commit ifnull { return "" }
         let mut hex: [git::HEX_MOST]u8
@@ -365,8 +375,16 @@ namespace zultree3 {
 
     fn show_inside_row { mut ui: ui::Ui, inside: Inside } {
         let t = ui.theme
-        ui::add_icon{ &ui, icon = if inside.submodule { ui::lucide::package } else { ui::lucide::git_branch }, size = t.font_size + 1.0, color = if inside.usable { t.text_muted } else { t.text_disabled } }
-        ui::add_text{ &ui, text = get_folder_name{ path = inside.path }, style = ui::TextStyle{ color = if inside.usable { t.text } else { t.text_disabled }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        let usable = is_usable{ inside }
+        let name = get_folder_name{ path = inside.path }
+        ui::add_icon{ &ui, icon = if inside.submodule { ui::lucide::package } else { ui::lucide::git_branch }, size = t.font_size + 1.0, color = if usable { t.text_muted } else { t.text_disabled } }
+        let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_text{ &ui, text = name, style = ui::TextStyle{ color = if usable { t.text } else { t.text_disabled }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = slot }
+        let id = ui::make_id{ ui, name = "name" }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "name", value = @as(f32, @as(u8, inside.state)), flags = if usable { 0 } else { ui::NODE_DISABLED }, text = name }
+        // As an opened one has it, which knows more of itself.
+        add_mark{ &ui, mark = match inside.state { conflicted => RepoMark::failed, moved | changed => RepoMark::changed, fine | missing | locked | not_initialised => RepoMark::none } }
     }
 
     fn mark_active { mut ui: ui::Ui, height: i32 } {
@@ -374,10 +392,24 @@ namespace zultree3 {
     }
 
     fn add_row_tip { mut ui: ui::Ui, app: App, row: Row, anchor: ui::Id } {
-        let path = match row {
-            repo{ id } => if let r = store::find_repo{ store = app.store, repo = id } { r.path } else { "" },
-            inside{ inside } => inside.path,
-            else => "",
+        let mut path: []u8 = ""
+        let mut state = InsideState::fine
+        match row {
+            repo{ id } => { if let r = store::find_repo{ store = app.store, repo = id } {
+                path = r.path
+                if r.under != 0 { if let x = find_inside{ insides = list::items{ list = app.repos.insides }, windows = app.windows, repo = r } { state = x.state } }
+            } }
+            inside{ inside } => {
+                path = inside.path
+                state = inside.state
+            }
+            else => { return }
+        }
+        let lang = ui.lang
+        let words = match state { fine | changed => "", missing => tr::worktree_missing{ lang }, locked => tr::worktree_is_locked{ lang }, not_initialised => tr::module_not_initialised{ lang }, conflicted => tr::module_conflicted{ lang }, moved => tr::module_out_of_date{ lang } }
+        if words.len > 0 {
+            ui::write_fmt{ &ui, text = @fmt("{}\n{}", path, words) }
+            path = ui::take_text{ &ui }
         }
         if path.len > 0 { ui::add_tooltip{ &ui, anchor, text = path } }
     }
@@ -393,7 +425,7 @@ namespace zultree3 {
                 if place.depth > 0 { return }
                 let ghost = ui::begin_drag{ &ui, it, payload = ui::Payload{ kind = REPO_DRAG, value = @as(i64, repo) } }
                 if ghost.open {
-                    ui::add_icon{ &ui, icon = ui::lucide::folder_git_2, size = t.font_size, color = t.text_muted }
+                    ui::add_icon{ &ui, icon = ui::lucide::folder_git_2, size = t.font_size, color = if let rgb = get_folder_color{ store = app.store, repo } { paint{ hex = rgb } } else { t.text_muted } }
                     if let r = store::find_repo{ store = app.store, repo } { ui::add_text{ &ui, text = r.name, style = ui::TextStyle{ color = t.text, .. }, box = ui::Box{ .. } } }
                 }
                 ui::end{ &ui, scope = ghost }
@@ -544,7 +576,7 @@ namespace zultree3 {
             let found: ?Row = if let at = find_row{ rows, key = app.repos.menu } { rows[at] } else { null }
             if let row = found { match row {
                 repo{ id, place } => { add_repo_items{ &ui, &app, repo = id, own = place.depth == 0 } }
-                inside{ inside } => { if ui::add_menu_item{ &ui, label = if inside.submodule { tr::repo_switch_submodule{ lang } } else { tr::repo_switch_worktree{ lang } }, opts = ui::Opts{ id = "switch", icon = if inside.submodule { ui::lucide::package } else { ui::lucide::git_branch }, enabled = inside.usable, .. } } { open_row{ &app, row } } }
+                inside{ inside } => { add_inside_items{ &ui, &app, inside, repo = 0 } }
                 group{ id, name } => {
                     add_adding_menu{ &ui, &app, group = id }
                     if ui::add_menu_item{ &ui, label = tr::group_rename{ lang }, opts = ui::Opts{ id = "group rename", icon = ui::lucide::pencil_line, shortcut = get_keys{ app, command = Command::rename }, .. } } { start_rename_as{ &app, key = make_group_key{ group = id }, name } }
@@ -588,22 +620,92 @@ namespace zultree3 {
         }
     }
 
-    // `own`: it is no worktree or submodule of another, whose removal is git's to do.
+    // `own`: it is no worktree or submodule of another.
     fn add_repo_items { mut ui: ui::Ui, mut app: App, repo: u64, own: bool } {
         let lang = ui.lang
-        if own {
-            for command in [Command::rename, Command::remove] { add_command_item{ &ui, &app, command, repo } }
-        } else {
-            let found = store::find_repo{ store = app.store, repo } ifnull { return }
-            let submodule = if let x = find_inside{ insides = list::items{ list = app.repos.insides }, windows = app.windows, repo = found } { x.submodule } else { false }
-            if ui::add_menu_item{ &ui, label = if submodule { tr::repo_switch_submodule{ lang } } else { tr::repo_switch_worktree{ lang } }, opts = ui::Opts{ id = "switch", icon = if submodule { ui::lucide::package } else { ui::lucide::git_branch }, .. } } { pick_repo{ &app, repo } }
-            if not submodule { if ui::add_menu_item{ &ui, label = tr::repo_rename_worktree{ lang }, opts = ui::Opts{ id = "rename worktree", icon = ui::lucide::pencil_line, shortcut = get_keys{ app, command = Command::rename }, .. } } { start_rename{ &app, key = make_repo_key{ repo } } } }
+        let found = store::find_repo{ store = app.store, repo } ifnull { return }
+        if not own { if let inside = find_inside{ insides = list::items{ list = app.repos.insides }, windows = app.windows, repo = found } {
+            add_inside_items{ &ui, &app, inside, repo }
+            return
+        } }
+        // One that git has no more is only to be taken off the list.
+        for command in [Command::rename, Command::remove, Command::copy_path, Command::reveal, Command::web] { add_command_item{ &ui, &app, command, repo } }
+        if not own { return }
+        let facts = get_facts{ app, repo } ifnull { return }
+        let there = facts.place is there
+        ui::add_menu_separator{ &ui }
+        if ui::add_menu_item{ &ui, label = tr::repo_customize{ lang }, opts = ui::Opts{ id = "customize icon", icon = ui::lucide::folder_git_2, .. } } { open_customize{ &app, repo } }
+        ui::add_menu_separator{ &ui }
+        if ui::add_menu_item{ &ui, label = tr::repo_new_worktree{ lang }, opts = ui::Opts{ id = "new worktree", icon = ui::lucide::git_branch, enabled = there and not facts.unborn, .. } } { open_add_worktree{ &app, repo } }
+        if ui::add_menu_item{ &ui, label = tr::repo_prune{ lang }, opts = ui::Opts{ id = "prune worktrees", icon = ui::lucide::trash, enabled = there and has_prunable{ app, repo }, .. } } { act{ &app, repo, action = work::Action::prune_worktrees } }
+        ui::add_menu_separator{ &ui }
+        if ui::add_menu_item{ &ui, label = tr::repo_add_module{ lang }, opts = ui::Opts{ id = "add submodule", icon = ui::lucide::package, enabled = there and not has_no_files{ app, repo }, .. } } { open_add_module{ &app, repo } }
+        if ui::add_menu_item{ &ui, label = tr::repo_update_modules{ lang }, opts = ui::Opts{ id = "update submodules", icon = ui::lucide::arrow_down_to_line, enabled = there and has_modules{ app, repo }, .. } } { open_update_modules{ &app, repo, path = "" } }
+    }
+
+    fn has_modules { app: App, repo: u64 } -> bool {
+        let subs = see_data(git::Submodules){ seen = work::get_submodules{ work = app.work, repo } } ifnull { return false }
+        return subs.all.len > 0
+    }
+
+    // Whether the folder of one of its worktrees is gone.
+    fn has_prunable { app: App, repo: u64 } -> bool {
+        let trees = see_data(git::Worktrees){ seen = work::get_worktrees{ work = app.work, repo } } ifnull { return false }
+        for w in list::items{ list = trees.all } { if w.prunable != null and w.locked == null { return true } }
+        return false
+    }
+
+    // Of a worktree or a submodule; `repo` 0 for one that isn't opened yet.
+    fn add_inside_items { mut ui: ui::Ui, mut app: App, inside: Inside, repo: u64 } {
+        let lang = ui.lang
+        let usable = is_usable{ inside }
+        if ui::add_menu_item{ &ui, label = if inside.submodule { tr::repo_switch_submodule{ lang } } else { tr::repo_switch_worktree{ lang } }, opts = ui::Opts{ id = "switch", icon = if inside.submodule { ui::lucide::package } else { ui::lucide::git_branch }, enabled = usable, .. } } { list_folder{ &app, path = inside.path, under = inside.under } }
+        if not inside.submodule {
+            if ui::add_menu_item{ &ui, label = tr::repo_rename_worktree{ lang }, opts = ui::Opts{ id = "rename worktree", icon = ui::lucide::pencil_line, shortcut = get_keys{ app, command = Command::rename }, enabled = usable or repo != 0, .. } } { rename_inside{ &app, inside } }
+            // Only where there is a name to drop.
+            if let r = store::find_repo{ store = app.store, repo } { if r.name != get_folder_name{ path = r.path } {
+                if ui::add_menu_item{ &ui, label = tr::repo_reset_name{ lang }, opts = ui::Opts{ id = "reset name", icon = ui::lucide::x, .. } } { store::rename_repo{ store = &app.store, repo, name = get_folder_name{ path = r.path } } iferr {} }
+            } }
         }
-        for command in [Command::copy_path, Command::reveal, Command::web] { add_command_item{ &ui, &app, command, repo } }
+        if ui::add_menu_item{ &ui, label = tr::command_copy_path{ lang }, opts = ui::Opts{ id = "copy nested path", icon = ui::lucide::copy, .. } } {
+            wish_for_path{ &app, kind = WishKind::copy, repo = inside.under, path = inside.path, url = "" }
+            say_done{ &app, repo = 0, title = tr::done_copy_path{ lang }, words = "" }
+        }
+        if ui::add_menu_item{ &ui, label = tr::command_reveal{ lang }, opts = ui::Opts{ id = "open nested folder", icon = ui::lucide::folder_open, enabled = inside.state != InsideState::missing, .. } } { wish_for_path{ &app, kind = WishKind::reveal, repo = inside.under, path = inside.path, url = "" } }
+        if ui::add_menu_item{ &ui, label = tr::command_web{ lang }, opts = ui::Opts{ id = "open nested page", icon = ui::lucide::globe, enabled = usable, .. } } { wish_for_path{ &app, kind = WishKind::web, repo = if repo != 0 { repo } else { inside.under }, path = inside.path, url = if repo == 0 { inside.url } else { "" } } }
+        if inside.submodule {
+            if ui::add_menu_item{ &ui, label = tr::module_update{ lang }, opts = ui::Opts{ id = "update submodule", icon = ui::lucide::arrow_down_to_line, .. } } { open_update_modules{ &app, repo = inside.under, path = inside.name } }
+            if ui::add_menu_item{ &ui, label = tr::module_deinit{ lang }, opts = ui::Opts{ id = "remove submodule", icon = ui::lucide::trash, .. } } { remove_inside{ &app, inside } }
+        } else if ui::add_menu_item{ &ui, label = tr::worktree_remove{ lang }, opts = ui::Opts{ id = "remove worktree", icon = ui::lucide::trash, shortcut = get_keys{ app, command = Command::remove }, .. } } { remove_inside{ &app, inside } }
+    }
+
+    // Its name is the list's, which it has to be in for that.
+    fn rename_inside { mut app: App, inside: Inside } {
+        if inside.submodule or not is_usable{ inside } { return }
+        if let repo = take_folder_in{ &app, path = inside.path, under = inside.under } { start_rename{ &app, key = make_repo_key{ repo } } }
+    }
+
+    fn remove_inside { mut app: App, inside: Inside } {
+        if inside.submodule {
+            open_remove_module{ &app, repo = inside.under, path = inside.name, folder = inside.path }
+            return
+        }
+        let mut name = get_folder_name{ path = inside.path }
+        if let id = store::find_repo_by_path{ store = app.store, path = inside.path, windows = app.windows } { name = get_repo_name{ app, repo = id } }
+        open_remove_worktree{ &app, under = inside.under, path = inside.path, name }
+    }
+
+    // A worktree or a submodule goes from the disk, a repo of its own only from the list.
+    fn ask_remove { mut app: App, repo: u64 } {
+        if let r = store::find_repo{ store = app.store, repo } { if r.under != 0 { if let inside = find_inside{ insides = list::items{ list = app.repos.insides }, windows = app.windows, repo = r } {
+            remove_inside{ &app, inside }
+            return
+        } } }
+        open_remove{ &app, repo }
     }
 
     // `word` and `n`: an id for one of many alike.
-    fn write_number { word: []u8, n: u64, into: []mut u8 } -> []u8 from into {
+    fn write_number { word: []u8, n: u64, into: []mut u8 } -> []u8 {
         let mut room = std::fixed::new{ buf = into }
         let mut b = std::utf8::builder{ realloc = std::fixed::alloc, heap = &room }
         std::utf8::push_fmt{ &b, text = @fmt("{}{}", word, n) } iferr { return into[..0] }

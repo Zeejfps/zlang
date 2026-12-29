@@ -19,7 +19,7 @@ namespace git {
     struct Span { at: usize, len: usize }
 
     // `span`'s bytes, until the text next grows.
-    fn view { text: Text, span: Span } -> []u8 from text {
+    fn view { text: Text, span: Span } -> []u8 {
         return list::items{ list = text }[span.at..span.at + span.len]
     }
 
@@ -68,21 +68,21 @@ namespace git {
     }
 
     // `text` without the line breaks and blanks at its end.
-    fn trim_end { text: []u8 } -> []u8 from text {
+    fn trim_end { text: []u8 } -> []u8 {
         let mut n = text.len
         while n > 0 and (text[n - 1] == '\n' or text[n - 1] == '\r' or text[n - 1] == ' ' or text[n - 1] == '\t') { n = n - 1 }
         return text[..n]
     }
 
     // `text` without the blanks and line breaks around it.
-    fn trim { text: []u8 } -> []u8 from text {
+    fn trim { text: []u8 } -> []u8 {
         let mut from: usize = 0
         while from < text.len and (text[from] == ' ' or text[from] == '\t' or text[from] == '\r' or text[from] == '\n') { from = from + 1 }
         return trim_end{ text = text[from..] }
     }
 
     // `text`'s first line, without its line break.
-    fn get_first_line { text: []u8 } -> []u8 from text {
+    fn get_first_line { text: []u8 } -> []u8 {
         return trim_end{ text = text[..find_byte{ text, byte = '\n' } ifnull text.len] }
     }
 
@@ -159,7 +159,7 @@ namespace git {
     }
 
     // `oid` in hex, in `into` (HEX_MOST bytes). A short one is its start: `format_oid{ ... }[..8]`.
-    fn format_oid { oid: Oid, into: []mut u8 } -> []u8 from into {
+    fn format_oid { oid: Oid, into: []mut u8 } -> []u8 {
         let digits: []u8 = "0123456789abcdef"
         for i in 0..@as(usize, oid.len) {
             into[2 * i] = digits[oid.bytes[i] / 16]

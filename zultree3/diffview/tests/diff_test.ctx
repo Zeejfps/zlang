@@ -15,9 +15,9 @@ namespace diffview_tests {
         return doc
     }
 
-    fn get_bytes { list: list::List(u8, heap::Heap) } -> []u8 from list { return list::items{ list } }
+    fn get_bytes { list: list::List(u8, heap::Heap) } -> []u8 { return list::items{ list } }
 
-    fn get_drawn { doc: diffview::DiffDoc, line: u32 } -> []u8 from doc {
+    fn get_drawn { doc: diffview::DiffDoc, line: u32 } -> []u8 {
         let l = diffview::get_line{ doc, line }
         return list::items{ list = doc.code }[l.code..l.code_end]
     }

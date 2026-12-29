@@ -1,0 +1,21 @@
+frames 6
+text "detached" "Your latest commits aren't on any branch."
+shot {shot}.png
+click "keep commits"
+frames 4
+type "kept"
+frames 2
+key enter
+frames 6
+text "branch on" kept
+click "repos/#1"
+frames 2
+key right
+frames 4
+click "repos/#2"
+frames 8
+text "detached" "This is the tip of 'main'."
+shot {shot}-tip.png
+click "attach head"
+frames 8
+text "branch on" main

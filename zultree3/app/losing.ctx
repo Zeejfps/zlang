@@ -53,6 +53,9 @@ namespace zultree3 {
             apply_stash | pop_stash => tr::losing_apply{ lang },
             delete_tag => tr::losing_tag{ lang },
             delete_branches => tr::losing_remote{ lang },
+            remove_worktree | prune_worktrees => tr::losing_worktree{ lang },
+            remove_submodule | deinit_submodule => tr::losing_module{ lang },
+            update_submodules => tr::losing_modules{ lang },
             else => tr::losing_other{ lang },
         }
     }

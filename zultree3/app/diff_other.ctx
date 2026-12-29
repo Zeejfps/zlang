@@ -75,7 +75,7 @@ namespace zultree3 {
     }
 
     // `12.4 KB → 13.0 KB`, or the one there is.
-    fn write_sizes { mut ui: ui::Ui, old: ?u64, new: ?u64 } -> []u8 from ui {
+    fn write_sizes { mut ui: ui::Ui, old: ?u64, new: ?u64 } -> []u8 {
         let mut a: [24]u8
         let mut b: [24]u8
         if let x = old {
@@ -88,7 +88,7 @@ namespace zultree3 {
         return ui::take_text{ &ui }
     }
 
-    fn write_size { bytes: u64, into: []mut u8 } -> []u8 from into {
+    fn write_size { bytes: u64, into: []mut u8 } -> []u8 {
         let mut room = std::fixed::new{ buf = into }
         let mut b = std::utf8::builder{ realloc = std::fixed::alloc, heap = &room }
         let n = @as(f64, bytes)

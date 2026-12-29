@@ -112,7 +112,7 @@ namespace git {
     }
 
     // What git wrote to its standard error, without the line breaks at its end.
-    fn get_message { said: Said } -> []u8 from said {
+    fn get_message { said: Said } -> []u8 {
         return trim_end{ text = list::items{ list = said.err } }
     }
 
@@ -121,7 +121,9 @@ namespace git {
     // it). `english`: git's words are read by the package, so they are not in the user's language.
     // `may_fail`: in run_together, those after it go on when it fails. `action`: it changes the
     // repository (ACTION_ENV, not GIT_ENV). `env`: entries for this call, over all the others.
-    struct Call { args: [][]u8, stdin: []u8 = "", literal: bool = true, english: bool = false, may_fail: bool = false, action: bool = false, env: [][]u8 = [] }
+    // `program`: the path of another program to run in git's place, with these arguments alone and in no
+    // folder of its own; what it starts isn't ended with it.
+    struct Call { program: []u8 = "", args: [][]u8, stdin: []u8 = "", literal: bool = true, english: bool = false, may_fail: bool = false, action: bool = false, env: [][]u8 = [] }
 
     // A git that runs: read its output with read_run, then end_run it, or stop_run it.
     struct Run { child: proc::Child, err: fs::File }
@@ -146,6 +148,11 @@ namespace git {
         list::clear{ list = &said.err }
         let mut argv = list::new([]u8){ realloc = heap::alloc, heap = said.heap }
         defer list::free{ list = &argv }
+        if call.program.len > 0 {
+            try list::push{ list = &argv, item = call.program }
+            for a in call.args { try list::push{ list = &argv, item = a } }
+            return try spawn_git{ &proc, &fs, heap = said.heap, extra = said.env, strays = said.strays, argv = list::items{ list = argv }, call, stdout, stderr }
+        }
         try list::push{ list = &argv, item = "git" }
         try list::push{ list = &argv, item = "-C" }
         try list::push{ list = &argv, item = dir }
@@ -389,7 +396,7 @@ namespace git {
     }
 
     // `path` without the separators at its end (one is kept for a root, `/`).
-    fn trim_separators { path: []u8 } -> []u8 from path {
+    fn trim_separators { path: []u8 } -> []u8 {
         let mut end = path.len
         while end > 1 and (path[end - 1] == '/' or path[end - 1] == '\\') { end = end - 1 }
         return path[..end]
@@ -402,7 +409,7 @@ namespace git {
 
     // `path`, from the repository's top folder, as git writes it, in `into` (emptied first): with
     // `/`, on Windows for each `\` too.
-    fn make_git_path { mut proc: Proc, path: []u8, mut into: Text } -> ![]u8 from into {
+    fn make_git_path { mut proc: Proc, path: []u8, mut into: Text } -> ![]u8 {
         list::clear{ list = &into }
         _ = try add_text{ text = &into, bytes = path }
         let own = list::items{ list = into }

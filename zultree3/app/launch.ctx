@@ -15,7 +15,7 @@ namespace zultree3 {
 
     // The `file:` URL of the folder at `path` (absolute; `\` read as `/`), into `into`: every byte
     // but letters, digits, `-._~/:` written `%XX`.
-    fn write_file_url { path: []u8, into: []mut u8 } -> ![]u8 from into {
+    fn write_file_url { path: []u8, into: []mut u8 } -> ![]u8 {
         let mut n: usize = 0
         let start: []u8 = if path.len > 0 and (path[0] == '/' or path[0] == '\\') { "file://" } else { "file:///" }
         if start.len > into.len { return url_too_long }

@@ -39,7 +39,7 @@ namespace zultree3 {
         list_folder{ &app, path = git::view{ text = refs.text, span = place }, under = if own.under == 0 { own.id } else { own.under } }
     }
 
-    fn get_remote_name { refs: *git::Refs, row: RefRow } -> []u8 from refs {
+    fn get_remote_name { refs: *git::Refs, row: RefRow } -> []u8 {
         let at = if row.kind == RefKind::remote { row.index } else { list::items{ list = refs.remote_branches }[row.index].remote }
         return git::view{ text = refs.text, span = list::items{ list = refs.remotes }[at].name }
     }

@@ -294,7 +294,7 @@ namespace git {
         return Value{ text, span }
     }
 
-    fn get_setting { setting: Value } -> []u8 from setting { return view{ text = setting.text, span = setting.span } }
+    fn get_setting { setting: Value } -> []u8 { return view{ text = setting.text, span = setting.span } }
 
     fn free_setting { setting: Value } {
         let mut own = setting.text
