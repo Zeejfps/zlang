@@ -101,6 +101,7 @@ working with agents.
 ## Rules
 
 - Git is run through the `git` program, never on the window's thread.
+- No service's API is called, GitHub's or any other. Everything goes through git and its helpers.
 - Reads run side by side, the active repo's first. Actions on one repo run one at a time, in order.
   An action never waits for a read.
 - A result for something no longer asked for is dropped.
