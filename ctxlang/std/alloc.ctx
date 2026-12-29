@@ -47,18 +47,18 @@ namespace std {
         //
         //   let node = try alloc::new{ realloc = arena::alloc, &heap, value = Node{ ... } }
         //
-        // Fails with out_of_memory. T must not be zero-sized: there is no memory to point to.
+        // Fails with out_of_memory. A T of no size, as a struct that holds only a capability (a
+        // heap::Heap), takes one byte, so that it has an address of its own.
         fn new(T, S) { realloc: Fn(S), mut heap: S, value: T } -> !*mut T {
-            if @size_of(T) == 0 { @panic("alloc::new: T is zero-sized") }
-            let one = try resize(T, S){ realloc, &heap, mem = slice::empty(T){}, count = 1 }
-            let p = &one[0]
+            let bytes = realloc{ &heap, mem = slice::empty(u8){}, new = @max(@size_of(T), 1), align = @align_of(T) } ifnull { return out_of_memory }
+            let p = @cast(*mut T, bytes.ptr)
             p.* = value
             return p
         }
 
         // Frees a T from `new`.
         fn free(T, S) { realloc: Fn(S), mut heap: S, p: *mut T } {
-            _ = resize(T, S){ realloc, &heap, mem = @slice(p, 1), count = 0 }
+            _ = realloc{ &heap, mem = @slice(@cast(*mut u8, p), @max(@size_of(T), 1)), new = 0, align = @align_of(T) }
         }
     }
 }
