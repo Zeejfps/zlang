@@ -35,7 +35,7 @@ namespace log {
     }
 
     // Line n's text with its line feed, n from 1 to count. It lives until the next push.
-    fn get { lines: Lines, n: u64 } -> []u8 from lines {
+    fn get { lines: Lines, n: u64 } -> []u8 {
         let ends = list::items{ list = lines.ends }
         let text = list::items{ list = lines.text }
         let start = if n == 1 { 0 } else { ends[n - 2] }
@@ -43,7 +43,7 @@ namespace log {
     }
 
     // Lines from..count, with their line feeds, as one piece of text, from from 1.
-    fn get_from { lines: Lines, from: u64 } -> []u8 from lines {
+    fn get_from { lines: Lines, from: u64 } -> []u8 {
         let ends = list::items{ list = lines.ends }
         let text = list::items{ list = lines.text }
         if from > count{ lines } { return text[text.len..] }

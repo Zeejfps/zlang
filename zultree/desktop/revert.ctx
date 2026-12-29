@@ -226,7 +226,7 @@ namespace desk {
     }
 
     // A slot's folder's last two names (`zlang-pool/1`), what the dialog calls it.
-    fn get_slot_name { path: []u8 } -> []u8 from path {
+    fn get_slot_name { path: []u8 } -> []u8 {
         let mut seen: u32 = 0
         let mut k = path.len
         while k > 0 {

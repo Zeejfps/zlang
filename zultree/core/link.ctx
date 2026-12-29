@@ -164,7 +164,7 @@ namespace client {
     }
 
     // Link `link` of the mailbox.
-    fn find_link { mut value: Mailbox, link: u32 } -> *mut Link from value {
+    fn find_link { mut value: Mailbox, link: u32 } -> *mut Link {
         return &list::items{ list = value.links }[link]
     }
 
@@ -878,7 +878,7 @@ namespace client {
     // its ends.
     struct PairLink { address: []u8 = "", code: []u8 = "", pin: []u8 = "" }
 
-    fn read_pair_link { text: []u8 } -> PairLink from text {
+    fn read_pair_link { text: []u8 } -> PairLink {
         let mut a: usize = 0
         let mut z = text.len
         while a < z and (text[a] == ' ' or text[a] == '\t' or text[a] == '\n' or text[a] == '\r') { a = a + 1 }

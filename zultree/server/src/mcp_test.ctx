@@ -23,7 +23,7 @@ namespace mcp_tests {
 
     // Sends `method` /mcp with `body` and the headers given (empty: left out), on a connection
     // of its own, and reads the answer into `into`.
-    fn ask { mut net: Net, at: net::Address, host: []u8, method: []u8, token: []u8, session: []u8, origin: []u8, version: []u8, body: []u8, into: []mut u8 } -> !Answer from into {
+    fn ask { mut net: Net, at: net::Address, host: []u8, method: []u8, token: []u8, session: []u8, origin: []u8, version: []u8, body: []u8, into: []mut u8 } -> !Answer {
         let socket = try net::connect{ &net, address = at }
         defer net::close{ &net, socket }
         let mut hb: [4096]u8
@@ -70,7 +70,7 @@ namespace mcp_tests {
 
     // tools/call of `name` with `arguments`, in session `session` of `token`: its answer's text,
     // whether it failed, as JSON's bytes (escaped), into `into`.
-    fn call_tool { mut t: Test, mut net: Net, at: net::Address, token: []u8, session: []u8, name: []u8, arguments: []u8, into: []mut u8 } -> !Answer from into {
+    fn call_tool { mut t: Test, mut net: Net, at: net::Address, token: []u8, session: []u8, name: []u8, arguments: []u8, into: []mut u8 } -> !Answer {
         let mut bb: [8192]u8
         let body = try slot::write_fmt{ into = bb[..], text = @fmt("{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"{}\",\"arguments\":{}}}}}", name, arguments) }
         return try ask{ &net, at, host = "", method = "POST", token, session, origin = "", version = "", body, into }
@@ -359,7 +359,7 @@ namespace mcp_tests {
     // A tool's answer, and whether it failed.
     struct Said { text: []u8, failed: bool }
 
-    fn use_tool { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub) &into hub, data: []u8, caller: proto::By, name: []u8, arguments: []u8, mut b: utf8::Builder(heap::Heap) } -> !Said from b and &hub {
+    fn use_tool { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), data: []u8, caller: proto::By, name: []u8, arguments: []u8, mut b: utf8::Builder(heap::Heap) } -> !Said {
         utf8::clear{ &b }
         let failed = tools::call{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller, calling = null, name, arguments, &b } iferr { return call_failed }
         return Said{ text = utf8::view{ b }.bytes, failed }

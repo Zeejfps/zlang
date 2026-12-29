@@ -142,7 +142,7 @@ namespace ui_sdl {
     }
 
     // What `window`'s kept ask asked, while it is out; null when it has none.
-    fn find_folder_ask { host: Host, window: Window } -> ?FolderAsked from host {
+    fn find_folder_ask { host: Host, window: Window } -> ?FolderAsked {
         let at = find_picker{ folders = host.folders.*, window } ifnull { return null }
         let p = &host.folders.pickers[at]
         if p.state != FolderState::asking or not p.kept { return null }

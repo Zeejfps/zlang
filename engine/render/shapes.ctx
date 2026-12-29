@@ -10,7 +10,7 @@ namespace render {
     // A mesh's arrays, owned: what the generators return.
     struct MeshBuffers { vertices: []mut Vertex, indices: []mut u32 }
 
-    fn view_mesh { mesh: MeshBuffers } -> MeshData from mesh {
+    fn view_mesh { mesh: MeshBuffers } -> MeshData {
         return MeshData{ vertices = mesh.vertices, indices = mesh.indices, .. }
     }
 

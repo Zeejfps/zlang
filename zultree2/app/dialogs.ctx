@@ -218,7 +218,7 @@ namespace zultree2 {
     }
 
     // The folder typed in Add repo: as the picker gave it, else without the spaces around it.
-    fn get_typed_folder { text: []u8, picked: bool } -> []u8 from text {
+    fn get_typed_folder { text: []u8, picked: bool } -> []u8 {
         return if picked { text } else { trim{ text } }
     }
 
@@ -288,7 +288,7 @@ namespace zultree2 {
     }
 
     // The last `count` lines of `text` (at least one), without the line breaks at its end.
-    fn get_last_lines { text: []u8, count: u32 } -> []u8 from text {
+    fn get_last_lines { text: []u8, count: u32 } -> []u8 {
         let t = trim{ text }
         let mut left = @max(count, 1)
         let mut i = t.len

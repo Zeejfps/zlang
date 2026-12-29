@@ -87,7 +87,7 @@ namespace desk {
     struct Unarchive { thread: ThreadRef = ThreadRef{ .. }, request: u32 = 0, state: UnarchiveState = UnarchiveState::asked, why: [512]u8 = [0; 512], why_len: usize = 0, copied: bool = false }
 
     // `thread`'s unarchive, if one is kept.
-    fn find_unarchive { app: App, thread: ThreadRef } -> ?*mut Unarchive from app {
+    fn find_unarchive { app: App, thread: ThreadRef } -> ?*mut Unarchive {
         for &u in list::items{ list = app.unarchives } { if u.thread == thread { return &u } }
         return null
     }
@@ -581,7 +581,7 @@ namespace desk {
     // ---- questions
 
     // The project question `q` is about: its request's, or its thread's.
-    fn find_question_project { c: client::Client, q: client::Question } -> []u8 from c {
+    fn find_question_project { c: client::Client, q: client::Question } -> []u8 {
         let pending = q.pending
         let mut id = pending.project
         for th in list::items{ list = c.threads } { if id == 0 and th.id == pending.thread { id = th.project } }
@@ -728,7 +728,7 @@ namespace desk {
 
     // The variables typed, one a line, into `into`: each line trimmed, empty ones left out. Null
     // when there are more than `into` holds.
-    fn split_vars { text: []u8 into into, into: []mut []u8 } -> ?usize {
+    fn split_vars { text: []u8, into: []mut []u8 } -> ?usize {
         let mut n: usize = 0
         let mut from: usize = 0
         for i in 0..text.len + 1 {
@@ -745,7 +745,7 @@ namespace desk {
 
     // The settings the fields hold, the variables split into `vars`: null when a count isn't a
     // count, most is under ready, or there are too many variables. The server checks the rest.
-    fn read_project_fields { fields: *ProjectFields into vars, vars: []mut []u8 } -> ?proto::Settings from fields and vars {
+    fn read_project_fields { fields: *ProjectFields, vars: []mut []u8 } -> ?proto::Settings {
         let ready = parse_count{ text = fields.ready.text[..fields.ready.len] } ifnull { return null }
         let most = parse_count{ text = fields.most.text[..fields.most.len] } ifnull { return null }
         if most < ready { return null }
@@ -1031,7 +1031,7 @@ namespace desk {
     }
 
     // Slot `n`'s folder ("" for none listed).
-    fn find_slot_path { p: client::Project, n: u32 } -> []u8 from p {
+    fn find_slot_path { p: client::Project, n: u32 } -> []u8 {
         for s in list::items{ list = p.slots } { if s.n == n { return list::items{ list = s.path } } }
         return ""
     }

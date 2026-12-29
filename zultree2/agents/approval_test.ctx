@@ -12,7 +12,7 @@ use std::{Clock, Fs, Mem, Proc, Test, Threads, alloc, arena, fs, heap, json, lis
 namespace approval_tests {
     const SECOND: u64 = 1000000000
 
-    fn new_ask { kind: agents::ApprovalKind, tool: []u8, summary: []u8, paths: [][]u8 } -> approval::Ask from tool and summary and paths {
+    fn new_ask { kind: agents::ApprovalKind, tool: []u8, summary: []u8, paths: [][]u8 } -> approval::Ask {
         return approval::Ask{ kind, tool, summary, input = json::Raw{ text = "{}" }, paths, request = "r", reply = approval::Reply::claude_tool, rule = true, call = "", .. }
     }
 
@@ -270,7 +270,7 @@ namespace approval_tests {
 
     // ---- the link's side, no process
 
-    fn new_command { request: []u8, command: []u8 } -> approval::Ask from request and command {
+    fn new_command { request: []u8, command: []u8 } -> approval::Ask {
         return approval::Ask{ kind = agents::ApprovalKind::command, tool = "Bash", summary = command, input = json::Raw{ text = "{}" }, paths = slice::empty([]u8){}, request, reply = approval::Reply::claude_tool, rule = true, call = "", .. }
     }
 

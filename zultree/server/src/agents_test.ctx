@@ -91,7 +91,7 @@ namespace agents_tests {
     // ---- helpers
 
     // fakeagent with `claude` as Claude's recording and `codex` as Codex's.
-    fn make_programs { claude: [][]u8, codex: [][]u8, idle_ns: u64 } -> agent::Programs from claude and codex {
+    fn make_programs { claude: [][]u8, codex: [][]u8, idle_ns: u64 } -> agent::Programs {
         return agent::Programs{ claude, codex, stop_ns = 2 * SECOND, retry_ns = SECOND / 20, idle_ns, data = "", .. }
     }
 
@@ -129,11 +129,11 @@ namespace agents_tests {
     }
 
     fn count_of { text: []u8, part: []u8 } -> u32 { return idle_tests::count_of{ text, part } }
-    fn line_of { text: []u8, part: []u8, k: u32 } -> []u8 from text { return idle_tests::line_of{ text, part, k } }
+    fn line_of { text: []u8, part: []u8, k: u32 } -> []u8 { return idle_tests::line_of{ text, part, k } }
     fn contains { text: []u8, part: []u8 } -> bool { return agent_tests::contains{ text, part } }
 
     // The line of the log whose event is agent `agent`'s `part`, the `k`th (from 0).
-    fn find_event { text: []u8, agent: u32, part: []u8, k: u32 } -> []u8 from text {
+    fn find_event { text: []u8, agent: u32, part: []u8, k: u32 } -> []u8 {
         let mut seen: u32 = 0
         let mut n: u32 = 0
         while true {

@@ -268,22 +268,22 @@ namespace store {
         }
     }
 
-    fn find_repo { store: Store, repo: u64 } -> ?Repo from store {
+    fn find_repo { store: Store, repo: u64 } -> ?Repo {
         let i = find_repo_at{ store, repo } ifnull { return null }
         return see_repo{ r = list::items{ list = store.repos }[i] }
     }
 
-    fn find_unit { store: Store, unit: u64 } -> ?Unit from store {
+    fn find_unit { store: Store, unit: u64 } -> ?Unit {
         let i = find_unit_at{ store, unit } ifnull { return null }
         let u = list::items{ list = store.units }[i]
         return Unit{ id = u.id, repo = u.repo, parent = u.parent, title = u.title, description = u.description, base_branch = u.base_branch, branch = u.branch, slot = u.slot, stash = u.stash, used = u.used, worktree = u.worktree, done = u.done, source_only = u.source_only, created = u.created }
     }
 
-    fn see_repo { r: RepoRecord } -> Repo from r {
+    fn see_repo { r: RepoRecord } -> Repo {
         return Repo{ id = r.id, name = r.name, path = r.path, done_rule = r.done_rule, active = r.active, ready = r.ready, most = r.most }
     }
 
-    fn see_slot { s: SlotRecord } -> Slot from s {
+    fn see_slot { s: SlotRecord } -> Slot {
         return Slot{ repo = s.repo, n = s.n, path = s.path, unit = s.unit, why = s.why, parking = s.parking }
     }
 
@@ -303,7 +303,7 @@ namespace store {
     }
 
     // Slot `n` of `repo`'s pool.
-    fn find_slot { store: Store, repo: u64, n: u32 } -> ?Slot from store {
+    fn find_slot { store: Store, repo: u64, n: u32 } -> ?Slot {
         let i = find_slot_at{ store, repo, n } ifnull { return null }
         return see_slot{ s = list::items{ list = store.slots }[i] }
     }
@@ -919,7 +919,7 @@ namespace store {
     error path_too_long
 
     // `dir` and `name` joined with a `/`, into `into`.
-    fn join_path { into: []mut u8, dir: []u8, name: []u8 } -> ![]u8 from into {
+    fn join_path { into: []mut u8, dir: []u8, name: []u8 } -> ![]u8 {
         let n = dir.len + 1 + name.len
         if n > into.len { return path_too_long }
         slice::copy(u8){ dst = into[..dir.len], src = dir }

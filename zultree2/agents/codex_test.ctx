@@ -214,7 +214,7 @@ namespace codex_tests {
         }
     }
 
-    fn new_start { session: []u8, mode: agents::Mode } -> codex::Opening from session {
+    fn new_start { session: []u8, mode: agents::Mode } -> codex::Opening {
         return codex::Opening{ cwd = "", model = "", mode, session, .. }
     }
 
@@ -293,8 +293,8 @@ namespace codex_tests {
         return try summary_tests::summarize_lines{ &mem, &heap, lines, convert = convert_codex{ &state, &told, &awaited, _ } }
     }
 
-    fn line_in { text: []u8 } -> summary_tests::Line from text { return summary_tests::Line{ input = true, text } }
-    fn line_out { text: []u8 } -> summary_tests::Line from text { return summary_tests::Line{ input = false, text } }
+    fn line_in { text: []u8 } -> summary_tests::Line { return summary_tests::Line{ input = true, text } }
+    fn line_out { text: []u8 } -> summary_tests::Line { return summary_tests::Line{ input = false, text } }
 
     fn expect_summary { mut t: Test, mut io: Io, got: []u8, want: []u8 } {
         if got != want { io::eprint_fmt{ &io, text = @fmt("{}\n", got) } }

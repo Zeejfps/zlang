@@ -481,12 +481,12 @@ namespace hub {
         _ = std::alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = bytes, count = 0 }
     }
 
-    fn find_project { value: Hub, id: u32 } -> ?*mut Project from value {
+    fn find_project { value: Hub, id: u32 } -> ?*mut Project {
         for &p in list::items{ list = value.projects } { if p.id == id { return &p } }
         return null
     }
 
-    fn find_slot { p: *mut Project, n: u32 } -> ?*mut Slot from p {
+    fn find_slot { p: *mut Project, n: u32 } -> ?*mut Slot {
         for &s in list::items{ list = p.slots } { if s.n == n { return &s } }
         return null
     }
@@ -499,20 +499,20 @@ namespace hub {
     }
 
     // The thread with id `id`, or null.
-    fn find { value: Hub, id: u64 } -> ?*mut Thread from value {
+    fn find { value: Hub, id: u64 } -> ?*mut Thread {
         let threads = list::items{ list = value.threads }
         for &t in threads { if t.id == id { return &t } }
         return null
     }
 
     // Agent `agent` of the thread, taken out or not; null where it has none of that number.
-    fn get_agent { t: *mut Thread, agent: u32 } -> ?*mut Agent from t {
+    fn get_agent { t: *mut Thread, agent: u32 } -> ?*mut Agent {
         for &a in list::items{ list = t.agents } { if a.number == agent { return &a } }
         return null
     }
 
     // Agent `agent` of thread `thread`, or null.
-    fn find_agent { value: Hub, thread: u64, agent: u32 } -> ?*mut Agent from value {
+    fn find_agent { value: Hub, thread: u64, agent: u32 } -> ?*mut Agent {
         let t = find{ value, id = thread } ifnull { return null }
         return get_agent{ t, agent }
     }
@@ -930,7 +930,7 @@ namespace hub {
 
     // A title from a message: its first line, at most proto::TITLE_MOST bytes, ended where a character
     // starts.
-    fn first_line { text: []u8 } -> []u8 from text {
+    fn first_line { text: []u8 } -> []u8 {
         let mut n: usize = 0
         while n < text.len and text[n] != '\n' and text[n] != '\r' { n = n + 1 }
         if n > proto::TITLE_MOST {
@@ -941,7 +941,7 @@ namespace hub {
     }
 
     // Agent `agent` of the thread, if it is there and wasn't taken out: no_agent otherwise.
-    fn take_live { t: *mut Thread, agent: u32 } -> !*mut Agent from t {
+    fn take_live { t: *mut Thread, agent: u32 } -> !*mut Agent {
         let a = get_agent{ t, agent } ifnull { return no_agent{ agent } }
         if a.removed { return no_agent{ agent } }
         return a

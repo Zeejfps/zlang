@@ -930,7 +930,7 @@ namespace slot {
     }
 
     // The NUL-ended path of `paths` that starts at `from`.
-    fn next_path { paths: []u8, from: usize } -> []u8 from paths {
+    fn next_path { paths: []u8, from: usize } -> []u8 {
         let mut to = from
         while to < paths.len and paths[to] != 0 { to = to + 1 }
         return paths[from..to]
@@ -1131,7 +1131,7 @@ namespace slot {
     }
 
     // `text`, at most `most` bytes of it, cut where a character starts.
-    fn cut { text: []u8, most: usize } -> []u8 from text {
+    fn cut { text: []u8, most: usize } -> []u8 {
         if text.len <= most { return text }
         let mut n = most
         while n > 0 and not utf8::is_boundary{ s = utf8::of{ chars = text }, i = n } { n = n - 1 }

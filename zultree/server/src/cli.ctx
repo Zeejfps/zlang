@@ -32,7 +32,7 @@ namespace cli {
     // devices or pair_code that comes, or a refusal of the hello (pair::refused), read into
     // `room`, which it lives in. A message that can't be read fails it, and an address that isn't
     // loopback fails it with client::not_this_machine before the token is sent.
-    fn ask_server { mut net: Net, mut threads: Threads, mut random: Random, token: []u8, address: net::Address, request: proto::ToServer, room: Room } -> !proto::ToClient from room {
+    fn ask_server { mut net: Net, mut threads: Threads, mut random: Random, token: []u8, address: net::Address, request: proto::ToServer, room: Room } -> !proto::ToClient {
         // The local token goes to this machine's server only, on loopback (client::is_local_address):
         // nothing is connected to anywhere else.
         if not client::is_local_address{ address } { return client::not_this_machine }

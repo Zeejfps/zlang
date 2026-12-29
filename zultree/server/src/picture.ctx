@@ -105,7 +105,7 @@ namespace picture {
     // (`pictures/NAME`) by connection `conn` and described in `into`'s first `count` (their names
     // in `names`, proto::PICTURE_NAME_MOST bytes each): the event's Picture list. Fails where one
     // is missing or was refused.
-    fn store_pictures { mut fs: Fs, mut mem: Mem, uploads: Uploads, request: u32, count: u32, dir: []u8, conn: u64, into: []mut proto::Picture, names: []mut u8 into into } -> ! {
+    fn store_pictures { mut fs: Fs, mut mem: Mem, uploads: Uploads, request: u32, count: u32, dir: []u8, conn: u64, into: []mut proto::Picture, names: []mut u8 } -> ! {
         if count > proto::PICTURES_MOST { return too_many{ most = proto::PICTURES_MOST } }
         let items = list::items{ list = uploads.list }
         let mut pb: [4200]u8
@@ -153,7 +153,7 @@ namespace picture {
         }
     }
 
-    fn join { into: []mut u8, dir: []u8, name: []u8 } -> ![]u8 from into {
+    fn join { into: []mut u8, dir: []u8, name: []u8 } -> ![]u8 {
         if dir.len + 1 + name.len > into.len { return fs::not_found }
         for c at i in dir { into[i] = c }
         into[dir.len] = '/'

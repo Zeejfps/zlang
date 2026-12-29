@@ -115,7 +115,7 @@ namespace desk {
     }
 
     // Server `server`, to change.
-    fn find_server { mut app: App, server: u32 } -> *mut Server from app {
+    fn find_server { mut app: App, server: u32 } -> *mut Server {
         return &list::items{ list = app.servers }[server]
     }
 
@@ -126,7 +126,7 @@ namespace desk {
     }
 
     // Server `server`'s client's data, to change.
-    fn find_client { mut app: App, server: u32 } -> *mut client::Client from app {
+    fn find_client { mut app: App, server: u32 } -> *mut client::Client {
         return &list::items{ list = app.servers }[server].client
     }
 
@@ -155,7 +155,7 @@ namespace desk {
         return n
     }
 
-    fn get_server_address { app: App, server: u32 } -> []u8 from app {
+    fn get_server_address { app: App, server: u32 } -> []u8 {
         let items = list::items{ list = app.servers }
         if @as(usize, server) >= items.len { return "" }
         return items[server].address[..items[server].address_len]
@@ -163,7 +163,7 @@ namespace desk {
 
     // A server as it is named: This machine; else its name; else its machine's, as its welcome
     // said; else its address.
-    fn get_server_name { app: App, server: u32, lang: l10n::Lang } -> []u8 from app {
+    fn get_server_name { app: App, server: u32, lang: l10n::Lang } -> []u8 {
         let items = list::items{ list = app.servers }
         if @as(usize, server) >= items.len { return "" }
         let s = &items[server]

@@ -263,7 +263,7 @@ namespace ui_sdl {
 
     // osascript's arguments for `notice`: the script in three `-e` lines, `--`, then the title and
     // the body, which the script reads as its arguments.
-    fn list_osascript_args { title: []u8, body: []u8 } -> [10][]u8 from title and body {
+    fn list_osascript_args { title: []u8, body: []u8 } -> [10][]u8 {
         return ["osascript", "-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", "--", title, body]
     }
 

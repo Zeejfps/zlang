@@ -212,7 +212,7 @@ namespace ui_sdl {
     }
 
     // A STRING or OBJECT_PATH (`kind` 's' or 'o'), or a SIGNATURE ('g'), without its NUL.
-    fn take_bus_text { mut r: BusIn, kind: u8 } -> ?[]u8 from r {
+    fn take_bus_text { mut r: BusIn, kind: u8 } -> ?[]u8 {
         let n = if kind == 'g' { @as(usize, take_bus_byte{ &r } ifnull { return null }) } else { @as(usize, take_bus_u32{ &r } ifnull { return null }) }
         if n >= r.bytes.len - @min(r.at, r.bytes.len) { return null }
         let text = r.bytes[r.at..r.at + n]
@@ -222,7 +222,7 @@ namespace ui_sdl {
     }
 
     // A message in D-Bus's wire format, read; null when it is not one this reads.
-    fn read_bus_message { bytes: []u8 } -> ?BusMessage from bytes {
+    fn read_bus_message { bytes: []u8 } -> ?BusMessage {
         if bytes.len < 16 { return null }
         if bytes[0] != 'l' and bytes[0] != 'B' { return null }
         let mut r = BusIn{ bytes, at = 4, big = bytes[0] == 'B' }

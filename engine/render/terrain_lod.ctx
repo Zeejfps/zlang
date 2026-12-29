@@ -190,7 +190,7 @@ namespace render {
     }
 
     // The tile mesh as MeshData; `sections` one section of it with its material.
-    fn view_terrain_tile_mesh { mesh: TerrainTileMesh, sections: []MeshSection } -> MeshData from mesh and sections {
+    fn view_terrain_tile_mesh { mesh: TerrainTileMesh, sections: []MeshSection } -> MeshData {
         return MeshData{ vertices = mesh.vertices, indices = mesh.indices, uvs = mesh.uvs, sections }
     }
 

@@ -14,7 +14,7 @@ namespace worktrees_tests {
     const REPO_PATH: []u8 = "C:/nowhere/shop"
 
     // A folder of the test's own beside this file, `name`, emptied of what a run before left.
-    fn make_dir { mut t: Test, mut fs: Fs, name: []u8, into: []mut u8 } -> ![]u8 from into {
+    fn make_dir { mut t: Test, mut fs: Fs, name: []u8, into: []mut u8 } -> ![]u8 {
         let dir = try store::join_path{ into, dir = test::dir{ &t }, name }
         clean_dir{ &fs, dir }
         try fs::make_dir{ &fs, path = dir }
@@ -79,8 +79,8 @@ namespace worktrees_tests {
         return r
     }
 
-    fn get_job_path { app: *zultree2::App } -> []u8 from app { return app.work.job.path[..app.work.job.path_len] }
-    fn get_job_branch { app: *zultree2::App } -> []u8 from app { return app.work.job.branch[..app.work.job.branch_len] }
+    fn get_job_path { app: *zultree2::App } -> []u8 { return app.work.job.path[..app.work.job.path_len] }
+    fn get_job_branch { app: *zultree2::App } -> []u8 { return app.work.job.branch[..app.work.job.branch_len] }
 
     // A title's name: lower case, runs of other characters one `-`, none at the ends, cut, `unit`
     // for none.

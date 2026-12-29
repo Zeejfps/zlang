@@ -39,7 +39,7 @@ namespace e2e_tests {
     // The command every test runs the server with (all but `start`'s, detached_test.ctx): the
     // program `server` on the data folder `data`, a port the system picks, --codex NO_CODEX, then
     // `more` (a --codex there is the one the server takes: its last). Into `into`: how many.
-    fn write_serve_argv { server: []u8 into into, data: []u8 into into, more: [][]u8 into into, mut into: [SERVE_ARGS_MOST][]u8 } -> usize {
+    fn write_serve_argv { server: []u8, data: []u8, more: [][]u8, mut into: [SERVE_ARGS_MOST][]u8 } -> usize {
         let head: [7][]u8 = [server, "--data", data, "--port", "0", "--codex", NO_CODEX]
         for a at i in head { into[i] = a }
         let n = @min(more.len, SERVE_ARGS_MOST - head.len)
@@ -136,7 +136,7 @@ namespace e2e_tests {
         return false
     }
 
-    fn text_of { e: client::Entry } -> []u8 from e { return list::items{ list = e.text } }
+    fn text_of { e: client::Entry } -> []u8 { return list::items{ list = e.text } }
 
     // The transcript's approval 1, waiting (`answered` false) or answered.
     fn has_approval { c: client::Client, answered: bool } -> bool {
@@ -1080,7 +1080,7 @@ namespace e2e_tests {
     // ---- todo lists (DESIGN.md §4.4, M5 step 2)
 
     // The project's todo lists as the client has them, whole.
-    fn todos_of { c: client::Client } -> ?*mut client::ProjectTodos from c {
+    fn todos_of { c: client::Client } -> ?*mut client::ProjectTodos {
         if c.projects.len == 0 { return null }
         let p = client::find_todos{ client = c, project = list::items{ list = c.projects }[0].id } ifnull { return null }
         if not p.ready { return null }

@@ -115,14 +115,14 @@ namespace cert {
     }
 
     // DATA/DIR/name, into `into`.
-    fn join_file { into: []mut u8, data: []u8, name: []u8 } -> ![]u8 from into {
+    fn join_file { into: []mut u8, data: []u8, name: []u8 } -> ![]u8 {
         let mut db: [4096]u8
         let dir = try data::join{ into = db[..], dir = data, name = DIR }
         return data::join{ into, dir, name }
     }
 
     // The file at `path`, whole, in `heap` (FILE_MOST bytes: a longer one fails).
-    fn read_file { mut fs: Fs, mut heap: arena::Arena, path: []u8 } -> ![]u8 from heap {
+    fn read_file { mut fs: Fs, mut heap: arena::Arena, path: []u8 } -> ![]u8 {
         return fs::read_all{ &fs, &heap, realloc = arena::alloc, path }
     }
 

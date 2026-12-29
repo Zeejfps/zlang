@@ -61,12 +61,12 @@ namespace todos {
         list::free{ list = &item.threads }
     }
 
-    fn find_group { model: Model, id: u64 } -> ?*mut Group from model {
+    fn find_group { model: Model, id: u64 } -> ?*mut Group {
         for &g in list::items{ list = model.groups } { if g.id == id { return &g } }
         return null
     }
 
-    fn find_item { model: Model, id: u64 } -> ?*mut Item from model {
+    fn find_item { model: Model, id: u64 } -> ?*mut Item {
         for &i in list::items{ list = model.items } { if i.id == id { return &i } }
         return null
     }

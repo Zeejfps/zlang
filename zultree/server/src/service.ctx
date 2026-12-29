@@ -394,7 +394,7 @@ namespace service {
         }
     }
 
-    fn trim_end { text: []u8 } -> []u8 from text {
+    fn trim_end { text: []u8 } -> []u8 {
         let mut n = text.len
         while n > 0 and (text[n - 1] == '\n' or text[n - 1] == '\r' or text[n - 1] == ' ') { n = n - 1 }
         return text[..n]
@@ -647,7 +647,7 @@ namespace service {
     }
 
     // The text of `text`'s first element `name` (<name>...</name>); empty where there is none.
-    fn find_element { text: []u8, name: []u8 } -> []u8 from text {
+    fn find_element { text: []u8, name: []u8 } -> []u8 {
         let mut ob: [64]u8
         let mut cb: [64]u8
         let open = write_tag{ into = ob[..], name, closing = false }
@@ -707,7 +707,7 @@ namespace service {
     }
 
     // The argument after `name` among `args` (`--data`, `--port`), if there is one.
-    fn find_value { args: [][]u8, name: []u8 } -> ?[]u8 from args {
+    fn find_value { args: [][]u8, name: []u8 } -> ?[]u8 {
         for a at i in args { if a == name and i + 1 < args.len { return args[i + 1] } }
         return null
     }

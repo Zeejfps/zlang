@@ -196,7 +196,7 @@ namespace zultree2 {
     }
 
     // `path` without the separators at its end (but a root's: `/`, `C:/`).
-    fn trim_path_end { path: []u8 } -> []u8 from path {
+    fn trim_path_end { path: []u8 } -> []u8 {
         let mut n = path.len
         while n > 1 and is_separator{ c = path[n - 1] } and not (n == 3 and path[1] == ':') { n = n - 1 }
         return path[..n]
@@ -225,7 +225,7 @@ namespace zultree2 {
 
     // A repo's default name: its folder's (the last part of its path), or the path when it has
     // none (a root).
-    fn get_folder_name { path: []u8 } -> []u8 from path {
+    fn get_folder_name { path: []u8 } -> []u8 {
         let p = trim_path_end{ path }
         let mut start = p.len
         while start > 0 and not is_separator{ c = p[start - 1] } { start = start - 1 }
@@ -238,7 +238,7 @@ namespace zultree2 {
 
     // The branch `head` (a `.git/HEAD` file's text) is on: X of a `ref: refs/heads/X` line; null
     // when it is detached (an object's name), another kind of ref, or no such line.
-    fn read_head_branch { head: []u8 } -> ?[]u8 from head {
+    fn read_head_branch { head: []u8 } -> ?[]u8 {
         let text = trim{ text = head }
         let prefix: []u8 = "ref:"
         if text.len < prefix.len or text[..prefix.len] != prefix { return null }
@@ -253,7 +253,7 @@ namespace zultree2 {
     // The branch the repo at `path` is on, into `into` (read_head_branch of its `.git/HEAD`; where
     // `.git` is a file, a worktree's, of the HEAD in the folder its `gitdir:` line names), else
     // DEFAULT_BRANCH.
-    fn read_repo_branch { mut fs: Fs, path: []u8, into: []mut u8 } -> []u8 from into {
+    fn read_repo_branch { mut fs: Fs, path: []u8, into: []mut u8 } -> []u8 {
         let mut hb: [4096]u8
         let mut pb: [4096]u8
         let dir = trim_path_end{ path }
@@ -285,14 +285,14 @@ namespace zultree2 {
         return copy_branch{ into, name }
     }
 
-    fn copy_branch { into: []mut u8, name: []u8 } -> []u8 from into {
+    fn copy_branch { into: []mut u8, name: []u8 } -> []u8 {
         let n = @min(into.len, name.len)
         slice::copy(u8){ dst = into[..n], src = name[..n] }
         return into[..n]
     }
 
     // The first `into.len` bytes of the file at `path`; empty when it is no file or can't be read.
-    fn read_small_file { mut fs: Fs, path: []u8, into: []mut u8 } -> []u8 from into {
+    fn read_small_file { mut fs: Fs, path: []u8, into: []mut u8 } -> []u8 {
         let kind = fs::get_kind{ &fs, path } iferr { return into[..0] }
         if kind != fs::Kind::file { return into[..0] }
         let file = fs::open{ &fs, path, mode = fs::Mode::read } iferr { return into[..0] }

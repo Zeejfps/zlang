@@ -41,9 +41,11 @@ let p = try alloc::new(Point, arena::Arena){ realloc = arena::alloc, &heap, valu
   anything derived from it) where it outlives the local, nor pass it to a function that keeps
   it there. Put long-lived data in heap memory and keep pointers to it.
 - What a function keeps is its contract: `-> T from a` (its result may point into `a`), and
-  `item: T into list` (it may store `item` in `list`). Inferred from the body; written in an
-  api.ctx (`ctxc check --fix` writes it), and in a function type, where unwritten means it
-  keeps nothing: `lookup: &fn{ name: []u8 } -> ?*Model` takes a key in a local buffer.
+  `item: T into list` (it may store `item` in `list`). On a fn with a body it is inferred:
+  don't write it there, since a written one must match the body exactly and only adds edits.
+  Write it only in an api.ctx (`ctxc check --fix` writes it) and in a function type, where
+  unwritten means it keeps nothing: `lookup: &fn{ name: []u8 } -> ?*Model` takes a key in a
+  local buffer. An error at a conversion says which contract the type needs.
 - A `mut` field's keeps are in it too: `mut x: T into y` (what x holds, kept in y) and
   `mut x: T &into y` (x's place itself, or `&x.f`), `&into x` for x itself, after which the
   caller's local holds its own address. A store through a pointer x merely starts from

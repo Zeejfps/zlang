@@ -581,7 +581,7 @@ namespace desk {
     }
 
     // A project's name: the last folder of its path.
-    fn get_project_name { path: []u8 } -> []u8 from path {
+    fn get_project_name { path: []u8 } -> []u8 {
         let mut end = path.len
         while end > 0 and (path[end - 1] == '/' or path[end - 1] == '\\') { end = end - 1 }
         let mut start = end
@@ -590,7 +590,7 @@ namespace desk {
     }
 
     // A thread's title, or "New thread" before it has one.
-    fn get_thread_title { th: client::Thread, lang: l10n::Lang } -> []u8 from th {
+    fn get_thread_title { th: client::Thread, lang: l10n::Lang } -> []u8 {
         let title: []u8 = list::items{ list = th.title }
         return if title.len > 0 { title } else { tr::thread_untitled{ lang } }
     }
@@ -638,7 +638,7 @@ namespace desk {
     }
 
     // The draft of `thread`'s composer, made empty the first time.
-    fn find_draft { mut app: App, thread: ThreadRef } -> ?*mut Draft from app {
+    fn find_draft { mut app: App, thread: ThreadRef } -> ?*mut Draft {
         for &d in list::items{ list = app.drafts } { if not d.fresh and d.thread == thread { return &d } }
         let draft = make_draft{ thread, heap = app.heap }
         list::push{ list = &app.drafts, item = draft } iferr { return null }
@@ -1246,7 +1246,7 @@ namespace desk {
     }
 
     // `text` without spaces, tabs and line breaks at either end.
-    fn trim { text: []u8 } -> []u8 from text {
+    fn trim { text: []u8 } -> []u8 {
         let mut a: usize = 0
         let mut b = text.len
         while a < b and (text[a] == ' ' or text[a] == '\t' or text[a] == '\r' or text[a] == '\n') { a = a + 1 }

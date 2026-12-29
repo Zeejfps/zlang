@@ -108,7 +108,7 @@ namespace transcript {
 
     // What a tool's input says it does (the header): the first of its fields that names it, or a
     // file change's paths; empty for none.
-    fn find_summary { input: json::Raw, mut scratch: arena::Arena } -> []u8 from input and scratch {
+    fn find_summary { input: json::Raw, mut scratch: arena::Arena } -> []u8 {
         let mut reader = json::Reader{ input = input.text, .. }
         let first = json::read_token{ &reader } iferr { return "" }
         if first is begin_array {
@@ -128,7 +128,7 @@ namespace transcript {
 
     // The object the reader is at: the value of the first of its fields named one of `names`
     // that is a string, decoded; the rest of the object is read. Empty for none.
-    fn read_field { mut reader: json::Reader, mut scratch: arena::Arena, names: [][]u8 } -> ![]u8 from reader and scratch {
+    fn read_field { mut reader: json::Reader, mut scratch: arena::Arena, names: [][]u8 } -> ![]u8 {
         if not (try json::read_token{ &reader } is begin_object) { return "" }
         let mut found: []u8 = ""
         while true {

@@ -31,7 +31,7 @@ namespace pins_tests {
         _ = client::fail_pairing{ &value, link, job, failure, version = 0, why = "" }
     }
 
-    fn get_pin { app: desk::App, server: u32 } -> []u8 from app {
+    fn get_pin { app: desk::App, server: u32 } -> []u8 {
         let s = &list::items{ list = app.servers }[server]
         return s.pin[..s.pin_len]
     }
@@ -268,7 +268,7 @@ namespace pins_tests {
     }
 
     // `zultree://ADDRESS/pair?code=ABCDE-FGHJK&pin=PIN`, into `into`.
-    fn write_link { into: []mut u8, address: []u8, pin: []u8 } -> []u8 from into {
+    fn write_link { into: []mut u8, address: []u8, pin: []u8 } -> []u8 {
         let head: []u8 = "zultree://"
         let middle: []u8 = "/pair?code=ABCDE-FGHJK&pin="
         let mut n: usize = 0

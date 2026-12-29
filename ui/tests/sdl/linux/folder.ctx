@@ -153,7 +153,7 @@ fn ask_test_portal { mut folders: ui_sdl::Folders, at: usize, serial: u32 } {
     p.native.handle_len = ui_sdl::copy_whole{ into = p.native.handle[..], text = "/org/freedesktop/portal/desktop/request/1_42/uisdl_folder_1" }
 }
 
-fn read_test_message { hex: []u8, into: []mut u8 } -> ui_sdl::BusMessage from into {
+fn read_test_message { hex: []u8, into: []mut u8 } -> ui_sdl::BusMessage {
     return ui_sdl::read_bus_message{ bytes = read_hex{ hex, into } } ifnull ui_sdl::BusMessage{ .. }
 }
 

@@ -109,8 +109,9 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {   // what 
 - **`data: []mut u8` lets a function write the elements.** `mut data: []mut u8` is for replacing the slice itself.
 - **Text is `[]u8`.** A literal is one: `let s: []u8 = "hi"`. `==` compares contents. Print with `@fmt`, as above: `{}` takes numbers, bools,
   text and errors, `{:?}` anything.
-- **`from`, `into` and `fresh`** in a signature say what the function keeps of its arguments. Leave them out: the compiler
-  finds them. Only an `api.ctx` needs them, and `--fix` writes them there.
+- **`from`, `into` and `fresh`** in a signature say what the function keeps of its arguments. Never write them on a fn
+  with a body: the compiler infers them. Only an `api.ctx` (`--fix` writes them there) and a function type
+  (`&fn{ name: []u8 } -> ?*Model from ...`, where an error says what to write) need them.
 - **A local's address can't leave its function.** Allocate what lives on.
 - Keywords can't be names: `kind`, not `type`; `found`, not `match`.
 - A folder with an `api.ctx` shows the rest of the program only what that file declares. A function you add or change

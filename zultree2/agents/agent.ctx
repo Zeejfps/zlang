@@ -768,7 +768,7 @@ namespace agents {
     }
 
     // codex::Opening of a launch: what Codex's thread is opened with.
-    fn get_opening { launch: Launch } -> codex::Opening from launch {
+    fn get_opening { launch: Launch } -> codex::Opening {
         return codex::Opening{
             cwd = launch.cwd, model = launch.model, mode = launch.mode, session = launch.session,
             brief = if launch.brief.len > 0 { launch.brief } else { null },
@@ -1284,7 +1284,7 @@ namespace agents {
     }
 
     // The lines of `text`, each ending with a line feed, without it.
-    fn split_lines { text: []u8, mut scratch: arena::Arena } -> ![][]u8 from scratch and text {
+    fn split_lines { text: []u8, mut scratch: arena::Arena } -> ![][]u8 {
         let mut out = list::new([]u8){ realloc = arena::alloc, heap = &scratch }
         let mut from: usize = 0
         for c at i in text {

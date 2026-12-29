@@ -259,7 +259,7 @@ namespace gallery {
         return get_shown_markdown{ page, m }
     }
 
-    fn get_shown_markdown { page: MarkdownPage, m: MarkdownMemory } -> []u8 from m {
+    fn get_shown_markdown { page: MarkdownPage, m: MarkdownMemory } -> []u8 {
         if page.shown == MARKDOWN_CODE_SHOWN { return CODE_SAMPLE }
         if page.shown == MARKDOWN_STREAM_SHOWN { return list::items{ list = m.stream_text } }
         if page.shown == MARKDOWN_MEGABYTE_SHOWN { return list::items{ list = m.big } }

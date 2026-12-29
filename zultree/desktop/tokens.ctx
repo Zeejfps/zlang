@@ -66,7 +66,7 @@ namespace desk {
     }
 
     // tokens.json's path in `dir`, into `into`.
-    fn find_tokens_path { into: []mut u8, dir: []u8 } -> ![]u8 from into { return try join_path{ into, dir, name = TOKENS_FILE } }
+    fn find_tokens_path { into: []mut u8, dir: []u8 } -> ![]u8 { return try join_path{ into, dir, name = TOKENS_FILE } }
 
     // The tokens and pins in the app's folder `dir`, each given to the remembered server of its
     // address. A file that isn't there gives none; one there that can't be read, or a later

@@ -31,7 +31,7 @@ namespace image {
     }
 
     // The next n bytes.
-    fn read_gif_bytes { mut r: GifReader, n: usize } -> error(malformed)![]u8 from r {
+    fn read_gif_bytes { mut r: GifReader, n: usize } -> error(malformed)![]u8 {
         if r.bytes.len - r.at < n { return malformed{ why = "the GIF ends early" } }
         r.at = r.at + n
         return r.bytes[r.at - n..r.at]
@@ -47,7 +47,7 @@ namespace image {
     }
 
     // A colour table's bytes (3 a colour) when `flags` has one: 2^(size + 1) colours.
-    fn read_colour_table { mut r: GifReader, flags: u8 } -> error(malformed)![]u8 from r {
+    fn read_colour_table { mut r: GifReader, flags: u8 } -> error(malformed)![]u8 {
         if (flags & 0x80) == 0 { return r.bytes[0..0] }
         let count = @as(usize, 1) << ((flags & 7) + 1)
         return try read_gif_bytes{ &r, n = count * 3 }

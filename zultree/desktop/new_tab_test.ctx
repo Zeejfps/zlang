@@ -48,7 +48,7 @@ fn get_tab { app: desk::App } -> u64 { return list::items{ list = app.new_tabs }
 fn get_request { app: desk::App } -> u32 { return list::items{ list = app.new_tabs }[0].request }
 
 // The text of new tab `tab`'s editor ("" without one).
-fn get_tab_text { mut app: desk::App, tab: u64 } -> []u8 from app {
+fn get_tab_text { mut app: desk::App, tab: u64 } -> []u8 {
     let d = desk::find_tab_draft{ &app, tab } ifnull { return "" }
     return ui::get_edit_text{ edit = d.edit }
 }

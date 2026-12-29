@@ -332,7 +332,7 @@ namespace codex {
         return utf8::view{ b }.bytes
     }
 
-    fn make_thread_params { opening: Opening, resume: bool, config: ?Config } -> ThreadParams from opening and config {
+    fn make_thread_params { opening: Opening, resume: bool, config: ?Config } -> ThreadParams {
         return ThreadParams{
             threadId = if resume { opening.session } else { null },
             cwd = opening.cwd,
@@ -544,14 +544,14 @@ namespace codex {
     // A message whose params or result aren't what its method gives.
     error bad_message
 
-    fn read_params(T) { params: json::Raw, mut scratch: arena::Arena, read: Read(T) } -> !T from params and scratch {
+    fn read_params(T) { params: json::Raw, mut scratch: arena::Arena, read: Read(T) } -> !T {
         let mut reader = json::Reader{ input = params.text, .. }
         return read{ &reader, heap = &scratch, realloc = arena::alloc } iferr { bad_message }
     }
 
     // A request's id as the run keeps it: a string's text (the run's ids are their method,
     // and a number after a colon), or a number as it is written.
-    fn id_key { id: json::Raw } -> []u8 from id {
+    fn id_key { id: json::Raw } -> []u8 {
         if id.text.len >= 2 and id.text[0] == '"' { return id.text[1..id.text.len - 1] }
         return id.text
     }
@@ -616,7 +616,7 @@ namespace codex {
     }
 
     // The models Codex lists that it doesn't hide.
-    fn make_models { data: []ModelInfo, mut scratch: arena::Arena } -> ![]agents::Model from data and scratch {
+    fn make_models { data: []ModelInfo, mut scratch: arena::Arena } -> ![]agents::Model {
         let mut out = list::new(agents::Model){ realloc = arena::alloc, heap = &scratch }
         for m in data {
             if m.hidden { continue }
@@ -719,7 +719,7 @@ namespace codex {
 
     // The files of a fileChange item's changes (an array of {path, kind, ...}), a rename's new path
     // after its old.
-    fn read_paths { changes: json::Raw, mut scratch: arena::Arena } -> ![][]u8 from changes and scratch {
+    fn read_paths { changes: json::Raw, mut scratch: arena::Arena } -> ![][]u8 {
         let mut out = list::new([]u8){ realloc = arena::alloc, heap = &scratch }
         let mut reader = json::Reader{ input = changes.text, .. }
         if not (try json::read_token{ &reader } is begin_array) { return try list::take{ list = &out } }
@@ -732,7 +732,7 @@ namespace codex {
     }
 
     // An elicitation's `_meta`: the MCP tool it is for, and the tool's input (none if it has none).
-    fn read_meta { params: json::Raw, mut scratch: arena::Arena } -> !ElicitationMeta from params and scratch {
+    fn read_meta { params: json::Raw, mut scratch: arena::Arena } -> !ElicitationMeta {
         let mut reader = json::Reader{ input = params.text, .. }
         let empty = ElicitationMeta{ tool_name = null, tool_params = null }
         if not (try json::read_token{ &reader } is begin_object) { return empty }
@@ -905,7 +905,7 @@ namespace codex {
     // A tool's name, kind and input, for its `tool_started`.
     struct ToolStart { name: []u8, kind: agents::ToolKind, input: json::Raw }
 
-    fn make_tool_start { item: Item, mut scratch: arena::Arena } -> !?ToolStart from item and scratch {
+    fn make_tool_start { item: Item, mut scratch: arena::Arena } -> !?ToolStart {
         match item {
             commandExecution{ command, cwd } => {
                 let mut writer = json::new_writer{ realloc = arena::alloc, heap = &scratch }
@@ -938,7 +938,7 @@ namespace codex {
         }
     }
 
-    fn id_of { item: Item } -> []u8 from item {
+    fn id_of { item: Item } -> []u8 {
         return match item {
             agentMessage{ id } => id,
             reasoning{ id } => id,
@@ -1005,7 +1005,7 @@ namespace codex {
 
     // A tool's `tool_ended`: a command's output and exit code, a file change's status, an MCP
     // tool's result or error; failed unless it completed (with exit code 0, for a command).
-    fn make_tool_end { item: Item, number: u32, mut scratch: arena::Arena } -> !agents::Event from item and scratch {
+    fn make_tool_end { item: Item, number: u32, mut scratch: arena::Arena } -> !agents::Event {
         match item {
             commandExecution{ status, aggregatedOutput, exitCode } => {
                 let mut writer = json::new_writer{ realloc = arena::alloc, heap = &scratch }

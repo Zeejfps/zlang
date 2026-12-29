@@ -525,7 +525,7 @@ namespace ui_sdl {
     // read as another option), into `text`; the words' slices. Null when they do not fit.
     struct ZenityArgs { words: [ZENITY_ARGS_MOST][]u8, count: usize }
 
-    fn list_zenity_args { title: []u8, start: []u8, text: []mut u8 } -> ?ZenityArgs from text {
+    fn list_zenity_args { title: []u8, start: []u8, text: []mut u8 } -> ?ZenityArgs {
         let mut used: usize = 0
         let mut args = ZenityArgs{ words = [""; ZENITY_ARGS_MOST], count = 0 }
         let parts: [4][]u8 = ["zenity", "--file-selection", "--directory", "--title="]
@@ -652,7 +652,7 @@ namespace ui_sdl {
 
     // zenity's answer from its output: the line without the one line feed zenity ends it with;
     // every other byte is the folder's name's own.
-    fn take_zenity_line { output: []u8 } -> []u8 from output {
+    fn take_zenity_line { output: []u8 } -> []u8 {
         if output.len > 0 and output[output.len - 1] == '\n' { return output[..output.len - 1] }
         return output
     }

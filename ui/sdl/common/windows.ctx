@@ -420,7 +420,7 @@ namespace ui_sdl {
 
     // ---- monitors
 
-    fn get_monitors { mut host: Host } -> []Monitor from &host { return host.monitors[..host.monitor_count] }
+    fn get_monitors { mut host: Host } -> []Monitor { return host.monitors[..host.monitor_count] }
 
     // Lists the monitors as SDL has them now (at most MAX_MONITORS): the main one is the one at the
     // desktop's origin.

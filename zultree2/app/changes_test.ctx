@@ -13,7 +13,7 @@ use std::{Fs, Mem, Test, fs, heap, json, list, map, test}
 namespace changes_tests {
     const REPO_PATH: []u8 = "C:/nowhere/shop"
 
-    fn make_dir { mut t: Test, mut fs: Fs, name: []u8, into: []mut u8 } -> ![]u8 from into {
+    fn make_dir { mut t: Test, mut fs: Fs, name: []u8, into: []mut u8 } -> ![]u8 {
         let dir = try store::join_path{ into, dir = test::dir{ &t }, name }
         clean_dir{ &fs, dir }
         try fs::make_dir{ &fs, path = dir }
@@ -40,9 +40,9 @@ namespace changes_tests {
         return Units{ a, b, bare }
     }
 
-    fn get_dir { job: *zultree2::ReadJob } -> []u8 from job { return job.dir[..job.dir_len] }
-    fn get_base { job: *zultree2::ReadJob } -> []u8 from job { return job.base[..job.base_len] }
-    fn get_path { job: *zultree2::ReadJob } -> []u8 from job { return job.path[..job.path_len] }
+    fn get_dir { job: *zultree2::ReadJob } -> []u8 { return job.dir[..job.dir_len] }
+    fn get_base { job: *zultree2::ReadJob } -> []u8 { return job.base[..job.base_len] }
+    fn get_path { job: *zultree2::ReadJob } -> []u8 { return job.path[..job.path_len] }
 
     // The read wanted of kind `at` handed over as `version`; whether one was to give.
     fn give_read { mut app: zultree2::App, at: usize, version: u32 } -> bool {
@@ -185,8 +185,8 @@ namespace changes_tests {
         return true
     }
 
-    fn get_repo { job: *zultree2::ReadJob } -> []u8 from job { return job.repo[..job.repo_len] }
-    fn get_branch { job: *zultree2::ReadJob } -> []u8 from job { return job.branch[..job.branch_len] }
+    fn get_repo { job: *zultree2::ReadJob } -> []u8 { return job.repo[..job.repo_len] }
+    fn get_branch { job: *zultree2::ReadJob } -> []u8 { return job.branch[..job.branch_len] }
 
     // Each diff asked has its number: the answer to one asked before the last is dropped, even of
     // the same file in the same list; the answer taken is read into a doc of its own, never added

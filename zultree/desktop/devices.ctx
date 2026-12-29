@@ -542,7 +542,7 @@ namespace desk {
     }
 
     // The host of HOST:PORT (an IPv6 one without its brackets).
-    fn get_address_host { address: []u8 } -> []u8 from address {
+    fn get_address_host { address: []u8 } -> []u8 {
         let mut end = address.len
         while end > 0 and address[end - 1] != ':' { end = end - 1 }
         if end == 0 { return address }

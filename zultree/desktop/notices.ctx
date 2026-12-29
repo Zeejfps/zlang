@@ -178,7 +178,7 @@ namespace desk {
     // `text` (emptied first). Null when the thread is not listed (gone since).
     struct NoticeText { title: []u8, body: []u8 }
 
-    fn write_notice_text { app: App, wanted: WantedNotice, lang: l10n::Lang, mut text: utf8::Builder(heap::Heap) } -> ?NoticeText from app and text {
+    fn write_notice_text { app: App, wanted: WantedNotice, lang: l10n::Lang, mut text: utf8::Builder(heap::Heap) } -> ?NoticeText {
         let th = find_thread{ app, thread = wanted.thread } ifnull { return null }
         let title = get_thread_title{ th, lang }
         list::clear{ list = &text.bytes }

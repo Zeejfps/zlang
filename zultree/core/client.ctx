@@ -715,7 +715,7 @@ namespace client {
     }
 
     // The project's todo list, as the client has it; null for a project it doesn't follow.
-    fn find_todos { client: Client, project: u32 } -> ?*mut ProjectTodos from client {
+    fn find_todos { client: Client, project: u32 } -> ?*mut ProjectTodos {
         for &p in list::items{ list = client.todos } { if p.project == project { return &p } }
         return null
     }
@@ -1151,7 +1151,7 @@ namespace client {
     }
 
     // The project's role `id`, as the client has it; null for none.
-    fn find_role { client: Client, project: u32, id: u64 } -> ?*mut Role from client {
+    fn find_role { client: Client, project: u32, id: u64 } -> ?*mut Role {
         for &r in list::items{ list = client.roles } { if r.project == project and r.id == id { return &r } }
         return null
     }
@@ -1293,7 +1293,7 @@ namespace client {
 
     // The model `agent` runs unless told, by its id, as the server last said it: empty where it
     // isn't known.
-    fn get_default_model { client: Client, agent: proto::Agent } -> []u8 from client {
+    fn get_default_model { client: Client, agent: proto::Agent } -> []u8 {
         if agent == proto::Agent::claude { return list::items{ list = client.claude_default } }
         if agent == proto::Agent::codex { return list::items{ list = client.codex_default } }
         return ""
@@ -1318,13 +1318,13 @@ namespace client {
         return null
     }
 
-    fn find_transcript { client: Client, thread: u64 } -> ?*mut Transcript from client {
+    fn find_transcript { client: Client, thread: u64 } -> ?*mut Transcript {
         for &t in list::items{ list = client.transcripts } { if t.thread == thread { return &t } }
         return null
     }
 
     // The transcript's last entry of `kind` for `item` that isn't whole.
-    fn find_open { entries: list::List(Entry, heap::Heap), kind: Kind, item: u32 } -> ?*mut Entry from entries {
+    fn find_open { entries: list::List(Entry, heap::Heap), kind: Kind, item: u32 } -> ?*mut Entry {
         let items = list::items{ list = entries }
         let mut i = items.len
         while i > 0 {
@@ -1474,7 +1474,7 @@ namespace client {
     }
 
     // A program's name in a path: after its last `/` or `\`, without `.exe`.
-    fn get_program_name { path: []u8 } -> []u8 from path {
+    fn get_program_name { path: []u8 } -> []u8 {
         let mut from: usize = 0
         for c at i in path { if c == '/' or c == '\\' { from = i + 1 } }
         let name = path[from..]
@@ -2050,7 +2050,7 @@ namespace client {
     }
 
     // The transcript's start of turn `turn`.
-    fn find_turn_start { entries: list::List(Entry, heap::Heap), turn: u32 } -> ?*mut Entry from entries {
+    fn find_turn_start { entries: list::List(Entry, heap::Heap), turn: u32 } -> ?*mut Entry {
         let items = list::items{ list = entries }
         let mut i = items.len
         while i > 0 {
@@ -2261,7 +2261,7 @@ namespace client {
 
     // The running tool call of agent `agent` an approval asks for: the one whose id is `call`;
     // where it names none, the agent's one running call named `tool` (none where it has several).
-    fn find_asked_call { entries: list::List(Entry, heap::Heap), agent: u32, call: ?[]u8, tool: []u8 } -> ?*mut Tool from entries {
+    fn find_asked_call { entries: list::List(Entry, heap::Heap), agent: u32, call: ?[]u8, tool: []u8 } -> ?*mut Tool {
         let mut found: ?*mut Tool = null
         for e in list::items{ list = entries } {
             if e.kind != Kind::tool or e.whole or e.agent != agent { continue }
@@ -2297,7 +2297,7 @@ namespace client {
     }
 
     // The transcript's entry of approval `approval`.
-    fn find_approval { entries: list::List(Entry, heap::Heap), approval: u32 } -> ?*mut Entry from entries {
+    fn find_approval { entries: list::List(Entry, heap::Heap), approval: u32 } -> ?*mut Entry {
         let items = list::items{ list = entries }
         let mut i = items.len
         while i > 0 {
@@ -2396,7 +2396,7 @@ namespace client {
     }
 
     // The transcript's last entry of turn `turn`'s end.
-    fn find_turn_end { entries: list::List(Entry, heap::Heap), turn: u32 } -> ?*mut Entry from entries {
+    fn find_turn_end { entries: list::List(Entry, heap::Heap), turn: u32 } -> ?*mut Entry {
         let items = list::items{ list = entries }
         let mut i = items.len
         while i > 0 {
@@ -2763,7 +2763,7 @@ namespace client {
     }
 
     // The diff asked for of the changes' file `file`, if one was.
-    fn find_diff { changes: Changes, file: u32 } -> ?*mut Diff from changes {
+    fn find_diff { changes: Changes, file: u32 } -> ?*mut Diff {
         for &d in list::items{ list = changes.diffs } { if d.file == file { return &d } }
         return null
     }
@@ -2924,7 +2924,7 @@ namespace client {
     }
 
     // The picture asked for of the thread named `name`, if it was.
-    fn find_fetched { client: Client, thread: u64, name: []u8 } -> ?*mut Fetched from client {
+    fn find_fetched { client: Client, thread: u64, name: []u8 } -> ?*mut Fetched {
         for &f in list::items{ list = client.fetched } { if f.thread == thread and f.name[..f.name_len] == name { return &f } }
         return null
     }

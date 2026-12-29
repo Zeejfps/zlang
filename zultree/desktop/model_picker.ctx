@@ -44,14 +44,14 @@ namespace desk {
     fn count_model_items { items: ModelItems } -> usize { return items.ends.len / 2 }
 
     // Piece `k` of the items' text (item k / 2's id, then its words).
-    fn get_model_piece { items: ModelItems, k: usize } -> []u8 from items {
+    fn get_model_piece { items: ModelItems, k: usize } -> []u8 {
         let ends = list::items{ list = items.ends }
         let from = if k == 0 { 0 } else { ends[k - 1] }
         return list::items{ list = items.text }[from..ends[k]]
     }
 
-    fn get_model_id { items: ModelItems, i: usize } -> []u8 from items { return get_model_piece{ items, k = 2 * i } }
-    fn get_model_label { items: ModelItems, i: usize } -> []u8 from items { return get_model_piece{ items, k = 2 * i + 1 } }
+    fn get_model_id { items: ModelItems, i: usize } -> []u8 { return get_model_piece{ items, k = 2 * i } }
+    fn get_model_label { items: ModelItems, i: usize } -> []u8 { return get_model_piece{ items, k = 2 * i + 1 } }
 
     // The picker's items for `program` (null: none, Default alone) of `server`'s, `model` the one
     // set (""; Default), before Other…: Default, the program's models, `model` where it isn't

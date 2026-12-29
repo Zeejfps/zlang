@@ -38,7 +38,7 @@ namespace client {
     // The server's program: `given`, else zultree-server (zultree-server.exe on Windows) in this
     // program's folder if it is there, else that name alone, which the system looks for on PATH.
     // In `into`.
-    fn find_server_exe { mut proc: Proc, mut fs: Fs, given: ?[]u8, into: []mut u8 } -> []u8 from given and into {
+    fn find_server_exe { mut proc: Proc, mut fs: Fs, given: ?[]u8, into: []mut u8 } -> []u8 {
         if let g = given { return g }
         let name: []u8 = if proc::os{ &proc } == std::Os::windows { "zultree-server.exe" } else { "zultree-server" }
         let me = proc::exe_path{ &proc }
@@ -59,7 +59,7 @@ namespace client {
     // or none: the server itself) on the data folder `data` and the port `port` (its digits), then
     // `more` (the server's own options), into `into`: how many arguments. too_many_args where
     // they don't fit.
-    fn write_start_argv { exe: []u8 into into, verb: [][]u8 into into, data: []u8 into into, port: []u8 into into, more: [][]u8 into into, mut into: [START_ARGS_MOST][]u8 } -> !usize {
+    fn write_start_argv { exe: []u8, verb: [][]u8, data: []u8, port: []u8, more: [][]u8, mut into: [START_ARGS_MOST][]u8 } -> !usize {
         if 1 + verb.len + 4 + more.len > into.len { return too_many_args }
         let mut n: usize = 0
         into[n] = exe

@@ -19,7 +19,7 @@ namespace serverw {
 
     // zultree-server (zultree-server.exe on Windows) in the folder of `exe`, this program's
     // path, into `into`; null where `exe` has no folder or the path doesn't fit.
-    fn find_server { exe: []u8, windows: bool, into: []mut u8 } -> ?[]u8 from into {
+    fn find_server { exe: []u8, windows: bool, into: []mut u8 } -> ?[]u8 {
         let name: []u8 = if windows { "zultree-server.exe" } else { "zultree-server" }
         let mut dir = exe.len
         while dir > 0 and exe[dir - 1] != '/' and exe[dir - 1] != '\\' { dir = dir - 1 }
@@ -49,13 +49,13 @@ namespace serverw {
     // the rest; else `beside` (find_server's) and all of `args`.
     struct Command { server: []u8, rest: [][]u8 }
 
-    fn split_server { args: [][]u8, beside: []u8 } -> Command from args and beside {
+    fn split_server { args: [][]u8, beside: []u8 } -> Command {
         if args.len >= 2 and args[0] == "--server" { return Command{ server = args[1], rest = args[2..] } }
         return Command{ server = beside, rest = args }
     }
 
     // The data folder `--data` gives among `args`, if it gives one.
-    fn find_data { args: [][]u8 } -> ?[]u8 from args {
+    fn find_data { args: [][]u8 } -> ?[]u8 {
         for a at i in args { if a == "--data" and i + 1 < args.len { return args[i + 1] } }
         return null
     }

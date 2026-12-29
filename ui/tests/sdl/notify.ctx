@@ -14,7 +14,7 @@ fn read_hex_digit { c: u8 } -> u8 {
 }
 
 // Lowercase hex as bytes, into `into`.
-fn read_hex { hex: []u8, into: []mut u8 } -> []u8 from into {
+fn read_hex { hex: []u8, into: []mut u8 } -> []u8 {
     let n = hex.len / 2
     for i in 0..n { into[i] = read_hex_digit{ c = hex[2 * i] } * 16 + read_hex_digit{ c = hex[2 * i + 1] } }
     return into[..n]

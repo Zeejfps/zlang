@@ -245,7 +245,7 @@ namespace servers_tests {
         return app
     }
 
-    fn get_token { app: desk::App, server: u32 } -> []u8 from app {
+    fn get_token { app: desk::App, server: u32 } -> []u8 {
         let s = &list::items{ list = app.servers }[server]
         return s.token[..s.token_len]
     }

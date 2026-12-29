@@ -134,7 +134,7 @@ namespace idle_tests {
     }
 
     // The programs: fakeagent replaying `recording`, as both agents.
-    fn make_programs { command: [][]u8, stop_ns: u64, idle_ns: u64 } -> agent::Programs from command {
+    fn make_programs { command: [][]u8, stop_ns: u64, idle_ns: u64 } -> agent::Programs {
         return agent::Programs{ claude = command, codex = command, stop_ns, retry_ns = SECOND / 20, idle_ns, data = "", .. }
     }
 
@@ -159,7 +159,7 @@ namespace idle_tests {
     }
 
     // The line of `text` that the `k`th `part` (from 0) is on; empty without one.
-    fn line_of { text: []u8, part: []u8, k: u32 } -> []u8 from text {
+    fn line_of { text: []u8, part: []u8, k: u32 } -> []u8 {
         if part.len > text.len { return text[..0] }
         let mut seen: u32 = 0
         for i in 0..text.len - part.len + 1 {

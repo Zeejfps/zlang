@@ -14,7 +14,7 @@ namespace approval_tests {
     const SECOND: u64 = 1000000000
     const ECHO: []u8 = "{\"dir\": \"meta\", \"line\": \"{\\\"echo\\\": 1}\"}\n"
 
-    fn new_ask { kind: proto::ApprovalKind, tool: []u8, summary: []u8, paths: [][]u8 } -> approval::Ask from tool and summary and paths {
+    fn new_ask { kind: proto::ApprovalKind, tool: []u8, summary: []u8, paths: [][]u8 } -> approval::Ask {
         return approval::Ask{ kind, tool, summary, input = json::Raw{ text = "{}" }, paths, request = "r", reply = approval::Reply::claude_tool, rule = true, call = "", .. }
     }
 
@@ -185,7 +185,7 @@ namespace approval_tests {
     // empty), echo first. What it needs to be run, undone, and read after.
     struct Fake { thread: u64, dir: []u8, file: []u8 }
 
-    fn make_fake { mut t: Test, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub) &into hub, mut db: utf8::Builder(heap::Heap), mut fb: utf8::Builder(heap::Heap), name: []u8, kind: proto::Agent, mode: proto::Mode, recording: []u8, fixture: []u8 } -> !?Fake from db and fb and &hub {
+    fn make_fake { mut t: Test, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), mut db: utf8::Builder(heap::Heap), mut fb: utf8::Builder(heap::Heap), name: []u8, kind: proto::Agent, mode: proto::Mode, recording: []u8, fixture: []u8 } -> !?Fake {
         let program = test::program{ &t, name = "fakeagent" } ifnull {
             test::skip{ &t, why = "run through ctxc test, which builds fakeagent" }
             return null
@@ -227,7 +227,7 @@ namespace approval_tests {
     }
 
     // The agents' programs: `command`, fakeagent and its recording, for both.
-    fn make_programs { command: [][]u8 } -> agent::Programs from command {
+    fn make_programs { command: [][]u8 } -> agent::Programs {
         return agent::Programs{ claude = command, codex = command, stop_ns = SECOND, retry_ns = SECOND / 20, .. }
     }
 
@@ -1494,7 +1494,7 @@ namespace approval_tests {
         @expect(&t, sync::with{ guarded = &hub, run = count_rules{ thread = id, _ } } == 0)
     }
 
-    fn new_command { request: []u8, command: []u8 } -> approval::Ask from request and command {
+    fn new_command { request: []u8, command: []u8 } -> approval::Ask {
         return approval::Ask{ kind = proto::ApprovalKind::command, tool = "Bash", summary = command, input = json::Raw{ text = "{}" }, paths = slice::empty([]u8){}, request, reply = approval::Reply::claude_tool, rule = true, call = "", .. }
     }
 

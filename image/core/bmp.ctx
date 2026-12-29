@@ -69,7 +69,7 @@ namespace image {
 
     // Reads the info header at `bytes`' start. `pixels_at` is where the pixels start, counted from
     // the info header, for a file; null for a DIB, whose pixels follow its colour table.
-    fn read_dib { bytes: []u8, pixels_at: ?usize, limits: Limits } -> error(malformed, unsupported, too_large)!Dib from bytes {
+    fn read_dib { bytes: []u8, pixels_at: ?usize, limits: Limits } -> error(malformed, unsupported, too_large)!Dib {
         if bytes.len < 4 { return malformed{ why = "a BMP header cut short" } }
         let size = @as(usize, read_le32{ b = bytes, at = 0 })
         if size != 12 and size != 16 and size != 40 and size != 52 and size != 56 and size != 64 and size != 108 and size != 124 {

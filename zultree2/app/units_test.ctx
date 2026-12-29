@@ -17,7 +17,7 @@ namespace units_tests {
     }
 
     // A folder of the test's own beside this file, `name`, emptied of what a run before left.
-    fn make_dir { mut t: Test, mut fs: Fs, name: []u8, into: []mut u8 } -> ![]u8 from into {
+    fn make_dir { mut t: Test, mut fs: Fs, name: []u8, into: []mut u8 } -> ![]u8 {
         let dir = try store::join_path{ into, dir = test::dir{ &t }, name }
         clean_dir{ &fs, dir }
         try fs::make_dir{ &fs, path = dir }
@@ -33,7 +33,7 @@ namespace units_tests {
         _ = fs::remove_dir{ &fs, path = dir } iferr {}
     }
 
-    fn get_rows { panel: zultree2::UnitsPanel } -> []zultree2::UnitRow from panel {
+    fn get_rows { panel: zultree2::UnitsPanel } -> []zultree2::UnitRow {
         return list::items{ list = panel.rows }
     }
 

@@ -70,7 +70,7 @@ fn refuse_to_color { info: []u8, line: []u8, state: ui::CodeState, put: &fn{ spa
 }
 
 // The roles of a code line's kept spans, in order.
-fn get_line_roles { m: Md, line: ui_md::Line } -> []ui::CodeSpan from m {
+fn get_line_roles { m: Md, line: ui_md::Line } -> []ui::CodeSpan {
     if line.color == ui_md::NONE { return list::items{ list = m.doc.code_spans }[..0] }
     let c = list::items{ list = m.doc.colorings }[line.color]
     return list::items{ list = m.doc.code_spans }[c.span_lo..c.span_hi]

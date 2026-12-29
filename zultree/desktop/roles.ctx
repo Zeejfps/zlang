@@ -1269,7 +1269,7 @@ namespace desk {
     // `text`'s lines, each with its line feed (and a carriage return before one), so two lines
     // that differ only there differ: a last line without a line feed is a line too, an empty text
     // none.
-    fn split_lines { text: []u8 into into, mut into: list::List([]u8, heap::Heap) } -> ! {
+    fn split_lines { text: []u8, mut into: list::List([]u8, heap::Heap) } -> ! {
         let mut from: usize = 0
         for i in 0..text.len {
             if text[i] != '\n' { continue }

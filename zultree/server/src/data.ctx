@@ -17,7 +17,7 @@ namespace data {
     error too_long
 
     // dir, a separator, then name, written into `into`.
-    fn join { into: []mut u8, dir: []u8, name: []u8 } -> ![]u8 from into {
+    fn join { into: []mut u8, dir: []u8, name: []u8 } -> ![]u8 {
         let n = dir.len + 1 + name.len
         if n > into.len { return too_long }
         slice::copy(u8){ dst = into[..dir.len], src = dir }

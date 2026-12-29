@@ -101,9 +101,9 @@ namespace pool_tests {
         return r
     }
 
-    fn get_job_path { app: *zultree2::App } -> []u8 from app { return app.work.job.path[..app.work.job.path_len] }
-    fn get_pool_path { app: *zultree2::App } -> []u8 from app { return app.work.pool_job.path[..app.work.pool_job.path_len] }
-    fn get_job_ref { app: *zultree2::App } -> []u8 from app { return app.work.job.ref[..app.work.job.ref_len] }
+    fn get_job_path { app: *zultree2::App } -> []u8 { return app.work.job.path[..app.work.job.path_len] }
+    fn get_pool_path { app: *zultree2::App } -> []u8 { return app.work.pool_job.path[..app.work.pool_job.path_len] }
+    fn get_job_ref { app: *zultree2::App } -> []u8 { return app.work.job.ref[..app.work.job.ref_len] }
 
     // Whether `path` ends with `end`.
     fn ends_with { path: []u8, end: []u8 } -> bool { return path.len >= end.len and path[path.len - end.len..] == end }

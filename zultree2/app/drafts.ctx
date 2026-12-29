@@ -23,7 +23,7 @@ namespace zultree2 {
     }
 
     // `unit`'s draft, read from its file the first time (none there: empty); null without memory.
-    fn find_draft { mut fs: Fs, mut app: App, unit: u64 } -> ?*mut Draft from app {
+    fn find_draft { mut fs: Fs, mut app: App, unit: u64 } -> ?*mut Draft {
         for &d in list::items{ list = app.drafts } { if d.unit == unit { return &d } }
         let mut d = Draft{ unit, edit = ui::make_text_edit{ heap = app.heap }, kept = list::new(u8){ realloc = heap::alloc, heap = app.heap }, .. }
         let mut pb: [PATH_MOST]u8

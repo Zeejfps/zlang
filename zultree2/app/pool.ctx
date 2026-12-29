@@ -53,12 +53,12 @@ namespace zultree2 {
     // ---- slots and folders
 
     // Slot `n`'s folder in the pool of the repo at `repo_path`, `<repo>.pool/<N>`, into `into`.
-    fn write_slot_path { repo_path: []u8, n: u32, into: []mut u8 } -> []u8 from into {
+    fn write_slot_path { repo_path: []u8, n: u32, into: []mut u8 } -> []u8 {
         return write_text{ into, text = @fmt("{}.pool/{}", trim_path_end{ path = repo_path }, n) }
     }
 
     // The folder `u`'s work is in: its slot's, or its legacy worktree's; empty for none.
-    fn get_unit_folder { app: *App, u: store::Unit } -> []u8 from app and u {
+    fn get_unit_folder { app: *App, u: store::Unit } -> []u8 {
         if u.slot != 0 {
             let s = store::find_slot{ store = app.store, repo = u.repo, n = u.slot } ifnull { return "" }
             return s.path

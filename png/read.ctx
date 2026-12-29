@@ -258,7 +258,7 @@ namespace png {
     // the peak is the filtered rows and the picture, at most 3 + 4 bytes a pixel (RGB at 8 bits)
     // and a byte a row. Where the IDAT chunks are too few bytes to inflate to the rows, nothing
     // is allocated.
-    fn decode_as(S) { realloc: alloc::Fn(S), mut heap: S, bytes: []u8, c: Chunks, format: Format } -> error(malformed, unsupported, alloc::out_of_memory)!Decoded from heap {
+    fn decode_as(S) { realloc: alloc::Fn(S), mut heap: S, bytes: []u8, c: Chunks, format: Format } -> error(malformed, unsupported, alloc::out_of_memory)!Decoded {
         let h = c.header
         let size = count_filtered_size{ h }
         // Deflate makes at most 258 bytes of 2 bits: 1032 a byte.
