@@ -69,6 +69,36 @@ namespace work_tests {
 
     fn has_reports { count: usize, work: *work::Work } -> bool { return work.reports.len >= count }
 
+    // What a discard tells of comes before its report, by the places of its paths, and says how far it is.
+    #test
+    fn a_discard_lands_before_it_ends { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-lands" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
+        try scene::commit{ &proc, &fs, &t, &s, path = "b.txt", bytes = "one\n", message = "second" }
+        for path in ["a.txt", "b.txt"] { try scene::write{ &fs, &s, path, bytes = "two\n" } }
+        let mut work = try work::make{ &proc, &threads, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let woken = try sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, group = &crew, wake = work::ring{ bell = woken, _ } }
+        try work::list_repo{ &work, repo = 1, path = s.dir, under = 0 }
+        let ticket = try act{ &work, repo = 1, action = work::Action::discard{ paths = ["none", "b.txt", "a.txt"] } }
+        @require(&t, try wait_until{ &threads, &clock, &work, woken, check = has_landed{ _ } })
+        let landed = work::take_landed{ &work } ifnull { return }
+        @expect(&t, landed.ticket == ticket and landed.repo == 1 and landed.which.len == 2 and landed.which[0] == 1 and landed.which[1] == 2)
+        if let state = work::get_state{ work, repo = 1 } { if let r = state.running { if let p = r.progress { @expect(&t, p.done == 2 and p.total == 3 and p.percent == 66) } } }
+        work::free_landed{ heap = &h, landed }
+        @require(&t, try wait_until{ &threads, &clock, &work, woken, check = has_reports{ count = 1, _ } })
+        let mut report = work::take_report{ &work } ifnull { return }
+        @expect(&t, report.ticket == ticket and report.outcome is discarded{ how == git::Discarded::done } and work::take_landed{ &work } == null)
+        work::free_report{ &report }
+        work::quit{ &work, &threads, &clock, group = &crew }
+        work::free{ &work }
+    }
+
+    fn has_landed { work: *work::Work } -> bool { return work.landed.len > 0 }
+
     fn is_running { repo: u64, work: *work::Work } -> bool {
         let state = work::get_state{ work = work.*, repo } ifnull { return false }
         return state.running != null

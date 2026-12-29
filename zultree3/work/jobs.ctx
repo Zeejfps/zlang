@@ -140,6 +140,7 @@ namespace work {
         answer{ answer: Answer },
         diff{ file: u32, read: ?*mut ReadDiff, given: GivenDiff },     // `read` null: it is as the view has it
         progress{ progress: git::Progress },
+        landed{ which: []mut u32 },             // of a discard's paths, those that are done
         ended{ outcome: Outcome, words: git::Text, lock: git::Text, aside: ?git::Oid, left_over: git::Text },
         gone{ which: []mut bool },              // of a look's paths
         accounts{ accounts: git::Accounts },
@@ -225,6 +226,7 @@ namespace work {
                 git::free_accounts{ accounts = &own }
             }
             gone{ which } => { _ = std::alloc::resize(bool, heap::Heap){ realloc = heap::alloc, heap, mem = which, count = 0 } iferr {} }
+            landed{ which } => { _ = std::alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap, mem = which, count = 0 } iferr {} }
             not_found | progress | watching | changed | watch_over | back => {}
         }
     }

@@ -1,4 +1,4 @@
-use std::{Fs, Mem, Proc, Test, fs, heap, list, proc, test}
+use std::{Fs, Mem, Proc, Test, fs, heap, list, map, proc, test}
 
 namespace trash_tests {
     fn is_windows { mut proc: Proc } -> bool { return proc::os{ &proc } == std::Os::windows }
@@ -130,9 +130,40 @@ namespace trash_tests {
         @expect(&t, not kept)
     }
 
-    fn has_piece { pieces: list::List(trash::Piece, heap::Heap), root: []u8, name: []u8, folded: bool } -> bool {
-        for p in list::items{ list = pieces } { if p.path.len == root.len + 1 + name.len and p.path[root.len + 1..] == name { return p.folded == folded } }
+    fn has_piece { pieces: trash::Pieces, root: []u8, name: []u8, kind: trash::PieceKind } -> bool {
+        for p in list::items{ list = pieces.all } { if p.path.len == root.len + 1 + name.len and p.path[root.len + 1..] == name { return p.kind == kind } }
         return false
+    }
+
+    fn note_gone { mut told: list::List(u32, heap::Heap), gone: []u32 } { for i in gone { try! list::push{ list = &told, item = i } } }
+
+    // A folder too large for one wave is several, where its parts are large too, and no longer there once they are gone.
+    #test
+    fn cuts_large_folders { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let cases: [_]trash::Whole = [
+            trash::Whole{ folder = true, files = 100000, folders = 5, loose = 10, .. },
+            trash::Whole{ folder = true, files = 90000, folders = 3, .. },
+            trash::Whole{ folder = true, files = 9000, folders = 1, .. },         // one wave
+            trash::Whole{ folder = true, files = 60000, folders = 500, .. },      // of very small parts
+            trash::Whole{ folder = true, files = 40000, folders = 2, .. },        // in one that isn't cut
+            trash::Whole{ folder = true, files = 20000, loose = 20000, .. },      // of files alone
+        ]
+        let names: [_][]u8 = ["C:/r/a", "C:/r/a/b", "C:/r/a/c", "C:/r/a/d", "C:/r/a/d/e", "C:/r/a/f"]
+        let wanted: [_]bool = [true, true, false, false, false, false]
+        let mut whole = map::make([]u8, trash::Whole){ realloc = heap::alloc, heap = &h }
+        for name at i in names { try map::put{ m = &whole, key = name, value = cases[i] } }
+        let folders: [_][]u8 = [names[4], names[5], names[3], names[2], names[1], names[0]]
+        trash::cut_folders{ &whole, folders = folders[..] }
+        for name at i in names { @expect(&t, (map::get{ m = whole, key = name } ifnull cases[i]).cut == wanted[i]) }
+        @expect(&t, trash::find_piece{ whole, path = "C:/r/a/b/x" } == "C:/r/a/b/x")
+        @expect(&t, trash::find_piece{ whole, path = "C:/r/a/d/e/x" } == "C:/r/a/d")
+
+        let mut pieces: [5]trash::Piece = [trash::Piece{ path = "", kind = trash::PieceKind::folded, cost = 4000, .. }; 5]
+        @expect(&t, trash::find_wave_end{ pieces = pieces[..], from = 0 } == 2 and trash::find_wave_end{ pieces = pieces[..], from = 4 } == 5)
+        pieces[0].cost = 50000
+        pieces[2].kind = trash::PieceKind::hollow
+        @expect(&t, trash::find_wave_end{ pieces = pieces[..], from = 0 } == 1 and trash::find_wave_end{ pieces = pieces[..], from = 1 } == 2)
     }
 
     // Puts `count` files in `root/folder`, and their paths in `into`.
@@ -167,24 +198,34 @@ namespace trash_tests {
         let mut kept = trash::make_text{ heap = &h }
         try trash::push_fmt{ into = &kept, text = @fmt("{}/part/ignored", root) }
         _ = try fs::write_all{ &fs, path = list::items{ list = kept }, bytes = "mine\n" }
-        let mut pieces = list::new(trash::Piece){ realloc = heap::alloc, heap = &h }
-        try trash::fold_paths{ &fs, heap = &h, paths = list::items{ list = paths }, into = &pieces }
-        @expect(&t, pieces.len == 22)
-        @expect(&t, has_piece{ pieces, root, name = "whole", folded = true })
-        @expect(&t, has_piece{ pieces, root, name = "part/fine", folded = true })
-        @expect(&t, has_piece{ pieces, root, name = "part/0.txt", folded = false })
-        @expect(&t, not has_piece{ pieces, root, name = "part", folded = true })
-        @expect(&t, trash::find_first{ paths = list::items{ list = paths }, piece = list::items{ list = pieces }[20].path } == 60)
+        let mut pieces = trash::make_pieces{ heap = &h }
+        try trash::plan_pieces{ &fs, heap = &h, paths = list::items{ list = paths }, cuts = true, into = &pieces }
+        @expect(&t, pieces.all.len == 22)
+        @expect(&t, has_piece{ pieces, root, name = "whole", kind = trash::PieceKind::folded })
+        @expect(&t, has_piece{ pieces, root, name = "part/fine", kind = trash::PieceKind::folded })
+        @expect(&t, has_piece{ pieces, root, name = "part/0.txt", kind = trash::PieceKind::given })
+        @expect(&t, not has_piece{ pieces, root, name = "part", kind = trash::PieceKind::folded })
+        // They come in the order of the paths, and each knows which it stands for.
+        let all = list::items{ list = pieces.all }
+        @expect(&t, all[0].first == 0 and all[0].last == 39 and all[20].first == 59 and all[21].first == 60 and all[21].last == 79)
+        let mut few = trash::make_pieces{ heap = &h }
         // A few go by their own names.
-        list::clear{ list = &pieces }
-        try trash::fold_paths{ &fs, heap = &h, paths = list::items{ list = paths }[..20], into = &pieces }
-        @expect(&t, pieces.len == 20)
+        try trash::plan_pieces{ &fs, heap = &h, paths = list::items{ list = paths }[..20], cuts = true, into = &few }
+        @expect(&t, few.all.len == 20)
+
+        // One that is open somewhere, by what is in it: its files, a folder, and the empty one.
+        try trash::take_apart{ &fs, heap = &h, paths = list::items{ list = paths }, folder = list::items{ list = pieces.all }[0], &pieces }
+        @expect(&t, pieces.all.len == 22 + 22)
+        @expect(&t, has_piece{ pieces, root, name = "whole/0.txt", kind = trash::PieceKind::given } and has_piece{ pieces, root, name = "whole/deep", kind = trash::PieceKind::folded } and has_piece{ pieces, root, name = "whole/hollow", kind = trash::PieceKind::hollow })
+        for p in list::items{ list = pieces.all }[22..] { if p.kind == trash::PieceKind::folded { @expect(&t, p.first == 20 and p.last == 39) } }
         @expect(&t, trash::find_folder{ path = "C:/x" } == null and trash::find_folder{ path = "/x" } == null)
 
         // The real thing, when asked: all but the one, whose folder is as it was.
         let args = test::args{ &t }
         if args.len == 0 or args[0] != "trash" { return }
-        @expect(&t, try trash::throw_all{ &proc, &fs, heap = &h, paths = list::items{ list = paths } } == null)
+        let mut told = list::new(u32){ realloc = heap::alloc, heap = &h }
+        @expect(&t, try trash::throw_all{ &proc, &fs, heap = &h, paths = list::items{ list = paths }, tell = note_gone{ &told, _ } } == null)
+        @expect(&t, told.len == paths.len)
         let left = try fs::list_entries{ &fs, heap = &h, realloc = heap::alloc, path = root }
         @expect(&t, left.len == 1 and left[0].name == "part")
         let mut part = trash::make_text{ heap = &h }

@@ -151,7 +151,7 @@ namespace git_loss_tests {
         try scene::link_outside{ &proc, &fs, &t, &s, path = "j" }
         try scene::write{ &fs, &s, path = "mine", bytes = "mine\n" }
         @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "?? j/precious\n?? mine")
-        let r = try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["j/precious", "mine"], away = git::delete_for_good{ heap = &h, _ } }
+        let r = try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["j/precious", "mine"], away = git::delete_for_good{ heap = &h, _ }, tell = git::tell_nothing{ _ } }
         @require(&t, r is in_the_way)
         if r is in_the_way{ path } { @expect(&t, git::view{ text = s.said.err, span = path } == "j") }
         @expect(&t, try scene::is_precious{ &fs, &s })
@@ -182,7 +182,7 @@ namespace git_loss_tests {
         let mut text = git::make_text{ heap = &h }
         let found = try git::read_side{ &proc, &fs, said = &s.said, dir = s.dir, place = git::Place::disk, path = "foo.", most = 1000, into = &text }
         @expect(&t, found is bytes{ span == git::Span{ at = 0, len = 19 } })
-        @expect(&t, try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["foo.", "bar /x", "nul"], away = git::delete_for_good{ heap = &h, _ } } is done)
+        @expect(&t, try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["foo.", "bar /x", "nul"], away = git::delete_for_good{ heap = &h, _ }, tell = git::tell_nothing{ _ } } is done)
         @expect(&t, try scene::read{ &fs, &s, path = "foo" } == "plain\n")
         @expect(&t, fs::get_kind{ &fs, path = list::items{ list = dotted } } is fs::not_found)
         // A folder with such names goes whole.
@@ -411,7 +411,7 @@ namespace git_loss_tests {
         @expect(&t, git::reset{ &proc, &fs, said = &s.said, dir = s.dir, oid = head, mode = git::ResetMode::hard } is git::would_lose)
         @expect(&t, git::merge{ &proc, &fs, said = &s.said, dir = s.dir, name = "other", options = git::MergeOptions{ autostash = true, .. } } is git::would_lose)
         // Discarding another leaves it be.
-        @expect(&t, try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["d/b", "a"], away = git::delete_for_good{ heap = &h, _ } } is done)
+        @expect(&t, try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["d/b", "a"], away = git::delete_for_good{ heap = &h, _ }, tell = git::tell_nothing{ _ } } is done)
         @expect(&t, try scene::read{ &fs, &s, path = "a" } == "mine\n" and try scene::read{ &fs, &s, path = "d/b" } == "one\n")
         // One of the others alone.
         try scene::write{ &fs, &s, path = "d/b", bytes = "mine\n" }

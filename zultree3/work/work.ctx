@@ -115,6 +115,7 @@ namespace work {
         jobs: list::List(*mut Job, heap::Heap),             // ordered or handed over, and not over yet
         orders: list::List(*mut Job, heap::Heap),           // of those, the ones the next hand-over takes
         reports: list::List(Report, heap::Heap),
+        landed: list::List(Landed, heap::Heap),
         profile_keep: Keep,
         profiles: []store::Profile = [],
         pins: []Pin = [],
@@ -205,6 +206,7 @@ namespace work {
             jobs = list::new(*mut Job){ realloc = heap::alloc, heap },
             orders = list::new(*mut Job){ realloc = heap::alloc, heap },
             reports = list::new(Report){ realloc = heap::alloc, heap },
+            landed = list::new(Landed){ realloc = heap::alloc, heap },
             profile_keep = make_keep{ heap },
             accounts = make_part(git::Accounts){ heap, data = git::make_accounts{ heap } }, accounts_host = git::make_text{ heap },
             fetch_every = options.fetch_every, ..
@@ -223,6 +225,8 @@ namespace work {
         for s in list::items{ list = work.sets } { free_set{ heap = work.heap, set = s } }
         for e in list::items{ list = work.repos } { free_entry{ heap = work.heap, entry = e } }
         list::free{ list = &work.reports }
+        for l in list::items{ list = work.landed } { free_landed{ heap = work.heap, landed = l } }
+        list::free{ list = &work.landed }
         list::free{ list = &work.waiting }
         list::free{ list = &work.jobs }
         list::free{ list = &work.orders }
@@ -642,6 +646,20 @@ namespace work {
         list::free{ list = &report.left_over }
         free_keep{ keep = &report.keep }
     }
+
+    // Of the discard with `ticket`, some of whose paths are done while the rest is to come: their places in its
+    // `paths`. How many of all are is its Running's progress.
+    struct Landed { ticket: u64, repo: u64, which: []mut u32 }
+
+    // The oldest not taken yet, to be freed with free_landed. All of an action's come before its report.
+    fn take_landed { mut work: Work } -> ?Landed {
+        if work.landed.len == 0 { return null }
+        let landed = list::items{ list = work.landed }[0]
+        store::drop_at(Landed){ list = &work.landed, at = 0 }
+        return landed
+    }
+
+    fn free_landed { heap: *mut heap::Heap, landed: Landed } { _ = std::alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap, mem = landed.which, count = 0 } iferr {} }
 
     // ---- asks
 

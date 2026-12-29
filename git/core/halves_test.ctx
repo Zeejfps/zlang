@@ -146,7 +146,7 @@ namespace git_half_tests {
         @expect(&t, try git::merge{ &proc, &fs, said = &s.said, dir = s.dir, name = "other", options = git::MergeOptions{ .. } } is conflicts)
         held = try scene::hold{ &proc, &fs, &t, &s, path = "a" }
         @expect(&t, git::take_side{ &proc, &fs, said = &s.said, dir = s.dir, path = "a", side = git::Side::them } is git::git_failed)
-        @expect(&t, git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"], away = git::delete_for_good{ heap = &h, _ } } is git::git_failed)
+        @expect(&t, git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"], away = git::delete_for_good{ heap = &h, _ }, tell = git::tell_nothing{ _ } } is git::git_failed)
         try scene::let_go{ &proc, child = held }
         @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "UU a")
         @expect(&t, try git::take_side{ &proc, &fs, said = &s.said, dir = s.dir, path = "a", side = git::Side::them } is done)

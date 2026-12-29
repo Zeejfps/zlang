@@ -5,6 +5,8 @@
 //   resolve_chosen          those in conflict that are selected, each as a side has it or as it is
 //   note_part_moved         some lines of a file were (part_acts.ctx)
 //   ask_commit              commits, once what is being staged is
+//   note_discarding         files are being discarded (discard.ctx)
+//   settle_landed           some of them are gone
 //   settle_changes          an action has ended
 
 use std::{heap, list}
@@ -166,15 +168,10 @@ namespace zultree3 {
 
     // What Stage All moves: a file in conflict only when it is itself selected, as it may still have its
     // markers in it.
-    fn count_stageable { lists: ChangeLists } -> usize { return lists.whole.len - lists.done - lists.conflicts }
-
-    fn has_loose { lists: ChangeLists } -> bool {
-        for f in list::items{ list = lists.whole } { if f.loose != null { return true } }
-        return false
-    }
+    fn count_stageable { lists: ChangeLists } -> usize { return lists.whole.len - lists.done - lists.conflicts - lists.leaving }
 
     fn has_unstaged { app: App, repo: u64 } -> bool {
-        for v in list::items{ list = app.views.all } { if v.repo == repo and v.changes.lists.version > 0 { return has_loose{ lists = v.changes.lists } } }
+        for v in list::items{ list = app.views.all } { if v.repo == repo and v.changes.lists.version > 0 { return v.changes.lists.loose > 0 } }
         let status = see_data(git::Status){ seen = work::get_status{ work = app.work, repo } } ifnull { return false }
         return status.unstaged.len > 0
     }
@@ -253,8 +250,23 @@ namespace zultree3 {
         note_change{ &app }
     }
 
-    // What wasn't staged of the files is gone.
-    fn note_discarded { view: *mut View, ticket: u64, paths: [][]u8 } { add_move{ lists = &view.changes.lists, ticket, kind = MoveKind::discard, paths } iferr {} }
+    // What isn't staged of the files is being discarded by the action `ticket`.
+    fn note_discarding { mut app: App, repo: u64, ticket: u64, paths: [][]u8 } {
+        for view in list::items{ list = app.views.all } { if view.repo == repo { add_move{ lists = &view.changes.lists, ticket, kind = MoveKind::discard, paths } iferr err{ error } { note_trouble{ &app, error } } } }
+        note_change{ &app }
+    }
+
+    // What discards that go on have done since. Whether there was any.
+    fn settle_landed { mut app: App } -> bool {
+        let mut any = false
+        while true {
+            let landed = work::take_landed{ work = &app.work } ifnull { return any }
+            any = true
+            for view in list::items{ list = app.views.all } { if view.repo == landed.repo { land_move{ lists = &view.changes.lists, ticket = landed.ticket, which = landed.which } } }
+            work::free_landed{ heap = app.heap, landed }
+        }
+        return any
+    }
 
     // ---- resolving
 
@@ -336,7 +348,6 @@ namespace zultree3 {
         for view in list::items{ list = app.views.all } {
             if view.repo != report.repo { continue }
             let pane = &view.changes
-            if done { if report.action is discard{ paths } { note_discarded{ view, ticket = report.ticket, paths } } }
             end_move{ lists = &pane.lists, ticket = report.ticket, done, seen = get_seen_at{ app, repo = view.repo } }
             if done { forget_picks{ &app, repo = view.repo, action = report.action } }
             if pane.committing == report.ticket and report.ticket != 0 { end_commit{ &app, view, done } }

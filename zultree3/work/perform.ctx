@@ -87,7 +87,7 @@ namespace work {
         // A Said of its own, whose environment goes with this fn, and whose words don't.
         let mut own = git::make_aside{ said }
         own.env = env
-        let outcome = run_action{ &proc, &fs, &threads, said = &own, dir = errand.dir, action, tell = tell_progress{ line, wake, errand, _ } }
+        let outcome = run_action{ &proc, &fs, &threads, said = &own, dir = errand.dir, action, tell = tell_progress{ line, wake, errand, _ }, land = tell_landed{ line, wake, errand, _ } }
         git::settle{ &proc, &fs, &threads, said = &own }
         list::free{ list = &said.err }
         list::free{ list = &said.lock }
@@ -106,19 +106,28 @@ namespace work {
         post{ line, wake, errand, out = Out::progress{ progress } }
     }
 
+    fn tell_landed { line: Line, wake: &thread fn{}, errand: Errand, done: []u32 } {
+        let which = std::alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = errand.heap, count = done.len } iferr { return }
+        std::slice::copy(u32){ dst = which, src = done }
+        post{ line, wake, errand, out = Out::landed{ which } }
+    }
+
     // A git::Away: the system's trash. What it can't take stays.
-    fn throw_away { heap: *mut heap::Heap, mut proc: Proc, mut fs: Fs, paths: [][]u8 } -> ?usize {
-        return trash::throw_all{ &proc, &fs, heap, paths } iferr 0
+    fn throw_away { heap: *mut heap::Heap, mut proc: Proc, mut fs: Fs, paths: [][]u8, tell: git::TellDone } -> ?usize {
+        return trash::throw_all{ &proc, &fs, heap, paths, tell = pass_on{ tell, _ } } iferr 0
+    }
+
+    fn pass_on { tell: git::TellDone, gone: []u32 } { tell{ done = gone }
     }
 
     fn say_done { yes: bool } -> Outcome { return if yes { Outcome::done } else { Outcome::not_done } }
 
-    fn run_action { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut said: git::Said, dir: []u8, action: Action, tell: &fn{ progress: git::Progress } } -> !Outcome {
+    fn run_action { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut said: git::Said, dir: []u8, action: Action, tell: &fn{ progress: git::Progress }, land: git::TellDone } -> !Outcome {
         let heap = said.heap
         match action {
             stage{ paths } => { try git::stage{ &proc, &fs, &said, dir, paths } }
             unstage{ paths, base } => { try git::unstage{ &proc, &fs, &said, dir, paths, base } }
-            discard{ paths } => { return Outcome::discarded{ how = try git::discard{ &proc, &fs, &said, dir, paths, away = throw_away{ heap, _ } } } }
+            discard{ paths } => { return Outcome::discarded{ how = try git::discard{ &proc, &fs, &said, dir, paths, away = throw_away{ heap, _ }, tell = land } } }
             move_part{ part, how } => { return Outcome::part_moved{ how = try git::move_part{ &proc, &fs, &said, dir, part, how } } }
             commit{ message, options } => { return Outcome::committed{ how = try git::commit{ &proc, &fs, &said, dir, message, options } } }
             create_branch{ name, start, checkout } => { return Outcome::switched{ how = try git::create_branch{ &proc, &fs, &said, dir, name, start, checkout } } }

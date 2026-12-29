@@ -1,5 +1,6 @@
 // Discarding: the dialog with the files to choose from, and the one for a part of a file. Each says that
-// it can't be undone, and where files that git doesn't have go.
+// it can't be undone, and where files that git doesn't have go. The files' closes as soon as it is answered: they go
+// from the list in Changes one after the other, and the status bar says how far it is and can stop it.
 
 use std::{heap, list}
 
@@ -94,15 +95,13 @@ namespace zultree3 {
     fn show_discard { mut ui: ui::Ui, mut app: App, repo: u64 } {
         let lang = ui.lang
         let t = ui.theme
-        let busy = app.dialog.ticket != 0
         let files = &app.dialog.files
-        let frame = begin_still_frame{ &ui, name = "discard", title = tr::discard_title{ lang }, size = FrameSize{ width = 560.0, height = 480.0 }, busy }
+        let frame = begin_still_frame{ &ui, name = "discard", title = tr::discard_title{ lang }, size = FrameSize{ width = 560.0, height = 480.0 }, busy = false }
         add_words{ &ui, text = if app.windows { tr::discard_body_windows{ lang } } else { tr::discard_body{ lang } } }
         ui::write_fmt{ &ui, text = tr::discard_files{ lang, count = @as(i64, files.count), total = @as(i64, files.files.len), _ } }
         ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
-        show_discard_list{ &ui, files, enabled = not busy }
-        let status = get_status{ app, busy = tr::discard_busy{ lang }, idle = Status::nothing }
-        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_discard{ lang }, can_go = files.count > 0, danger = true, status, .. } }
+        show_discard_list{ &ui, files, enabled = true }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_discard{ lang }, can_go = files.count > 0, danger = true, .. } }
         if pressed == Pressed::go {
             discard_ticked{ &app, repo } iferr err{ error } { note_trouble{ &app, error } }
             return
@@ -118,7 +117,10 @@ namespace zultree3 {
             try list::push{ list = &paths, item = f.path }
             if f.status == diffview::FileStatus::renamed and f.from.len > 0 { try list::push{ list = &paths, item = f.from } }
         }
-        start_dialog_action{ &app, repo, action = work::Action::discard{ paths = list::items{ list = paths } } }
+        let own = list::items{ list = paths }
+        let ticket = ask_action{ &app, repo, action = work::Action::discard{ paths = own } } ifnull { return }
+        note_discarding{ &app, repo, ticket, paths = own }
+        close_dialog{ &app }
     }
 
     fn show_discard_list { mut ui: ui::Ui, files: *mut DiscardFiles, enabled: bool } {

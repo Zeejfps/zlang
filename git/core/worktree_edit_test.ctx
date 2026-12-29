@@ -105,8 +105,8 @@ namespace git_worktree_action_tests {
         try git::delete_path{ &proc, &fs, heap = &h, path = try scene::join{ heap = &h, a = s.dir, b = "a" } }
         try git::delete_path{ &proc, &fs, heap = &h, path = try scene::join{ heap = &h, a = s.dir, b = "d" } }
         for name in ["a", "d"] { @require(&t, try scene::link{ &proc, heap = &h, link = try scene::join{ heap = &h, a = s.dir, b = name }, target = outside }) }
-        _ = try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"], away = git::delete_for_good{ heap = &h, _ } }
-        _ = try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["d/precious"], away = git::delete_for_good{ heap = &h, _ } }
+        _ = try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"], away = git::delete_for_good{ heap = &h, _ }, tell = git::tell_nothing{ _ } }
+        _ = try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["d/precious"], away = git::delete_for_good{ heap = &h, _ }, tell = git::tell_nothing{ _ } }
         let kept: []u8 = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = precious }
         @expect(&t, kept == "x")
     }
@@ -136,14 +136,14 @@ namespace git_worktree_action_tests {
         try git::unstage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["sub"], base = git::Base::head }
 
         // Back to its recorded commit: not over the change in it.
-        @expect(&t, git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["sub"], away = git::delete_for_good{ heap = &h, _ } } is git::git_failed)
+        @expect(&t, git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["sub"], away = git::delete_for_good{ heap = &h, _ }, tell = git::tell_nothing{ _ } } is git::git_failed)
         @expect(&t, try scene::read{ &fs, &s, path = "sub/l" } == "changed\n")
         @expect(&t, try git::update_submodules{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["sub"], options = git::UpdateOptions{ .. }, tell = tell{ _ } } is would_overwrite)
         @expect(&t, not try git::deinit_submodule{ &proc, &fs, said = &s.said, dir = s.dir, path = "sub", force = false })
         @expect(&t, try git::remove_submodule{ &proc, &fs, said = &s.said, dir = s.dir, path = "sub", force = false } is changed)
         @expect(&t, try scene::read{ &fs, &s, path = "sub/l" } == "changed\n")
         try scene::run_in{ &proc, &fs, &t, &s, dir = sub, args = ["checkout", "-q", "--", "l"] }
-        @expect(&t, try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["sub"], away = git::delete_for_good{ heap = &h, _ } } is done)
+        @expect(&t, try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["sub"], away = git::delete_for_good{ heap = &h, _ }, tell = git::tell_nothing{ _ } } is done)
         @expect(&t, try scene::read{ &fs, &s, path = "sub/l" } == "0\n")
         @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "")
         // Its branch is past that commit, so HEAD stays on none; at the branch's commit it goes on it.

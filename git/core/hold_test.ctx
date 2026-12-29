@@ -194,7 +194,7 @@ namespace git_hold_tests {
         @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "")
         // Staging one that isn't on disk doesn't take it for deleted.
         try git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["out/b"] }
-        @expect(&t, try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["out/b"], away = git::delete_for_good{ heap = &h, _ } } is done)
+        @expect(&t, try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["out/b"], away = git::delete_for_good{ heap = &h, _ }, tell = git::tell_nothing{ _ } } is done)
         @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "")
         @expect(&t, not try scene::is_there{ &fs, &s, path = "out" })
     }
@@ -217,7 +217,7 @@ namespace git_hold_tests {
         s.said = inner.said
         s.minute = inner.minute
         let tell = git::tell_no_one
-        @expect(&t, git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["sub"], away = git::delete_for_good{ heap = &h, _ } } is git::would_lose)
+        @expect(&t, git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["sub"], away = git::delete_for_good{ heap = &h, _ }, tell = git::tell_nothing{ _ } } is git::would_lose)
         @expect(&t, try scene::losses{ s } == "submodule sub")
         @expect(&t, git::update_submodules{ &proc, &fs, said = &s.said, dir = s.dir, paths = [], options = git::UpdateOptions{ .. }, tell = tell{ _ } } is git::would_lose)
         @expect(&t, git::deinit_submodule{ &proc, &fs, said = &s.said, dir = s.dir, path = "sub", force = true } is git::would_lose)

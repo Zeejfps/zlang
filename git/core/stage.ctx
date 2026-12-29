@@ -237,13 +237,21 @@ namespace git {
     // gone, and nothing else was done: no tracked file's changes are.
     union Discarded { done, in_the_way{ path: Span }, not_thrown{ path: Span } }
 
+    // Is told of what is over while more is to come: the places in the `paths` that were given.
+    type TellDone = &fn{ done: []u32 }
+
+    fn tell_nothing { done: []u32 } {}
+
     // Throws untracked files, and folders with a repository of their own, away: `paths` are in full. All at
-    // once, as there may be very many. The place in `paths` of one it couldn't; null for none.
-    // The app's puts them in the system's trash; delete_for_good deletes them.
-    type Away = &fn{ mut proc: Proc, mut fs: Fs, paths: [][]u8 } -> ?usize
+    // once, as there may be very many; it tells of those that are gone as it goes. The place in `paths` of one it
+    // couldn't; null for none. The app's puts them in the system's trash; delete_for_good deletes them.
+    type Away = &fn{ mut proc: Proc, mut fs: Fs, paths: [][]u8, tell: TellDone } -> ?usize
+
+    // Files written from the index in one go: so many, or a twentieth of all, as each go writes the index whole.
+    const WRITE_AT_ONCE: usize = 2000
 
     // An Away, once `heap` is bound: there is no way back.
-    fn delete_for_good { heap: *mut heap::Heap, mut proc: Proc, mut fs: Fs, paths: [][]u8 } -> ?usize {
+    fn delete_for_good { heap: *mut heap::Heap, mut proc: Proc, mut fs: Fs, paths: [][]u8, tell: TellDone } -> ?usize {
         for path at i in paths { if delete_path{ &proc, &fs, heap, path } is err { return i } }
         return null
     }
@@ -260,7 +268,9 @@ namespace git {
     // to, isn't the repository's: `in_the_way` names the link.
     //
     // A path that has nothing to discard is left alone, whatever it is.
-    fn discard { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, paths: [][]u8, away: Away } -> !Discarded {
+    //
+    // `tell` hears of untracked files and of those written again as they are done; of the others the end tells.
+    fn discard { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, paths: [][]u8, away: Away, tell: TellDone } -> !Discarded {
         if paths.len == 0 { return Discarded::done }
         let heap = said.heap
         let mut status = make_status{ heap }
@@ -286,6 +296,10 @@ namespace git {
         defer list::free{ list = &untracked }
         let mut restored = make_args{ heap }          // to write from the index
         defer list::free{ list = &restored }
+        let mut untracked_at = list::new(u32){ realloc = heap::alloc, heap }      // the places of both in `paths`
+        defer list::free{ list = &untracked_at }
+        let mut restored_at = list::new(u32){ realloc = heap::alloc, heap }
+        defer list::free{ list = &restored_at }
         let mut gone = make_args{ heap }              // to delete, as HEAD hasn't them
         defer list::free{ list = &gone }
         let mut modules = make_args{ heap }
@@ -296,7 +310,8 @@ namespace git {
         defer list::free{ list = &full }
         let width = try ask_width{ &proc, &fs, said, dir }
         let mut names = Fields{ text = list::items{ list = asked }, .. }
-        while true {
+        // There is one for each path.
+        for place in 0..paths.len {
             let name = next_field{ fields = &names } ifnull { break }
             let path = cut{ text = names.text, span = name }
             if let c = map::get{ m = conflicted, key = path } {
@@ -309,10 +324,12 @@ namespace git {
             if file.change is untracked or file.change is added {
                 if file.change is added { try push_entry{ into = &entries, version = null, width, path } }
                 try list::push{ list = &untracked, item = path }
+                try list::push{ list = &untracked_at, item = @as(u32, place) }
             } else if is_submodule{ file } {
                 try list::push{ list = &modules, item = path }
             } else {
                 try list::push{ list = &restored, item = path }
+                try list::push{ list = &restored_at, item = @as(u32, place) }
             }
         }
 
@@ -328,6 +345,8 @@ namespace git {
         defer list::free{ list = &blocked }
         let mut thrown = make_args{ heap }            // of `untracked`, those to be thrown away
         defer list::free{ list = &thrown }
+        let mut thrown_at = list::new(u32){ realloc = heap::alloc, heap }
+        defer list::free{ list = &thrown_at }
         let mut places = make_text{ heap }            // where each is, in full, in `spans`
         defer list::free{ list = &places }
         let mut spans = list::new(Span){ realloc = heap::alloc, heap }
@@ -335,7 +354,7 @@ namespace git {
         // Files of one folder come after each other, and have one way there.
         let mut folder: ?[]u8 = null
         let mut detour: ?usize = null
-        for path in list::items{ list = untracked } {
+        for path at i in list::items{ list = untracked } {
             let own = get_folder{ path }
             if folder == null or folder != own {
                 detour = try find_detour{ &fs, heap, dir, path }
@@ -347,13 +366,14 @@ namespace git {
             }
             try join_path{ dir, path, into = &full }
             try list::push{ list = &thrown, item = path }
+            try list::push{ list = &thrown_at, item = list::items{ list = untracked_at }[i] }
             try list::push{ list = &spans, item = try add_text{ text = &places, bytes = list::items{ list = full } } }
         }
         if thrown.len > 0 {
             let mut full_paths = make_args{ heap }
             defer list::free{ list = &full_paths }
             for span in list::items{ list = spans } { try list::push{ list = &full_paths, item = view{ text = places, span } } }
-            if let i = away{ &proc, &fs, paths = list::items{ list = full_paths } } {
+            if let i = away{ &proc, &fs, paths = list::items{ list = full_paths }, tell = tell_places{ heap, places = list::items{ list = thrown_at }, tell, _ } } {
                 try std::task::check{ cancel = &fs }
                 let path = list::items{ list = thrown }[i]
                 try say{ &said, words = path }
@@ -381,18 +401,35 @@ namespace git {
         if settled.len > 0 { try refresh_index{ &proc, &fs, said, dir } }
         let mut clear = make_args{ heap }
         defer list::free{ list = &clear }
-        for path in list::items{ list = restored } {
+        let mut clear_at = list::new(u32){ realloc = heap::alloc, heap }
+        defer list::free{ list = &clear_at }
+        for path at i in list::items{ list = restored } {
             if try find_obstacle{ &fs, heap, dir, path, &at } {
                 if blocked.len == 0 { _ = try add_text{ text = &blocked, bytes = list::items{ list = at } } }
                 continue
             }
             try list::push{ list = &clear, item = path }
+            try list::push{ list = &clear_at, item = list::items{ list = restored_at }[i] }
         }
-        try write_files{ &proc, &fs, &said, dir, paths = list::items{ list = clear }, stage = "--index" }
+        let mut from: usize = 0
+        while from < clear.len {
+            let to = @min(from + @max(WRITE_AT_ONCE, clear.len / 20), clear.len)
+            try write_files{ &proc, &fs, &said, dir, paths = list::items{ list = clear }[from..to], stage = "--index" }
+            tell{ done = list::items{ list = clear_at }[from..to] }
+            from = to
+        }
         if modules.len > 0 { try update_paths{ &proc, &fs, &said, dir, args = ["submodule", "--quiet", "update", "--checkout", "--no-fetch"], paths = list::items{ list = modules }, doing = "check the submodules out" } }
         if blocked.len == 0 { return Discarded::done }
         try say{ &said, words = list::items{ list = blocked } }
         return Discarded::in_the_way{ path = Span{ at = 0, len = blocked.len } }
+    }
+
+    // Tells of those of `places` that are at `done`.
+    fn tell_places { heap: *mut heap::Heap, places: []u32, tell: TellDone, done: []u32 } {
+        let mut own = list::new(u32){ realloc = heap::alloc, heap }
+        defer list::free{ list = &own }
+        for i in done { list::push{ list = &own, item = places[i] } iferr { return } }
+        tell{ done = list::items{ list = own } }
     }
 
     // Writes the files at `paths` from the index, over what is there: `stage` is `--index`, for the

@@ -4,9 +4,13 @@
 //
 //   ChangeLists, follow_lists     the files, made again when the status or the moves are others
 //   add_move, end_move            an action was asked for; it has ended
+//   land_move                     some of a discard's files are done
 //
 // A move is put over whatever status is known until its action has ended, and then until a status read
 // after that is there. One whose action failed goes at once, and the files are back as they were.
+//
+// A discard is no such promise: its files stay, marked as on their way (`leaving`), and go as the action tells of them
+// (land_move), many at a time and without the list being made again. Where it fails or is stopped the rest stay.
 //
 // While the last commit is amended the marks say what the commit made again would have: its own files are in the
 // list too, and are compared with what they were before it.
@@ -17,12 +21,15 @@ namespace zultree3 {
     // `status` is what became of it since the last commit, and `source` which diff it has. `loose`: what became
     // of the part that isn't staged, null where all is; `loose_from`: its path before, renamed by that. `base`:
     // what taking it back out of the index puts there. `made`: the last commit hasn't it.
-    // `moving`: it is being staged, or taken back.
+    // `moving`: it is being staged, taken back or discarded. `leaving`: it is discarded, by which move.
     struct ListedFile {
         path: []u8, from: ?[]u8 = null, status: diffview::FileStatus, source: git::Source = git::Source::uncommitted, check: diffview::Check = diffview::Check::off,
         loose: ?diffview::FileStatus = null, loose_from: ?[]u8 = null, kept: git::Kept = git::Kept::there, base: git::Base = git::Base::head, made: bool = false,
-        submodule: bool = false, mode_only: bool = false, binary: bool = false, added: u64 = 0, removed: u64 = 0, moving: bool = false,
+        submodule: bool = false, mode_only: bool = false, binary: bool = false, added: u64 = 0, removed: u64 = 0, moving: bool = false, leaving: ?Leaving = null,
     }
+
+    // The move with `ticket`, and the place in its paths.
+    struct Leaving { ticket: u64, at: u32 }
 
     // What became of the files.
     //
@@ -33,24 +40,26 @@ namespace zultree3 {
     //   commit                       nothing is staged any more
     enum MoveKind: u8 { stage, unstage, stage_part, unstage_part, discard, resolve, commit }
 
-    // `ended`: its action has, when the status and the amended commit's files were of these versions.
-    struct FileMove { ticket: u64, kind: MoveKind, keep: work::Keep, paths: [][]u8, ended: bool = false, status: u64 = 0, amend: u64 = 0 }
+    // `ended`: its action has, when the status and the amended commit's files were of these versions. `landed`: of a
+    // discard, for each path whether it is done; `partly`: only those are, though it has ended.
+    struct FileMove { ticket: u64, kind: MoveKind, keep: work::Keep, paths: [][]u8, landed: list::List(bool, heap::Heap), ended: bool = false, partly: bool = false, status: u64 = 0, amend: u64 = 0 }
 
     // Versions, and whether that is being read again.
     struct SeenAt { status: u64 = 0, status_again: bool = false, amend: u64 = 0, amend_again: bool = false }
 
-    struct ListsOf { status: u64 = 0, amend: u64 = 0, tree: bool = false, moves: u64 = 0 }
+    struct ListsOf { status: u64 = 0, amend: u64 = 0, tree: bool = false, moves: u64 = 0, landed: u64 = 0 }
 
     // `known`: as git said, its paths in `text`, and in `amended` those of the last commit. `whole`: with the moves over it, and `files` the same as it is
-    // drawn. How many of them are in conflict, have something staged (`staged`), and are staged whole (`done`).
+    // drawn. How many of them are in conflict, have something staged (`staged`), are staged whole (`done`), are being
+    // discarded and in no conflict (`leaving`), and have something that could be (`loose`).
     struct ChangeLists {
         heap: *mut heap::Heap,
         text: git::Text, amended: git::Text, known: list::List(ListedFile, heap::Heap),
         whole: list::List(ListedFile, heap::Heap), files: list::List(diffview::ChangeFile, heap::Heap),
         tree: diffview::ChangeTree,
-        moves: list::List(FileMove, heap::Heap), moves_version: u64 = 0,
+        moves: list::List(FileMove, heap::Heap), moves_version: u64 = 0, landed_version: u64 = 0,
         of: ListsOf = ListsOf{ .. }, version: u64 = 0,
-        conflicts: usize = 0, staged: usize = 0, done: usize = 0,
+        conflicts: usize = 0, staged: usize = 0, done: usize = 0, leaving: usize = 0, loose: usize = 0,
     }
 
     fn make_change_lists { heap: *mut heap::Heap } -> ChangeLists {
@@ -65,7 +74,7 @@ namespace zultree3 {
         list::free{ list = &lists.whole }
         list::free{ list = &lists.files }
         diffview::free_change_tree{ tree = &lists.tree }
-        for &m in list::items{ list = lists.moves } { work::free_keep{ keep = &m.keep } }
+        for &m in list::items{ list = lists.moves } { free_move{ move = &m } }
         list::free{ list = &lists.moves }
     }
 
@@ -77,34 +86,66 @@ namespace zultree3 {
             work::free_keep{ &keep }
             return error
         }
-        list::push{ list = &lists.moves, item = FileMove{ ticket, kind, keep, paths = own, .. } } iferr err{ error } {
-            work::free_keep{ &keep }
+        let mut move = FileMove{ ticket, kind, keep, paths = own, landed = list::new(bool){ realloc = heap::alloc, heap = lists.heap }, .. }
+        push_move{ &lists, &move } iferr err{ error } {
+            free_move{ &move }
             return error
         }
+    }
+
+    fn push_move { mut lists: ChangeLists, mut move: FileMove } -> ! {
+        if move.kind == MoveKind::discard { for _ in move.paths { try list::push{ list = &move.landed, item = false } } }
+        try list::push{ list = &lists.moves, item = move }
         lists.moves_version = lists.moves_version + 1
+    }
+
+    fn free_move { mut move: FileMove } {
+        work::free_keep{ keep = &move.keep }
+        list::free{ list = &move.landed }
+    }
+
+    fn find_move { lists: ChangeLists, ticket: u64 } -> ?*mut FileMove {
+        for &m in list::items{ list = lists.moves } { if m.ticket == ticket { return &m } }
+        return null
+    }
+
+    // Those at `which` of the paths of the discard with `ticket` are done.
+    fn land_move { mut lists: ChangeLists, ticket: u64, which: []u32 } {
+        let move = find_move{ lists, ticket } ifnull { return }
+        let landed = list::items{ list = move.landed }
+        for i in which { if i < landed.len { landed[i] = true } }
+        lists.landed_version = lists.landed_version + 1
     }
 
     fn drop_move { mut lists: ChangeLists, at: usize } {
         let mut own = list::items{ list = lists.moves }[at]
-        work::free_keep{ keep = &own.keep }
+        free_move{ move = &own }
         store::drop_at(FileMove){ list = &lists.moves, at }
         lists.moves_version = lists.moves_version + 1
     }
 
-    // The action with `ticket` has ended: `done` or not, when things were as `seen`.
+    // The action with `ticket` has ended: `done` or not, when things were as `seen`. What a discard has done by then
+    // stays done.
     fn end_move { mut lists: ChangeLists, ticket: u64, done: bool, seen: SeenAt } {
         let mut i: usize = 0
         while i < lists.moves.len {
             let m = &list::items{ list = lists.moves }[i]
             if m.ticket != ticket {
                 i = i + 1
-            } else if done {
+            } else if done or has_landed{ move = m.* } {
                 m.ended = true
+                m.partly = not done
+                if m.kind == MoveKind::discard { lists.moves_version = lists.moves_version + 1 }
                 m.status = seen.status
                 m.amend = seen.amend
                 i = i + 1
             } else { drop_move{ &lists, at = i } }
         }
+    }
+
+    fn has_landed { move: FileMove } -> bool {
+        for on in list::items{ list = move.landed } { if on { return true } }
+        return false
     }
 
     // Whether an action on the lists hasn't ended.
@@ -128,8 +169,17 @@ namespace zultree3 {
     // would have, made again; `head`: that commit. `tree`: they are shown as one, whose order they come in.
     fn follow_lists { mut lists: ChangeLists, status: *git::Status, amend: ?git::Amend, head: ?git::Oid, seen: SeenAt, tree: bool } -> !bool {
         drop_old_moves{ &lists, seen, amending = amend != null }
-        let of = ListsOf{ status = seen.status, amend = if amend != null { seen.amend } else { 0 }, tree, moves = lists.moves_version }
+        let of = ListsOf{ status = seen.status, amend = if amend != null { seen.amend } else { 0 }, tree, moves = lists.moves_version, landed = lists.landed_version }
         if lists.of == of and lists.version > 0 { return false }
+        let mut before = lists.of
+        before.landed = of.landed
+        if before == of and lists.version > 0 {
+            lists.of = of
+            lists.version = lists.version + 1
+            drop_landed{ &lists }
+            count_listed{ &lists }
+            return true
+        }
         if lists.of.status != of.status or lists.of.tree != tree or lists.of.amend != of.amend or lists.version == 0 {
             try read_known{ &lists, status }
             if let a = amend { try add_amended{ &lists, amend = a, head } }
@@ -141,20 +191,62 @@ namespace zultree3 {
         try list::reserve{ list = &lists.whole, extra = lists.known.len }
         for f in list::items{ list = lists.known } { try list::push{ list = &lists.whole, item = f } }
         if lists.moves.len > 0 {
-            for m in list::items{ list = lists.moves } { try apply_move{ files = &lists.whole, kind = m.kind, paths = m.paths, moving = not m.ended } }
+            for m in list::items{ list = lists.moves } { try apply_move{ files = &lists.whole, move = m } }
             try sort_listed{ heap = lists.heap, files = &lists.whole, tree }
         }
+        count_listed{ &lists }
+        list::clear{ list = &lists.files }
+        try list::reserve{ list = &lists.files, extra = lists.whole.len }
+        for f in list::items{ list = lists.whole } { try list::push{ list = &lists.files, item = to_shown{ file = f } } }
+        return true
+    }
+
+    fn to_shown { file: ListedFile } -> diffview::ChangeFile {
+        return diffview::ChangeFile{ path = file.path, from = file.from ifnull "", submodule = file.submodule, status = file.status, mode_only = file.mode_only, binary = file.binary, added = file.added, removed = file.removed, check = file.check, moving = file.moving }
+    }
+
+    fn count_listed { mut lists: ChangeLists } {
         lists.conflicts = 0
         lists.staged = 0
         lists.done = 0
-        list::clear{ list = &lists.files }
+        lists.leaving = 0
+        lists.loose = 0
         for f in list::items{ list = lists.whole } {
             if f.status == diffview::FileStatus::conflicted { lists.conflicts = lists.conflicts + 1 }
             if f.check == diffview::Check::on { lists.done = lists.done + 1 }
             if f.check == diffview::Check::on or f.check == diffview::Check::part { lists.staged = lists.staged + 1 }
-            try list::push{ list = &lists.files, item = diffview::ChangeFile{ path = f.path, from = f.from ifnull "", submodule = f.submodule, status = f.status, mode_only = f.mode_only, binary = f.binary, added = f.added, removed = f.removed, check = f.check, moving = f.moving } }
+            if f.leaving == null { if f.loose != null { lists.loose = lists.loose + 1 } } else if f.status != diffview::FileStatus::conflicted { lists.leaving = lists.leaving + 1 }
         }
-        return true
+    }
+
+    // Takes the files whose discard is done out of the lists, where they are: the others stay in their order.
+    fn drop_landed { mut lists: ChangeLists } {
+        let whole = list::items{ list = lists.whole }
+        let files = list::items{ list = lists.files }
+        let mut move: ?*mut FileMove = null
+        let mut ticket: u64 = 0         // the move's
+        let mut n: usize = 0
+        for i in 0..whole.len {
+            if let l = whole[i].leaving {
+                if ticket != l.ticket {
+                    ticket = l.ticket
+                    move = find_move{ lists, ticket }
+                }
+                if let m = move { if list::items{ list = m.landed }[l.at] {
+                    whole[n] = move_file{ file = whole[i], kind = MoveKind::discard } ifnull { continue }
+                    files[n] = to_shown{ file = whole[n] }
+                    n = n + 1
+                    continue
+                } }
+            }
+            if n != i {
+                whole[n] = whole[i]
+                files[n] = files[i]
+            }
+            n = n + 1
+        }
+        lists.whole.len = n
+        lists.files.len = n
     }
 
     fn get_change_rows_from { lists: ChangeLists } -> diffview::RowsFrom {
@@ -223,20 +315,32 @@ namespace zultree3 {
     // ---- a move, over the list
 
     // Pure but for memory.
-    fn apply_move { mut files: list::List(ListedFile, heap::Heap), kind: MoveKind, paths: [][]u8, moving: bool } -> ! {
+    fn apply_move { mut files: list::List(ListedFile, heap::Heap), move: FileMove } -> ! {
         let heap = files.heap
-        let mut moved = map::make([]u8, bool){ realloc = heap::alloc, heap }
+        let kind = move.kind
+        let mut moved = map::make([]u8, u32){ realloc = heap::alloc, heap }
         defer map::free{ m = &moved }
-        for p in paths { try map::put{ m = &moved, key = p, value = true } }
+        for p at i in move.paths { try map::put{ m = &moved, key = p, value = @as(u32, i) } }
+        let landed = list::items{ list = move.landed }
         let mut more = list::new(ListedFile){ realloc = heap::alloc, heap }
         defer list::free{ list = &more }
         let all = list::items{ list = files }
         let mut n: usize = 0
         for f in all {
             let mut own: ?ListedFile = f
-            if kind == MoveKind::commit { own = leave_committed{ file = f } } else if map::has{ m = moved, key = f.path } {
+            if kind == MoveKind::commit { own = leave_committed{ file = f } } else if let at = map::get{ m = moved, key = f.path } {
+                if kind == MoveKind::discard and not landed[at] and (move.partly or not move.ended) {
+                    let mut now = f
+                    if not move.ended {
+                        now.moving = true
+                        now.leaving = Leaving{ ticket = move.ticket, at }
+                    }
+                    all[n] = now
+                    n = n + 1
+                    continue
+                }
                 own = move_file{ file = f, kind }
-                if moving and (kind == MoveKind::stage or kind == MoveKind::unstage or kind == MoveKind::resolve) { if let o = own {
+                if not move.ended and (kind == MoveKind::stage or kind == MoveKind::unstage or kind == MoveKind::resolve) { if let o = own {
                     let mut now = o
                     now.moving = true
                     own = now
@@ -307,6 +411,8 @@ namespace zultree3 {
                 if clashes or file.check == diffview::Check::off { return null }
                 out.check = diffview::Check::on
                 out.loose = null
+                out.moving = false
+                out.leaving = null
             }
             commit => {}
         }
@@ -368,10 +474,10 @@ namespace zultree3 {
 
     // ---- finding
 
-    // What is done to a file: which of those have something to do.
-    fn can_stage { file: ListedFile } -> bool { return file.check != diffview::Check::on }
-    fn can_unstage { file: ListedFile } -> bool { return file.check == diffview::Check::on or file.check == diffview::Check::part }
+    // What is done to a file: which of those have something to do. To one that is being discarded nothing is.
+    fn can_stage { file: ListedFile } -> bool { return file.leaving == null and file.check != diffview::Check::on }
+    fn can_unstage { file: ListedFile } -> bool { return file.leaving == null and (file.check == diffview::Check::on or file.check == diffview::Check::part) }
     // Whether it isn't as the last commit has it: what is only listed for that commit's sake, while it is amended, is.
     fn is_changed { file: ListedFile } -> bool { return not (file.source is commit) or file.base == git::Base::head }
-    fn can_discard { file: ListedFile } -> bool { return file.loose != null or file.status == diffview::FileStatus::conflicted }
+    fn can_discard { file: ListedFile } -> bool { return file.leaving == null and (file.loose != null or file.status == diffview::FileStatus::conflicted) }
 }

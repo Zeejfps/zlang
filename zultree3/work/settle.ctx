@@ -142,6 +142,10 @@ namespace work {
                 work.changed = true
                 return
             }
+            landed{ which } => {
+                note_landed{ &work, job, which }
+                return
+            }
             ended{ outcome, words, lock, aside, left_over } => {
                 finish_action{ &work, job, outcome, words, lock, aside, left_over, ran = true }
                 return
@@ -234,7 +238,7 @@ namespace work {
                 }
                 free_out{ heap = work.heap, out = &own }
             }
-            answer | diff | progress | ended | gone | accounts => { free_out{ heap = work.heap, out = &own } }
+            answer | diff | progress | landed | ended | gone | accounts => { free_out{ heap = work.heap, out = &own } }
         }
         work.unsettled = true
     }
@@ -714,6 +718,22 @@ namespace work {
         let mut report = Report{ ticket, repo = job.repo, action, outcome, words, lock, aside, left_over, keep = make_keep{ heap = work.heap } }
         if job.background { free_report{ &report } } else { job.report = report }
     }
+
+    // Some of a discard's paths are done: `which` is the app's from here on.
+    fn note_landed { mut work: Work, job: *mut Job, which: []mut u32 } {
+        let mut own = Out::landed{ which }
+        let paths = if job.task is act{ ticket, action } { if action is discard{ paths } { DiscardOf{ ticket, count = @as(u64, paths.len) } } else { null } } else { null }
+        let of = paths ifnull {
+            free_out{ heap = work.heap, out = &own }
+            return
+        }
+        let done = @min((if let p = job.progress { p.done } else { 0 }) + @as(u64, which.len), of.count)
+        job.progress = git::Progress{ phase = git::Phase::other, remote = false, percent = @as(u32, done * 100 / @max(of.count, 1)), done, total = of.count, bytes = 0, rate = 0 }
+        list::push{ list = &work.landed, item = Landed{ ticket = of.ticket, repo = job.repo, which } } iferr { free_out{ heap = work.heap, out = &own } }
+        work.changed = true
+    }
+
+    struct DiscardOf { ticket: u64, count: u64 }
 
     // The report of an action that is over is the app's, and the job's texts, which the action's are, go with
     // it: not before, as the job has a use for them until then.

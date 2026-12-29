@@ -1,49 +1,106 @@
-// Many files thrown away at once.
+// Many files thrown away in waves of about a second, each told of as it is over.
 //
 //   throw_all       files and folders, in full, all moved to the trash; or the place of one that couldn't be
-//   fold_paths      the same as fewer: a folder with nothing else in it, for all that is in it
+//   plan_pieces     the same as fewer: a folder with nothing else in it, for all that is in it
 //
-// Of the ways to the bin one file at a time is by far the slowest: on Windows about 18 ms for each, 6 ms with many in
-// one operation of the shell's, and half a second for a folder of 3000.
+// Of the ways to the bin one file at a time is by far the slowest. On Windows about 18 ms go for each, 6 ms with many
+// in one operation of the shell's; for a folder 0.3 s, and 0.1 ms for each file in it, however few operations there
+// are and however many threads. A folder with hundreds of thousands of files would so be one long silence: it is cut
+// into the folders in it, where that costs little more.
 
 use std::{Fs, Os, Proc, fs, heap, list, map, target, task}
 
 namespace trash {
     // Fewer than this go one by one, so that each is in the trash by its own name.
     const FOLD_FROM: usize = 64
-    // So many are in one operation of the shell's: a task that is asked to stop does between two.
-    const AT_ONCE: usize = 200
+    // What the shell takes, in tenths of a millisecond: for a file, for a folder, and for each file in one.
+    const FILE_COST: usize = 60
+    const FOLDER_COST: usize = 3000
+    const INSIDE_COST: usize = 1
+    // What is in one operation of the shell's, unless one piece alone is more: a task that is asked to stop does
+    // between two.
+    const WAVE_COST: usize = 10000
 
-    // What is thrown away as one: a path that was given, or a folder with nothing else in it.
-    struct Piece { path: []u8, folded: bool }
+    const NO_PATH: u32 = 0xFFFFFFFF
 
-    // Throws all of `paths` away: null, or the place in it of one that couldn't be, when others may be gone. What
-    // can't be is where it was.
-    fn throw_all { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, paths: [][]u8 } -> !?usize {
-        let mut pieces = list::new(Piece){ realloc = heap::alloc, heap }
-        defer list::free{ list = &pieces }
-        let mut own = list::new(Text){ realloc = heap::alloc, heap }          // the paths that a folder was taken apart to
-        defer {
-            for &text in list::items{ list = own } { list::free{ list = &text } }
-            list::free{ list = &own }
-        }
-        try fold_paths{ &fs, heap, paths, into = &pieces }
+    // What is thrown away as one. `given`: a path that was; `folded`: a folder with nothing else in it; `hollow`: a
+    // folder that was cut, deleted once it is empty.
+    enum PieceKind: u8 { given, folded, hollow }
+
+    // `first` and `last`: of the paths it stands for, which `Pieces.next` links in their order.
+    struct Piece { path: []u8, kind: PieceKind, cost: usize, first: u32 = NO_PATH, last: u32 = NO_PATH }
+
+    // `own`: the paths that a folder was taken apart to.
+    struct Pieces { all: list::List(Piece, heap::Heap), next: list::List(u32, heap::Heap), own: list::List(Text, heap::Heap) }
+
+    fn make_pieces { heap: *mut heap::Heap } -> Pieces { return Pieces{ all = list::new(Piece){ realloc = heap::alloc, heap }, next = list::new(u32){ realloc = heap::alloc, heap }, own = list::new(Text){ realloc = heap::alloc, heap } } }
+
+    fn free_pieces { mut pieces: Pieces } {
+        for &text in list::items{ list = pieces.own } { list::free{ list = &text } }
+        list::free{ list = &pieces.own }
+        list::free{ list = &pieces.next }
+        list::free{ list = &pieces.all }
+    }
+
+    // Is told, after each wave, the places in `paths` of those that are gone. Where there is no memory to say so, a
+    // wave isn't told of.
+    type TellGone = &fn{ gone: []u32 }
+
+    fn tell_no_one { gone: []u32 } {}
+
+    // Throws all of `paths` away, in the order they come in: null, or the place in it of one that couldn't be, when
+    // others may be gone. What can't be is where it was.
+    fn throw_all { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, paths: [][]u8, tell: TellGone } -> !?usize {
+        let mut pieces = make_pieces{ heap }
+        defer free_pieces{ &pieces }
+        try plan_pieces{ &fs, heap, paths, cuts = target::OS == Os::windows, into = &pieces }
+        let mut gone = list::new(u32){ realloc = heap::alloc, heap }
+        defer list::free{ list = &gone }
         let mut at: usize = 0
-        while at < pieces.len {
+        while at < pieces.all.len {
             try task::check{ cancel = &fs }
-            let some = list::items{ list = pieces }[at..@min(at + AT_ONCE, pieces.len)]
+            let all = list::items{ list = pieces.all }
+            if all[at].kind == PieceKind::hollow {
+                clear_hollow{ &fs, heap, folder = all[at].path }
+                at = at + 1
+                continue
+            }
+            let some = all[at..find_wave_end{ pieces = all, from = at }]
             let end = try throw_some{ &proc, &fs, heap, pieces = some }
+            list::clear{ list = &gone }
             let left{ first, full } = end else {
+                for p in some { list_piece_paths{ pieces, piece = p, into = &gone } iferr {} }
+                if gone.len > 0 { tell{ gone = list::items{ list = gone } } }
                 at = at + some.len
                 continue
             }
+            for p in some[..first] { if fs::get_kind{ &fs, path = p.path } is fs::not_found { list_piece_paths{ pieces, piece = p, into = &gone } iferr {} } }
+            if gone.len > 0 { tell{ gone = list::items{ list = gone } } }
             let piece = some[first]
             // A folder that is open somewhere: what is in it goes, all but the way to that.
-            if not piece.folded or full { return find_first{ paths, piece = piece.path } }
+            if piece.kind != PieceKind::folded or full { return @as(usize, piece.first) }
             at = at + first + 1
-            try take_apart{ &fs, heap, paths, folder = piece.path, into = &pieces, own = &own }
+            try take_apart{ &fs, heap, paths, folder = piece, &pieces }
         }
         return null
+    }
+
+    // One piece at least, and as many more as a wave has time for.
+    fn find_wave_end { pieces: []Piece, from: usize } -> usize {
+        let mut cost = pieces[from].cost
+        for i in from + 1..pieces.len {
+            cost = cost + pieces[i].cost
+            if cost > WAVE_COST or pieces[i].kind == PieceKind::hollow { return i }
+        }
+        return pieces.len
+    }
+
+    fn list_piece_paths { pieces: Pieces, piece: Piece, mut into: list::List(u32, heap::Heap) } -> ! {
+        let mut i = piece.first
+        while i != NO_PATH {
+            try list::push{ list = &into, item = i }
+            i = list::items{ list = pieces.next }[i]
+        }
     }
 
     // `first`: the first that is still there; `full`: the bin doesn't take it.
@@ -70,61 +127,137 @@ namespace trash {
         return refused
     }
 
-    // What is in the folder `folder`, each to be thrown away by itself.
-    fn take_apart { mut fs: Fs, heap: *mut heap::Heap, paths: [][]u8, folder: []u8, mut into: list::List(Piece, heap::Heap), mut own: list::List(Text, heap::Heap) } -> ! {
-        let entries = fs::list_entries{ &fs, heap, realloc = heap::alloc, path = folder } iferr { return }
+    // The paths of `folder`, by what is in it: a piece for each, after all others.
+    fn take_apart { mut fs: Fs, heap: *mut heap::Heap, paths: [][]u8, folder: Piece, mut pieces: Pieces } -> ! {
+        let entries = fs::list_entries{ &fs, heap, realloc = heap::alloc, path = folder.path } iferr { return }
         defer fs::free_entries{ heap, realloc = heap::alloc, entries }
+        let mut places = map::make([]u8, u32){ realloc = heap::alloc, heap }
+        defer map::free{ m = &places }
         for e in entries {
             let mut text = make_text{ heap }
-            push_fmt{ into = &text, text = @fmt("{}/{}", folder, e.name) } iferr err{ error } {
+            push_fmt{ into = &text, text = @fmt("{}/{}", folder.path, e.name) } iferr err{ error } {
                 list::free{ list = &text }
                 return error
             }
-            list::push{ list = &own, item = text } iferr err{ error } {
+            list::push{ list = &pieces.own, item = text } iferr err{ error } {
                 list::free{ list = &text }
                 return error
             }
             let path = list::items{ list = text }
-            // One that was given, as a repository in the folder, goes whole or not at all.
-            let mut given = false
-            for p in paths { if p == path { given = true } }
-            try list::push{ list = &into, item = Piece{ path, folded = e.kind == fs::Kind::directory and not given } }
+            try map::put{ m = &places, key = path, value = @as(u32, pieces.all.len) }
+            // Hollow until something that was given is found to be in it.
+            try list::push{ list = &pieces.all, item = Piece{ path, kind = PieceKind::hollow, cost = 0, .. } }
+        }
+        let mut i = folder.first
+        while i != NO_PATH {
+            let after = list::items{ list = pieces.next }[i]
+            let path = paths[i]
+            let mut end = folder.path.len + 1
+            while end < path.len and path[end] != '/' { end = end + 1 }
+            if let k = map::get{ m = places, key = path[..end] } {
+                let piece = &list::items{ list = pieces.all }[k]
+                // One that was given, as a repository in the folder, goes whole or not at all.
+                let given = end == path.len
+                piece.kind = if given { PieceKind::given } else { PieceKind::folded }
+                piece.cost = if given { FILE_COST } else { FOLDER_COST }
+                add_piece_path{ &pieces, piece = @as(usize, k), path = i }
+            }
+            i = after
         }
     }
 
-    fn find_first { paths: [][]u8, piece: []u8 } -> usize {
-        for p at i in paths { if starts_with{ text = p, prefix = piece } and (p.len == piece.len or p[piece.len] == '/') { return i } }
-        return 0
+    // Path `path` is the last of the piece's.
+    fn add_piece_path { mut pieces: Pieces, piece: usize, path: u32 } {
+        let p = &list::items{ list = pieces.all }[piece]
+        let next = list::items{ list = pieces.next }
+        next[path] = NO_PATH
+        if p.last == NO_PATH { p.first = path } else { next[p.last] = path }
+        p.last = path
+    }
+
+    // Deletes the folder, and the empty ones in it. What has something in it stays.
+    fn clear_hollow { mut fs: Fs, heap: *mut heap::Heap, folder: []u8 } {
+        let entries = fs::list_entries{ &fs, heap, realloc = heap::alloc, path = folder } iferr { return }
+        defer fs::free_entries{ heap, realloc = heap::alloc, entries }
+        let mut name = make_text{ heap }
+        defer list::free{ list = &name }
+        for e in entries {
+            if e.kind != fs::Kind::directory { return }
+            list::clear{ list = &name }
+            push_fmt{ into = &name, text = @fmt("{}/{}", folder, e.name) } iferr { return }
+            fs::remove_dir{ &fs, path = list::items{ list = name } } iferr { return }
+        }
+        fs::remove_dir{ &fs, path = folder } iferr {}
     }
 
     // ---- folders for what is in them
 
-    // `paths` as pieces, each once. A folder is one where all that is in it, on disk, is given or is such a folder
-    // itself, or an empty one: so nothing goes that wasn't asked for, as a file that git ignores. A link is never
-    // looked behind.
-    fn fold_paths { mut fs: Fs, heap: *mut heap::Heap, paths: [][]u8, mut into: list::List(Piece, heap::Heap) } -> ! {
-        // Each path given, and each folder found to be whole; true for a folder.
-        let mut whole = map::make([]u8, bool){ realloc = heap::alloc, heap }
+    // A path that is given, or a folder all of which is: how many files are in it, how many folders and how many paths
+    // are right in it, and whether it is thrown away as what is in it.
+    struct Whole { folder: bool, files: usize = 1, folders: usize = 0, loose: usize = 0, cut: bool = false }
+
+    // `paths` as pieces, each once, in their order. A folder is one where all that is in it, on disk, is given or is
+    // such a folder itself, or an empty one: so nothing goes that wasn't asked for, as a file that git ignores. A link
+    // is never looked behind. `cuts`: a large folder is several.
+    fn plan_pieces { mut fs: Fs, heap: *mut heap::Heap, paths: [][]u8, cuts: bool, mut into: Pieces } -> ! {
+        let mut whole = map::make([]u8, Whole){ realloc = heap::alloc, heap }
         defer map::free{ m = &whole }
-        let mut folders = list::new([]u8){ realloc = heap::alloc, heap }      // those of `whole`
+        let mut folders = list::new([]u8){ realloc = heap::alloc, heap }      // those of `whole`, the deepest first
         defer list::free{ list = &folders }
         let mut most: usize = 0
         for p in paths {
-            try map::put{ m = &whole, key = p, value = false }
+            try map::put{ m = &whole, key = p, value = Whole{ folder = false, .. } }
             most = @max(most, p.len)
         }
         if paths.len >= FOLD_FROM { try find_whole{ &fs, heap, paths, most, &whole, &folders } }
-        let mut taken = map::make([]u8, bool){ realloc = heap::alloc, heap }
-        defer map::free{ m = &taken }
-        for p in paths {
-            if is_in_whole{ whole, path = p } or map::has{ m = taken, key = p } { continue }
-            try map::put{ m = &taken, key = p, value = true }
-            try list::push{ list = &into, item = Piece{ path = p, folded = false } }
+        if cuts { cut_folders{ &whole, folders = list::items{ list = folders } } }
+
+        let mut places = map::make([]u8, u32){ realloc = heap::alloc, heap }
+        defer map::free{ m = &places }
+        for _ in paths { try list::push{ list = &into.next, item = NO_PATH } }
+        let mut last: usize = 0
+        for p at i in paths {
+            // Files of one folder come after each other.
+            let mut place = last
+            if into.all.len == 0 or not is_in_piece{ piece = list::items{ list = into.all }[last], path = p } {
+                let path = find_piece{ whole, path = p }
+                if let k = map::get{ m = places, key = path } { place = @as(usize, k) } else {
+                    place = into.all.len
+                    try map::put{ m = &places, key = path, value = @as(u32, place) }
+                    let w = map::get{ m = whole, key = path } ifnull Whole{ folder = false, .. }
+                    try list::push{ list = &into.all, item = Piece{ path, kind = if w.folder { PieceKind::folded } else { PieceKind::given }, cost = if w.folder { FOLDER_COST + w.files * INSIDE_COST } else { FILE_COST }, .. } }
+                }
+            }
+            add_piece_path{ pieces = &into, piece = place, path = @as(u32, i) }
+            last = place
         }
-        for f in list::items{ list = folders } { if not is_in_whole{ whole, path = f } { try list::push{ list = &into, item = Piece{ path = f, folded = true } } } }
+        for f in list::items{ list = folders } { if (map::get{ m = whole, key = f } ifnull { continue }).cut { try list::push{ list = &into.all, item = Piece{ path = f, kind = PieceKind::hollow, cost = 0, .. } } } }
     }
 
-    fn is_in_whole { whole: map::Map([]u8, bool, heap::Heap), path: []u8 } -> bool { return map::has{ m = whole, key = find_folder{ path } ifnull { return false } } }
+    fn is_in_piece { piece: Piece, path: []u8 } -> bool { return piece.kind == PieceKind::folded and path.len > piece.path.len and path[piece.path.len] == '/' and starts_with{ text = path, prefix = piece.path } }
+
+    // The largest folder that is thrown away as one and has `path` in it, or `path`.
+    fn find_piece { whole: map::Map([]u8, Whole, heap::Heap), path: []u8 } -> []u8 {
+        let mut out = path
+        while true {
+            let folder = find_folder{ path = out } ifnull { return out }
+            let w = map::get{ m = whole, key = folder } ifnull { return out }
+            if w.cut { return out }
+            out = folder
+        }
+    }
+
+    // Marks the folders that are too large for one wave and are thrown away as what is in them, where that takes at
+    // most half as long again. A folder is only cut if the one it is in is.
+    fn cut_folders { mut whole: map::Map([]u8, Whole, heap::Heap), folders: [][]u8 } {
+        for k in 0..folders.len {
+            let folder = folders[folders.len - 1 - k]
+            if let up = find_folder{ path = folder } { if let w = map::get{ m = whole, key = up } { if not w.cut { continue } } }
+            let w = map::at{ m = whole, key = folder } ifnull { continue }
+            let inside = w.files * INSIDE_COST
+            w.cut = inside > WAVE_COST and w.folders > 0 and w.folders * FOLDER_COST + w.loose * FILE_COST <= inside / 2
+        }
+    }
 
     // The folder a path is in; null at the top of a drive or a disk, which never goes, and for a path whose names
     // Windows would read as others.
@@ -136,7 +269,7 @@ namespace trash {
     }
 
     // The deepest first, by the length of their paths: a folder's is longer than that of the one it is in.
-    fn find_whole { mut fs: Fs, heap: *mut heap::Heap, paths: [][]u8, most: usize, mut whole: map::Map([]u8, bool, heap::Heap), mut folders: list::List([]u8, heap::Heap) } -> ! {
+    fn find_whole { mut fs: Fs, heap: *mut heap::Heap, paths: [][]u8, most: usize, mut whole: map::Map([]u8, Whole, heap::Heap), mut folders: list::List([]u8, heap::Heap) } -> ! {
         let mut levels = list::new(list::List([]u8, heap::Heap)){ realloc = heap::alloc, heap }       // by length
         defer {
             for &l in list::items{ list = levels } { list::free{ list = &l } }
@@ -154,8 +287,10 @@ namespace trash {
             while i < list::items{ list = levels }[level].len {
                 let folder = list::items{ list = list::items{ list = levels }[level] }[i]
                 i = i + 1
-                if not try is_whole{ &fs, heap, folder, whole, &name } { continue }
-                try map::put{ m = &whole, key = folder, value = true }
+                // One that was given goes as it is.
+                if map::has{ m = whole, key = folder } { continue }
+                let found = try see_whole{ &fs, heap, folder, whole, &name } ifnull { continue }
+                try map::put{ m = &whole, key = folder, value = found }
                 try list::push{ list = &folders, item = folder }
                 try note_folder{ path = folder, &levels, &seen }
             }
@@ -169,22 +304,28 @@ namespace trash {
         try list::push{ list = &list::items{ list = levels }[folder.len], item = folder }
     }
 
-    fn is_whole { mut fs: Fs, heap: *mut heap::Heap, folder: []u8, whole: map::Map([]u8, bool, heap::Heap), mut name: Text } -> !bool {
+    // What is in the folder; null where there is something that wasn't given.
+    fn see_whole { mut fs: Fs, heap: *mut heap::Heap, folder: []u8, whole: map::Map([]u8, Whole, heap::Heap), mut name: Text } -> !?Whole {
         let entries = fs::list_entries{ &fs, heap, realloc = heap::alloc, path = folder } iferr err{ error } {
             if error is task::cancelled { return error }
-            return false
+            return null
         }
         defer fs::free_entries{ heap, realloc = heap::alloc, entries }
+        let mut out = Whole{ folder = true, files = 0, .. }
         for e in entries {
             list::clear{ list = &name }
             try add_text{ text = &name, bytes = folder }
             try add_text{ text = &name, bytes = "/" }
             try add_text{ text = &name, bytes = e.name }
             let path = list::items{ list = name }
-            if map::has{ m = whole, key = path } { continue }
-            if e.kind != fs::Kind::directory or not try is_empty{ &fs, heap, path } { return false }
+            if let w = map::get{ m = whole, key = path } {
+                out.files = out.files + w.files
+                if w.folder { out.folders = out.folders + 1 } else { out.loose = out.loose + 1 }
+                continue
+            }
+            if e.kind != fs::Kind::directory or not try is_empty{ &fs, heap, path } { return null }
         }
-        return true
+        return out
     }
 
     fn is_empty { mut fs: Fs, heap: *mut heap::Heap, path: []u8 } -> !bool {

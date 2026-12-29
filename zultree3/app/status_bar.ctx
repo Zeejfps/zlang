@@ -94,6 +94,6 @@ namespace zultree3 {
     }
 
     fn get_doing_words { lang: l10n::Lang, action: work::Action } -> []u8 {
-        return match action { fetch => tr::doing_fetch{ lang }, pull => tr::doing_pull{ lang }, push => tr::doing_push{ lang }, clone => tr::doing_clone{ lang }, update_submodules | add_submodule => tr::doing_modules{ lang }, else => tr::doing_other{ lang } }
+        return match action { fetch => tr::doing_fetch{ lang }, pull => tr::doing_pull{ lang }, push => tr::doing_push{ lang }, clone => tr::doing_clone{ lang }, update_submodules | add_submodule => tr::doing_modules{ lang }, discard => tr::discard_busy{ lang }, else => tr::doing_other{ lang } }
     }
 }

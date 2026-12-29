@@ -90,7 +90,7 @@ namespace git_action_pure_tests {
         try git::stage{ &proc, &fs, &said, dir, paths = ["a"] }
         try git::unstage{ &proc, &fs, &said, dir, paths = ["a"], base = git::Base::head }
         _ = try git::create_stash{ &proc, &fs, &said, dir, options = git::StashOptions{ message = "x", paths = ["a"], .. } }
-        _ = try git::discard{ &proc, &fs, &said, dir, paths = ["a", "b"], away = git::delete_for_good{ heap, _ } }
+        _ = try git::discard{ &proc, &fs, &said, dir, paths = ["a", "b"], away = git::delete_for_good{ heap, _ }, tell = git::tell_nothing{ _ } }
         _ = try git::commit{ &proc, &fs, &said, dir, message = "m", options = git::CommitOptions{ empty = true, .. } }
         _ = try git::create_branch{ &proc, &fs, &said, dir, name = "n", start = "HEAD", checkout = true }
         _ = try git::merge{ &proc, &fs, &said, dir, name = "main", options = git::MergeOptions{ .. } }

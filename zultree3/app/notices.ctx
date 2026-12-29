@@ -140,9 +140,9 @@ namespace zultree3 {
 
     // ---- actions that have ended
 
-    // Whether any had.
+    // Whether any had, or had got further.
     fn take_reports { mut app: App } -> bool {
-        let mut any = false
+        let mut any = settle_landed{ &app }
         while true {
             let mut report = work::take_report{ work = &app.work } ifnull { break }
             any = true

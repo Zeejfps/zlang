@@ -193,13 +193,13 @@ namespace git {
             try map::put{ m = &saved, key = cut{ text = fields.text, span = name }, value = true }
         }
         if not options.keep_index { try unstage{ &proc, &fs, &said, dir, paths = options.paths, base = Base::head } }
-        let r = try discard{ &proc, &fs, &said, dir, paths = options.paths, away = delete_saved{ heap, saved, top = trim_separators{ path = dir }.len + 1, _ } }
+        let r = try discard{ &proc, &fs, &said, dir, paths = options.paths, away = delete_saved{ heap, saved, top = trim_separators{ path = dir }.len + 1, _ }, tell = tell_nothing{ _ } }
         if not (r is done) { return git_failed{ step = "take the stashed changes out" } }
     }
 
     // An Away for clear_stashed: `top` is where a path from the top folder begins in one in full, unless
     // join_path has written that the longer way.
-    fn delete_saved { heap: *mut heap::Heap, saved: map::Map([]u8, bool, heap::Heap), top: usize, mut proc: Proc, mut fs: Fs, paths: [][]u8 } -> ?usize {
+    fn delete_saved { heap: *mut heap::Heap, saved: map::Map([]u8, bool, heap::Heap), top: usize, mut proc: Proc, mut fs: Fs, paths: [][]u8, tell: TellDone } -> ?usize {
         let mut own = make_text{ heap }
         defer list::free{ list = &own }
         for path at i in paths {

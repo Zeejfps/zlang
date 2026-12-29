@@ -41,6 +41,7 @@ namespace zultree3 {
             0
         }
         if app.losing.of_dialog { app.dialog.ticket = ticket }
+        if ticket != 0 { if report.action is discard{ paths } { note_discarding{ &app, repo = report.repo, ticket, paths } } }
         if app.drop_after.ticket == report.ticket { app.drop_after.ticket = ticket }
         close_losing{ &app }
     }

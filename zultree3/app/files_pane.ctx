@@ -185,7 +185,7 @@ namespace zultree3 {
             look.lead = b.height
             look.bare = true
         } }
-        if file >= of.listed.len or not (of.listed[file].source is uncommitted) { return look }
+        if file >= of.listed.len or not (of.listed[file].source is uncommitted) or of.listed[file].leaving != null { return look }
         let why = find_part_refusal{ lang = ui.lang, settings = app.store.settings, body }
         look.parts = if why.len > 0 { diffview::FileParts::refused{ why } } else { diffview::FileParts::movable }
         return look
