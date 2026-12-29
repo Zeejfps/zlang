@@ -206,6 +206,26 @@ namespace ui_sdl {
         return (flags & WINDOW_SHOWN) != 0 and (flags & WINDOW_MINIMIZED) == 0
     }
 
+    // How a window is on the screen: `normal` is where its place and size are its own to keep
+    // (get_window_placement).
+    enum WindowState: u8 { normal, maximized, minimized, hidden }
+
+    fn get_window_state { mut sdl: Sdl, host: Host, window: Window } -> WindowState {
+        let w = get_sdl_window{ host, window } ifnull { return WindowState::hidden }
+        let flags = SDL_GetWindowFlags{ &sdl, window = w }
+        if host.offscreen or (flags & WINDOW_SHOWN) == 0 { return WindowState::hidden }
+        if (flags & WINDOW_MINIMIZED) != 0 { return WindowState::minimized }
+        return if (flags & WINDOW_MAXIMIZED) != 0 { WindowState::maximized } else { WindowState::normal }
+    }
+
+    // Maximises a window that is shown: SDL shows one that is hidden by it. Put where it is to be when
+    // it is made normal again first (put_window).
+    fn maximize_window { mut sdl: Sdl, host: Host, window: Window } {
+        if host.offscreen { return }
+        let w = get_sdl_window{ host, window } ifnull { return }
+        SDL_MaximizeWindow{ &sdl, window = w }
+    }
+
     // Puts a window's client area's top left at `x`, `y` on the desktop.
     fn move_window { mut sdl: Sdl, host: Host, window: Window, x: i32, y: i32 } {
         let w = get_sdl_window{ host, window } ifnull { return }

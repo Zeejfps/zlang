@@ -650,7 +650,7 @@ ui/
                 its tooltip the whole label, the strip measuring, the drag's ghost and the ▾ list, DOCK_LIST_MOST tabs
                 wide (never wider than the window), by it; a tab never narrower than its controls need, whatever the most; `windows`: the DockWindows the docks of several windows share), DockStep, Dock, begin_dock,
                 next_dock (a loop: `dock.step` is a tab's header, a panel or a kept group's empty content), set_dock_tab,
-                begin_dock_tab_menu, focus_dock_tab, keep_dock_tab_hidden, set_dock_strip_button (a program's button after
+                begin_dock_tab_menu, focus_dock_tab, keep_dock_tab_hidden, set_dock_tab_tip (a tab's tooltip, when that is not its label), set_dock_strip_button (a program's button after
                 a group's tabs, a tab stop: `strip_clicked` and `strip_key` after the loop), get_dock_strip_height; groups as framed cards (the focused
                 one told by its tab's accent line, every frame the border), strips in the chrome (a row of every tab that scrolls, faded where tabs are
                 past its ends; the shown tab's line along its foot; ▾ list of every tab, ⋮ menu), drags (drag.ctx), drops, keys; across
@@ -757,7 +757,7 @@ ui/
   sdl/        namespace ui_sdl     the SDL2 host: windows, events routed to their window (`Routed`; pointer in device
                                    pixels), requests, sizes and scale a window; windows.ctx (several windows on one
                                    GL context, make_current, the pointer across windows, set_owner, bring_window_forward, preview
-                                   windows, the monitors and their following, find_window_below), place.ctx
+                                   windows, the monitors and their following, find_window_below; get_window_state, maximize_window), place.ctx
                                    (Monitor, Placement (ui::Placement), the pure placement rule), title.ctx
                                    (12.6: watch_title_bar, follow_title_drag: a title bar's drag in the
                                    program's loop; on Windows a comctl32 subclass that keeps the OS's modal

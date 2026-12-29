@@ -43,6 +43,7 @@ struct DockScene {
     added_group: u8,                // the group it said, the last time
     added_key: u64,                 // and the key
     long: u64,                      // a tab whose label is LONG_TITLE (0: none)
+    tipped: u64 = 0,                // a tab with a tooltip of its own (0: none)
     tab_most: f32,                  // the dock's DockOpts.tab_most
 }
 
@@ -51,7 +52,7 @@ const LONG_TITLE: []u8 = "Make the thread tabs in the dock strip stop growing wi
 
 
 fn make_dock_scene {} -> DockScene {
-    return DockScene{ layout = make_sample_layout{}, name = "dock", box = ui::Box{ .. }, panel_button = false, pushed = 0, changes = 0, closed = [0; 32], closed_count = 0, revealed = 0, focus = 0, hides = 0, adds = false, adds_left = false, added = 0, added_group = ui::DOCK_NONE, added_key = 0, long = 0, tab_most = ui::DOCK_TAB_MOST }
+    return DockScene{ layout = make_sample_layout{}, name = "dock", box = ui::Box{ .. }, panel_button = false, pushed = 0, changes = 0, closed = [0; 32], closed_count = 0, revealed = 0, focus = 0, hides = 0, adds = false, adds_left = false, added = 0, added_group = ui::DOCK_NONE, added_key = 0, long = 0, tab_most = ui::DOCK_TAB_MOST, .. }
 }
 
 // Tab `id`'s label in a scene whose `long` tab is `long`: LONG_TITLE for that one.
@@ -75,6 +76,7 @@ fn show_dock_scene { mut ui: ui::Ui, mut s: DockScene } {
             tab{ id } => {
                 let dot: ?ui::Color = if id == 3 { t.success } else { null }
                 ui::set_dock_tab{ &ui, &dock, label = get_scene_label{ long = s.long, id }, dot, closable = id != 1 }
+                if id == s.tipped { ui::set_dock_tab_tip{ &ui, &dock, tip = OWN_TIP } }
                 if id == s.hides { ui::keep_dock_tab_hidden{ &dock } }
                 let g = dock.group
                 if dock.layout.nodes[g].shown == id and ((s.adds and g == 1) or (s.adds_left and g == 0)) {

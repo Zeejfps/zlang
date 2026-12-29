@@ -112,6 +112,25 @@ fn shows_a_long_tabs_whole_label_as_its_tooltip_at_scale_1 { mut t: Test, mut me
 #test
 fn shows_a_long_tabs_whole_label_as_its_tooltip_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_tip{ &t, &mem, scale = 1.5 } }
 
+const OWN_TIP: []u8 = "what it is short for"
+
+// A tooltip the program gave a tab (set_dock_tab_tip): shown for a label that is whole, and in place
+// of one that is cut.
+#test
+fn shows_a_tabs_own_tooltip { mut t: Test, mut mem: Mem } -> ! {
+    for path at i in ["#4", "#3"] {
+        let mut heap = ui_check::make_heap{ &mem }
+        let mut r = try make_long_rig{ &heap, scale = 1.0, long = 3 }
+        r.s.tipped = if i == 0 { 4 } else { 3 }
+        let show = show_dock_scene{ &r.s, _ }
+        @require(&t, hover_node{ &r.d, &r.ui, path, show })
+        ui_test::step_frames{ &r.d, &r.ui, show, count = 8 }
+        let mut found = false
+        for k in 0..ui::get_node_count{ ui = r.ui } { if let n = ui::get_node{ ui = r.ui, index = k } { if n.role == ui::Role::tooltip and n.label == OWN_TIP { found = true } } }
+        @expect(&t, found and find_long_node{ ui = r.ui, role = ui::Role::tooltip } == null)
+    }
+}
+
 // The pointer resting on notes.txt (whole): no tooltip. On main.ctx (cut): after tip_delay its
 // tooltip, whose label is the whole of LONG_TITLE, in a card no wider than TIP_MOST on the
 // surface, its text wrapped (more than one line, none of them cut).

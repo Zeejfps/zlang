@@ -203,8 +203,9 @@ namespace ui {
     // What the program records at this step of the loop.
     union DockStep { none, tab{ id: u64 }, panel{ id: u64 }, empty{ group: u8 } }
 
-    // A tab's header as the program gave it this frame; `menu`: its menu was begun.
-    struct DockLabel { text: Span = Span{ .. }, dot: ?Color = null, closable: bool = true, menu: bool = false }
+    // A tab's header as the program gave it this frame; `tip`: its tooltip when that is not its label
+    // (set_dock_tab_tip); `menu`: its menu was begun.
+    struct DockLabel { text: Span = Span{ .. }, tip: Span = Span{ .. }, dot: ?Color = null, closable: bool = true, menu: bool = false }
 
     // A button the program puts in a group's strip right after its tabs (a new tab of the
     // group's kind): its icon, its tooltip and the program's key for it, which a click gives back
@@ -492,6 +493,16 @@ namespace ui {
             dock.fixed[dock.fixed_count] = dock.tabs[k]
             dock.fixed_count = dock.fixed_count + 1
         }
+    }
+
+    // The tooltip of the tab being asked for, after its set_dock_tab (copied, so it may be a buffer of
+    // the program's): what its label is short for. Without one a tab has a tooltip only where its label
+    // is cut, which is the label.
+    fn set_dock_tab_tip { mut ui: Ui, mut dock: Dock, tip: []u8 } {
+        if dock.phase != DOCK_ASK or dock.asked >= dock.count { return }
+        let k = @as(usize, dock.asked)
+        dock.labels[k].tip = keep_text{ &ui, text = tip } ifnull Span{ .. }
+        name_dock_tab{ &dock, tab = dock.tabs[k], info = dock.labels[k] }
     }
 
     // A button in the strip of the group being asked for, right after its tabs, with `icon` and
@@ -1049,7 +1060,8 @@ namespace ui {
         add_dock_tab_look{ &ui, id, info, width, on, accent = focused, over, close = button, ring = on and strip_focused, ghost = null }
         // A label cut with dots (by the tabs' most or by the row) has the whole of it as the
         // tab's tooltip.
-        if measure_dock_header{ &ui, info, most = MAX_PIXELS } > width { add_tooltip{ &ui, anchor = id, text = get_text{ ui, span = info.text } } }
+        let tip = get_text{ ui, span = info.tip }
+        if tip.len > 0 { add_tooltip{ &ui, anchor = id, text = tip } } else if measure_dock_header{ &ui, info, most = MAX_PIXELS } > width { add_tooltip{ &ui, anchor = id, text = get_text{ ui, span = info.text } } }
         let mut flags: u8 = 0
         if on { flags = flags | NODE_SELECTED }
         if it.held { flags = flags | NODE_PRESSED }
