@@ -1,0 +1,29 @@
+// ui_sdl: the local time's offset from UTC (plan section 12.19), for a program that shows a time
+// of day (zultree's turns). std's clock is UTC only, and the time zone is the OS's:
+//
+//  - Windows: the UTC time as a FILETIME, then a SYSTEMTIME, to local time through the time zone in
+//    force at that time (SystemTimeToTzSpecificLocalTime, kernel32), and back to a FILETIME: the
+//    difference is the offset, daylight time included.
+//  - macOS and Linux: localtime_r's tm_gmtoff (struct tm's eleventh field on both, at byte 40 on a
+//    64-bit system), from libSystem or libc.
+//
+// The libraries are opened by SDL_LoadObject for the call and closed after, so a program links
+// none of them, and one that is missing answers 0 (UTC).
+
+namespace ui_sdl {
+    // The furthest any zone is from UTC, in minutes (UTC+14, UTC-12).
+    const OFFSET_MOST: i32 = 14 * 60
+    // The latest time asked of the OS: 9999-12-31 23:59:59.999 UTC (a FILETIME and a time_t hold
+    // it, and SYSTEMTIME's year ends there).
+    const TIME_MOST: u64 = 253402300799999
+
+    // Minutes east of UTC of the local time at `unix_ms` (milliseconds since 1970-01-01 UTC), the
+    // zone's rules at that time (daylight time then, not now); 0 where the OS can't say, and for a
+    // time past TIME_MOST. Each system's way is its layer's `read_native_offset`.
+    fn read_utc_offset { mut sdl: Sdl, unix_ms: u64 } -> i32 {
+        if unix_ms > TIME_MOST { return 0 }
+        let minutes = read_native_offset{ &sdl, unix_ms }
+        if minutes > OFFSET_MOST or minutes < -OFFSET_MOST { return 0 }
+        return minutes
+    }
+}

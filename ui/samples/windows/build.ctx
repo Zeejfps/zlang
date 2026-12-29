@@ -8,6 +8,7 @@ use build::Build
 #build::sources{ dir = "../../../l10n/build" }
 #build::sources{ dir = "../../../l10n/gen" }
 #build::sources{ dir = "../../../l10n/runtime" }
+#build::sources{ dir = "../../sdl/build" }
 fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     let exe = build::exe{ &b, name = "windows", root = "." }
     build::add_sources{ &b, exe, dir = "../../core" }
@@ -16,7 +17,7 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     build::add_sources{ &b, exe, dir = "../../stage" }
     build::add_sources{ &b, exe, dir = "../../fonts" }
     build::add_sources{ &b, exe, dir = "../../gl" }
-    build::add_sources{ &b, exe, dir = "../../sdl" }
+    ui_sdl_build::add_sources{ &b, exe, dir = "../../sdl" }
     build::add_sources{ &b, exe, dir = "../../desk" }
     build::add_sources{ &b, exe, dir = "../../record" }
     build::add_sources{ &b, exe, dir = "../../test" }

@@ -1,0 +1,34 @@
+// Desktop notifications (ui/PLAN.md section 12.17), what the host builds and reads from bytes
+// without the OS: a toast's XML, the UTF-16 Windows takes, the D-Bus messages to the notification
+// server and its signals (checked against an independent D-Bus implementation, jeepney 0.9: the
+// calls below are byte for byte what it writes for the same arguments, and the signals and the
+// answer are what it wrote), the host's table of tags, and a click as the SDL event any thread
+// pushes, read back to its tag.
+
+use std::{Test}
+
+// ---- bytes
+#test
+fn makes_one_activator_clsid_an_id { mut t: Test } {
+    let a = ui_sdl::make_activator_clsid{ id = "zlang.zultree.1" }
+    let b = ui_sdl::make_activator_clsid{ id = "zlang.zultree.2" }
+    // the same each run, another for another id; a version 8 UUID of RFC 9562's variant
+    @expect(&t, a == ui_sdl::make_activator_clsid{ id = "zlang.zultree.1" } and a != b)
+    @expect(&t, (a.c >> 12) == 8 and (a.d[0] & 0xC0) == 0x80)
+    let mut text: [38]u8
+    ui_sdl::write_guid_text{ guid = ui_sdl::Guid{ a = 0x53E31837, b = 0x6600, c = 0x4A81, d = [0x93, 0x95, 0x75, 0xCF, 0xFE, 0x74, 0x6F, 0x94] }, into = &text }
+    let written: []u8 = text[..]
+    @expect(&t, written == "{53E31837-6600-4A81-9395-75CFFE746F94}")
+}
+
+#test
+fn narrows_an_activations_utf16_to_its_tag { mut t: Test } {
+    let w: [9]u16 = [0x74, 0xE9, 0x20AC, 0xD83D, 0xDE00, 0xDC00, 0x39, 0, 0x41]
+    let mut b: [32]u8
+    let n = ui_sdl::narrow_utf16{ text = &w[0], into = b[..] }
+    let got: []u8 = b[..n]
+    // one to four bytes, a lone low surrogate U+FFFD, stopped at the NUL
+    @expect(&t, got == "té€😀�9")
+    // cut where a character starts
+    @expect(&t, ui_sdl::narrow_utf16{ text = &w[0], into = b[..4] } == 3)
+}

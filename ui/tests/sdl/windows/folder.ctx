@@ -1,0 +1,274 @@
+// The folder picker (ui/PLAN.md section 12.20), what the host builds and reads without the OS:
+//
+//  - Windows: the dialog driven through its function table (IFileOpenDialog's places, the options,
+//    the title as UTF-16, the folder it starts in, the owner, the item picked read as a path, Cancel
+//    no folder), against objects of the test's own made of a table of callbacks; the CLSID and the
+//    IIDs as the SDK's headers write them; UTF-16 measured as UTF-8.
+//  - Linux: the portal's OpenFile and Request.Close byte for byte against an independent D-Bus
+//    implementation (jeepney 0.9: the calls below are what it writes for the same arguments), its
+//    Response read from jeepney's bytes (a folder picked past results of other types it skips, a
+//    Cancel in big-endian order) and its answer to OpenFile; the request's path and match rule;
+//    file:// URIs; X11's parent window; zenity's arguments.
+//  - The table: an answer for a ticket let go since names no slot; a cut start is none.
+
+use std::{Test}
+// A COM object: its table (`table` points at `methods`), what it gives, and what it was called with,
+// in order.
+struct FakeCom {
+    table: ?*?*mut u8 = null,
+    methods: [ui_sdl::DIALOG_METHODS]?*mut u8 = [null; ui_sdl::DIALOG_METHODS],
+    show_answer: i32 = 0,                          // what Show answers
+    result: ?*mut FakeCom = null,                  // the item GetResult gives
+    name: ?*u16 = null,                            // the path GetDisplayName gives
+    options: u32 = 0, title: [64]u16 = [0; 64], folder: ?*mut u8 = null, owner: ?*mut u8 = null, name_kind: u32 = 0,
+    calls: [16]u8 = [0; 16], count: usize = 0, released: u32 = 0,
+}
+
+type FakeRelease = extern fn{ this: *mut FakeCom } -> u32
+type FakeShow = extern fn{ this: *mut FakeCom, owner: ?*mut u8 } -> i32
+type FakeSetNumber = extern fn{ this: *mut FakeCom, value: u32 } -> i32
+type FakeGetNumber = extern fn{ this: *mut FakeCom, out: *mut u32 } -> i32
+type FakeSetObject = extern fn{ this: *mut FakeCom, object: *mut u8 } -> i32
+type FakeSetText = extern fn{ this: *mut FakeCom, text: *u16 } -> i32
+type FakeGetObject = extern fn{ this: *mut FakeCom, out: *mut ?*mut FakeCom } -> i32
+type FakeGetName = extern fn{ this: *mut FakeCom, kind: u32, out: *mut ?*u16 } -> i32
+
+fn note_call { this: *mut FakeCom, index: u8 } {
+    if this.count < this.calls.len {
+        this.calls[this.count] = index
+        this.count = this.count + 1
+    }
+}
+
+#c_callback{ any_thread = true }
+fn release_fake { this: *mut FakeCom } -> u32 {
+    note_call{ this, index = 2 }
+    this.released = this.released + 1
+    return 0
+}
+
+#c_callback{ any_thread = true }
+fn show_fake { this: *mut FakeCom, owner: ?*mut u8 } -> i32 {
+    note_call{ this, index = 3 }
+    this.owner = owner
+    return this.show_answer
+}
+
+#c_callback{ any_thread = true }
+fn set_fake_options { this: *mut FakeCom, value: u32 } -> i32 {
+    note_call{ this, index = 9 }
+    this.options = value
+    return 0
+}
+
+#c_callback{ any_thread = true }
+fn get_fake_options { this: *mut FakeCom, out: *mut u32 } -> i32 {
+    note_call{ this, index = 10 }
+    out.* = 0x1000                                 // FOS_HIDEMRUPLACES, the dialog's own: kept
+    return 0
+}
+
+#c_callback{ any_thread = true }
+fn set_fake_folder { this: *mut FakeCom, object: *mut u8 } -> i32 {
+    note_call{ this, index = 12 }
+    this.folder = object
+    return 0
+}
+
+#c_callback{ any_thread = true }
+fn set_fake_title { this: *mut FakeCom, text: *u16 } -> i32 {
+    note_call{ this, index = 17 }
+    let mut i: usize = 0
+    while i + 1 < this.title.len and (text + i).* != 0 {
+        this.title[i] = (text + i).*
+        i = i + 1
+    }
+    return 0
+}
+
+#c_callback{ any_thread = true }
+fn get_fake_result { this: *mut FakeCom, out: *mut ?*mut FakeCom } -> i32 {
+    note_call{ this, index = 20 }
+    out.* = this.result
+    return if this.result == null { -2147467259 } else { 0 }       // E_FAIL with none
+}
+
+#c_callback{ any_thread = true }
+fn get_fake_name { this: *mut FakeCom, kind: u32, out: *mut ?*u16 } -> i32 {
+    note_call{ this, index = 5 }
+    this.name_kind = kind
+    out.* = this.name
+    return 0
+}
+
+// The dialog: IUnknown's Release, IModalWindow's Show and IFileDialog's methods at their places.
+fn make_fake_dialog {} -> FakeCom {
+    let mut d = FakeCom{ .. }
+    let release: FakeRelease = release_fake
+    let show: FakeShow = show_fake
+    let set_options: FakeSetNumber = set_fake_options
+    let get_options: FakeGetNumber = get_fake_options
+    let set_folder: FakeSetObject = set_fake_folder
+    let set_title: FakeSetText = set_fake_title
+    let get_result: FakeGetObject = get_fake_result
+    d.methods[2] = @cast(*mut u8, release)
+    d.methods[3] = @cast(*mut u8, show)
+    d.methods[9] = @cast(*mut u8, set_options)
+    d.methods[10] = @cast(*mut u8, get_options)
+    d.methods[12] = @cast(*mut u8, set_folder)
+    d.methods[17] = @cast(*mut u8, set_title)
+    d.methods[20] = @cast(*mut u8, get_result)
+    return d
+}
+
+// The item: Release, and GetDisplayName at its place.
+fn make_fake_item { name: *u16 } -> FakeCom {
+    let mut d = FakeCom{ name, .. }
+    let release: FakeRelease = release_fake
+    let get_name: FakeGetName = get_fake_name
+    d.methods[2] = @cast(*mut u8, release)
+    d.methods[5] = @cast(*mut u8, get_name)
+    return d
+}
+
+// A box as the window's thread fills it: the title as UTF-16, an owner of process 7.
+fn make_test_box { title: []u8, owner: *mut u8 } -> ui_sdl::FolderBox {
+    let free: ui_sdl::PickerFreeText = free_fake_text
+    let is_window: ui_sdl::PickerIsWindow = is_fake_window
+    let window_process: ui_sdl::PickerWindowProcess = get_fake_window_process
+    let mut box = ui_sdl::FolderBox{ owner, process = 7, .. }
+    box.calls.free_text = free
+    box.calls.is_window = is_window
+    box.calls.window_process = window_process
+    _ = ui_sdl::widen_utf8{ text = title, into = box.title[..] }
+    return box
+}
+
+// Review finding 6: the owner is looked at right before Show: a window the host removed, a handle
+// that names no window, or a window of another process (a handle given to another) is no owner,
+// and the dialog is shown owned by nothing.
+#test
+fn shows_the_dialog_owned_only_by_a_window_still_there { mut t: Test } {
+    let mut dialog = make_fake_dialog{}
+    dialog.table = &dialog.methods[0]
+    dialog.show_answer = ui_sdl::ERROR_CANCELLED_RESULT
+    let mut owner: u8 = 0
+    let mut box = make_test_box{ title = "T", owner = &owner }
+    @expect(&t, ui_sdl::find_picker_owner{ box = &box } == @cast(*mut u8, &owner))
+    // removed by the host since
+    box.owner_gone = 1
+    ui_sdl::drive_folder_dialog{ box = &box, dialog = @cast(*mut u8, &dialog), folder = null }
+    @expect(&t, dialog.owner == null and ui_sdl::find_picker_owner{ box = &box } == null)
+    // no window any more
+    box.owner_gone = 0
+    let gone: ui_sdl::PickerIsWindow = is_no_window
+    box.calls.is_window = gone
+    @expect(&t, ui_sdl::find_picker_owner{ box = &box } == null)
+    // a window, of another process
+    let there: ui_sdl::PickerIsWindow = is_fake_window
+    box.calls.is_window = there
+    box.process = 8
+    @expect(&t, ui_sdl::find_picker_owner{ box = &box } == null)
+}
+
+// Review finding 5: the Windows thread's answer is in its box, marked done; the event that wakes
+// the loop carries nothing, so one SDL did not take loses no answer: the host reads the box.
+#test
+fn reads_a_windows_answer_from_its_box_without_its_event { mut t: Test } {
+    let mut box = ui_sdl::FolderBox{ refs = 2, .. }
+    let mut picker = ui_sdl::Picker{ state = ui_sdl::FolderState::asking, .. }
+    @expect(&t, not ui_sdl::take_windows_box{ box = @cast(*mut u8, &box), picker = &picker })
+    box.picked = true
+    box.path_len = 3
+    box.path[0] = 'C'
+    box.path[1] = ':'
+    box.path[2] = '\\'
+    ui_sdl::finish_folder_box{ box = &box }
+    @expect(&t, box.refs == 1 and box.done == 1)
+    @expect(&t, ui_sdl::take_windows_box{ box = @cast(*mut u8, &box), picker = &picker })
+    @expect(&t, box.refs == 0 and picker.picked and is_text{ a = picker.path[..picker.path_len], b = "C:\\" })
+    // a picker ended while its thread works: the owner marked gone, the record's reference given back
+    let mut out = ui_sdl::FolderBox{ refs = 2, .. }
+    ui_sdl::abandon_windows_box{ box = @cast(*mut u8, &out) }
+    @expect(&t, out.refs == 1 and out.owner_gone == 1)
+}
+
+// The dialog driven: the options its own and ours, the title, the folder it starts in, shown owned
+// by the window, the item picked read through GetDisplayName(SIGDN_FILESYSPATH) as UTF-8, each at
+// its place in the table, in that order; the item released.
+#test
+fn drives_the_folder_dialog_through_its_table { mut t: Test } {
+    let mut path: [32]u16
+    _ = ui_sdl::widen_utf8{ text = "C:\\Users\\me\\café src", into = path[..] }
+    let mut item = make_fake_item{ name = &path[0] }
+    item.table = &item.methods[0]
+    let mut dialog = make_fake_dialog{}
+    dialog.table = &dialog.methods[0]
+    dialog.result = &item
+    let mut start = FakeCom{ .. }
+    let mut owner: u8 = 0
+    let mut box = make_test_box{ title = "Choose a folder", owner = &owner }
+    ui_sdl::drive_folder_dialog{ box = &box, dialog = @cast(*mut u8, &dialog), folder = @cast(*mut u8, &start) }
+    // GetOptions, SetOptions, SetTitle, SetFolder, Show, GetResult
+    @expect(&t, dialog.count == 6 and is_text{ a = dialog.calls[..6], b = "\x0a\x09\x11\x0c\x03\x14" })
+    @expect(&t, dialog.options == 0x1000 | 0x20 | 0x40 | 0x800 | 0x8)
+    let mut title: [32]u8
+    let n = ui_sdl::narrow_utf16{ text = &dialog.title[0], into = title[..] }
+    @expect(&t, is_text{ a = title[..n], b = "Choose a folder" })
+    @expect(&t, dialog.folder == @cast(*mut u8, &start) and dialog.owner == @cast(*mut u8, &owner))
+    // the item's path as a file system path, made UTF-8, and the item released
+    @expect(&t, item.name_kind == 0x80058000 and is_text{ a = item.calls[..2], b = "\x05\x02" } and item.released == 1)
+    @expect(&t, box.picked and is_text{ a = box.path[..box.path_len], b = "C:\\Users\\me\\café src" })
+    // the dialog itself is the caller's to release
+    @expect(&t, dialog.released == 0)
+}
+
+// Cancel (Show's HRESULT_FROM_WIN32(ERROR_CANCELLED)): no folder, GetResult never asked; no title
+// and no start: neither set.
+#test
+fn takes_cancel_as_no_folder { mut t: Test } {
+    let mut dialog = make_fake_dialog{}
+    dialog.table = &dialog.methods[0]
+    dialog.show_answer = ui_sdl::ERROR_CANCELLED_RESULT
+    let mut owner: u8 = 0
+    let mut box = make_test_box{ title = "", owner = &owner }
+    box.picked = true
+    ui_sdl::drive_folder_dialog{ box = &box, dialog = @cast(*mut u8, &dialog), folder = null }
+    @expect(&t, dialog.count == 3 and is_text{ a = dialog.calls[..3], b = "\x0a\x09\x03" })
+    @expect(&t, not box.picked and box.path_len == 0)
+}
+
+// A path longer than FOLDER_PATH_MOST is no folder: a cut one would name another.
+#test
+fn takes_a_path_past_its_room_as_no_folder { mut t: Test } {
+    let mut long: [ui_sdl::FOLDER_PATH_MOST + 2]u16 = [0x61; ui_sdl::FOLDER_PATH_MOST + 2]
+    long[ui_sdl::FOLDER_PATH_MOST + 1] = 0
+    let mut item = make_fake_item{ name = &long[0] }
+    item.table = &item.methods[0]
+    let mut dialog = make_fake_dialog{}
+    dialog.table = &dialog.methods[0]
+    dialog.result = &item
+    let mut owner: u8 = 0
+    let mut box = make_test_box{ title = "T", owner = &owner }
+    ui_sdl::drive_folder_dialog{ box = &box, dialog = @cast(*mut u8, &dialog), folder = null }
+    @expect(&t, not box.picked and item.released == 1)
+    // one fewer fits whole
+    long[ui_sdl::FOLDER_PATH_MOST] = 0
+    ui_sdl::drive_folder_dialog{ box = &box, dialog = @cast(*mut u8, &dialog), folder = null }
+    @expect(&t, box.picked and box.path_len == ui_sdl::FOLDER_PATH_MOST)
+}
+
+#test
+fn names_the_dialog_as_the_sdk_does { mut t: Test } {
+    // {DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}, {D57C7288-D4AD-4768-BE02-9D969532D960},
+    // {43826D1E-E718-42EE-BC55-A1E261C37BFE}, as the registry writes them
+    let mut text: [38]u8
+    ui_sdl::write_guid_text{ guid = ui_sdl::CLSID_FILE_OPEN_DIALOG, into = &text }
+    @expect(&t, is_text{ a = text[..], b = "{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}" })
+    ui_sdl::write_guid_text{ guid = ui_sdl::IID_FILE_OPEN_DIALOG, into = &text }
+    @expect(&t, is_text{ a = text[..], b = "{D57C7288-D4AD-4768-BE02-9D969532D960}" })
+    ui_sdl::write_guid_text{ guid = ui_sdl::IID_SHELL_ITEM, into = &text }
+    @expect(&t, is_text{ a = text[..], b = "{43826D1E-E718-42EE-BC55-A1E261C37BFE}" })
+    // HRESULT_FROM_WIN32(ERROR_CANCELLED) and SIGDN_FILESYSPATH
+    @expect(&t, @as(i64, ui_sdl::ERROR_CANCELLED_RESULT) + 0x100000000 == 0x800704C7 and ui_sdl::SIGDN_FILESYSPATH == 0x80058000)
+}

@@ -1,0 +1,9 @@
+// ui_sdl: what macOS and Linux share of starting a program and reaping it: posix_spawnp and
+// waitpid as the C library has them, which macOS's notifications (osascript, macos/notify.ctx) and
+// Linux's folder picker (zenity, linux/folder.ctx) load from it.
+namespace ui_sdl {
+    type PosixSpawn = extern fn{ mut sdl: Sdl, pid: *mut i32, file: cstr, actions: ?*u8, attrs: ?*u8, argv: *?*u8, env: ?*?*u8 } -> i32
+    type WaitPid = extern fn{ mut sdl: Sdl, pid: i32, status: *mut i32, options: i32 } -> i32
+
+    const WNOHANG: i32 = 1                         // waitpid's: answer at once, 0 for a child still running
+}

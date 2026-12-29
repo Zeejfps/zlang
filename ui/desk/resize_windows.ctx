@@ -24,9 +24,10 @@ namespace ui_desk {
         window: *mut u8, msg: u32, wparam: u64, lparam: i64, id: u64, data: *mut ResizeLoop } -> i64
     type AttachResize = extern fn{ mut sdl: ui_sdl::Sdl, window: *mut u8, proc: ResizeProc, id: u64, data: *mut ResizeLoop } -> i32
     type DetachResize = extern fn{ mut sdl: ui_sdl::Sdl, window: *mut u8, proc: ResizeProc, id: u64 } -> i32
+    type NextResize = extern fn{ mut sdl: ui_sdl::Sdl, window: *mut u8, msg: u32, wparam: u64, lparam: i64 } -> i64
     struct ResizeLoop {
         desk: *mut Desk, uis: []mut ui::Ui, data: *mut u8, deliver: LiveTurn,
-        attach: AttachResize, detach: DetachResize, next: ui_sdl::DefSubclassProc,
+        attach: AttachResize, detach: DetachResize, next: NextResize,
         watched: [16]?ui_sdl::Window = [null; 16], sizing: ?*mut u8 = null,
     }
 
@@ -45,13 +46,12 @@ namespace ui_desk {
     }
 
     fn make_resize_loop { mut sdl: ui_sdl::Sdl, mut desk: Desk, uis: []mut ui::Ui, data: *mut u8, deliver: LiveTurn } -> ?ResizeLoop {
-        let watch = desk.host.title
-        ui_sdl::open_title_calls{ &sdl, watch }
-        let lib = watch.comctl ifnull { return null }
+        let lib = ui_sdl::find_subclass_library{ &sdl, host = desk.host } ifnull { return null }
         let attach = ui_sdl::SDL_LoadFunction{ &sdl, handle = lib, name = "SetWindowSubclass" } ifnull { return null }
         let detach = ui_sdl::SDL_LoadFunction{ &sdl, handle = lib, name = "RemoveWindowSubclass" } ifnull { return null }
+        let next = ui_sdl::SDL_LoadFunction{ &sdl, handle = lib, name = "DefSubclassProc" } ifnull { return null }
         return ResizeLoop{ desk = &desk, uis, data, deliver, attach = @cast(AttachResize, attach), detach = @cast(DetachResize, detach),
-            next = watch.default_proc ifnull { return null }, .. }
+            next = @cast(NextResize, next), .. }
     }
 
     fn watch_turn { mut live: ResizeLoop, program: Program, mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs,

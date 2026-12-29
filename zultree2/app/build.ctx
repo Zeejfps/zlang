@@ -11,6 +11,7 @@ use build::Build
 #build::sources{ dir = "../../l10n/build" }
 #build::sources{ dir = "../../l10n/gen" }
 #build::sources{ dir = "../../l10n/runtime" }
+#build::sources{ dir = "../../ui/sdl/build" }
 fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     let exe = build::exe{ &b, name = "zultree2", root = "." }
     build::add_sources{ &b, exe, dir = "../store" }
@@ -30,7 +31,7 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     build::add_sources{ &b, exe, dir = "../../ui/stage" }
     build::add_sources{ &b, exe, dir = "../../ui/fonts" }
     build::add_sources{ &b, exe, dir = "../../ui/gl" }
-    build::add_sources{ &b, exe, dir = "../../ui/sdl" }
+    ui_sdl_build::add_sources{ &b, exe, dir = "../../ui/sdl" }
     build::add_sources{ &b, exe, dir = "../../ui/desk" }
     build::add_sources{ &b, exe, dir = "../../ui/test" }
     build::add_sources{ &b, exe, dir = "../../png" }

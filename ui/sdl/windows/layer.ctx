@@ -1,0 +1,206 @@
+// ui_sdl's layer on Windows: what common/ calls of the platform, by the names every platform's
+// layer.ctx declares (macos/layer.ctx, linux/layer.ctx), over this folder's own calls. The common
+// files never ask which platform it is: build/sources.ctx adds one platform's folder, and that
+// folder's layer is what they call. A name added here is added to the other layers too, or the
+// program doesn't check for them (`ctxc check --os macos`, `--os linux`).
+namespace ui_sdl {
+    // ---- what the host keeps of the platform
+
+    type NativeWatch = WindowsWatch                // the system's theme, and DWM's calls (theme.ctx)
+    type NativeClipboard = WindowsClipboard        // the clipboard's pictures (clipboard.ctx)
+    type NativeOwners = WindowsOwnerCalls          // owned and modal windows (owner.ctx)
+    type NativeFolders = WindowsFolders            // the folder picker's thread (folder.ctx)
+    type NativeNotices = WindowsNotices            // WinRT's toasts (notify.ctx)
+
+    // A picker's record has nothing of Windows' own: its box is the record's (common/folder.ctx).
+    type NativePicker = NoNative
+
+    // A notification's slot: the toast (IToastNotification), its Activated handler's
+    // registration, and that handler, of which the slot holds a reference.
+    struct NativeNoticeSlot { toast: ?*mut u8 = null, token: i64 = 0, handler: ?*mut ComBox = null }
+
+    // Windows' changes come as SDL events: the host waits on SDL's queue alone.
+    const NATIVE_WATCH_MS: i32 = 0
+
+    // ---- the local time (common/clock.ctx)
+
+    fn read_native_offset { mut sdl: Sdl, unix_ms: u64 } -> i32 {
+        return read_windows_offset{ &sdl, unix_ms }
+    }
+
+    // ---- the system's theme and the title bar's colour (common/host.ctx)
+
+    fn start_native_watch { mut sdl: Sdl, cell: *mut u32, folders: *mut Folders } -> NativeWatch {
+        return start_windows_watch{ &sdl }
+    }
+
+    fn stop_native_watch { mut sdl: Sdl, mut watch: NativeWatch } {
+        stop_windows_watch{ &sdl, &watch }
+    }
+
+    fn read_native_dark { mut sdl: Sdl, watch: NativeWatch } -> bool {
+        return read_windows_dark{ &sdl, watch }
+    }
+
+    fn set_native_title_bar { mut sdl: Sdl, watch: NativeWatch, info: WmInfo, dark: bool } {
+        if info.subsystem != SYSWM_WINDOWS { return }
+        let window = info.window ifnull { return }
+        set_windows_title_bar{ &sdl, watch, window, dark }
+    }
+
+    // The main window kept off the screen while it is shown (DWMWA_CLOAK), or put back.
+    fn cloak_native { mut sdl: Sdl, watch: NativeWatch, info: WmInfo, cloak: bool } -> bool {
+        if info.subsystem != SYSWM_WINDOWS { return false }
+        let window = info.window ifnull { return false }
+        return cloak_window{ &sdl, watch, window, cloak }
+    }
+
+    // WM_SETTINGCHANGE and its kin come as SDL's window-system events.
+    fn is_native_theme_event { watch: NativeWatch, raw: RawEvent } -> bool {
+        return raw.kind == SYSWMEVENT
+    }
+
+    fn take_native_change { mut sdl: Sdl, mut host: Host } -> bool { return false }
+
+    fn is_native_watching { host: Host } -> bool { return false }
+
+    // ---- what the host does as it polls (common/host.ctx)
+
+    fn reap_native_children { mut sdl: Sdl, mut host: Host } {}
+
+    fn follow_native_folders { mut sdl: Sdl, mut folders: Folders } {}
+
+    // ---- the clipboard's pictures (common/host.ctx)
+
+    fn open_native_clipboard { mut sdl: Sdl } -> NativeClipboard {
+        return open_windows_clipboard{ &sdl }
+    }
+
+    fn read_native_image { mut sdl: Sdl, mut host: Host } -> bool {
+        return read_windows_image{ &sdl, &host }
+    }
+
+    fn close_native_clipboard { mut sdl: Sdl, mut clip: NativeClipboard } {
+        close_windows_clipboard{ &sdl, &clip }
+    }
+
+    // ---- owned and modal windows (common/windows.ctx)
+
+    fn close_native_owners { mut sdl: Sdl, mut calls: NativeOwners } {
+        close_windows_owner_calls{ &sdl, &calls }
+    }
+
+    // The owner's HWND set as the window's owner, the window hidden and shown again around it
+    // when it is shown, so the taskbar drops its button.
+    fn put_native_owner { mut sdl: Sdl, mut host: Host, window: Window, info: WmInfo, boss: ?WmInfo } {
+        if info.subsystem != SYSWM_WINDOWS { return }
+        let native = info.window ifnull { return }
+        let shown = not host.offscreen and is_window_shown{ &sdl, host, window }
+        if shown { hide_window{ &sdl, host, window } }
+        open_windows_owner_calls{ &sdl, calls = &host.owners.native }
+        put_windows_owner{ &sdl, calls = host.owners.native, window = native, owner = if let b = boss { b.window } else { null } }
+        if shown { show_window{ &sdl, &host, window } }
+    }
+
+    fn begin_native_modal { mut sdl: Sdl, host: Host, child: WmInfo, parent: WmInfo } -> bool {
+        if child.subsystem != SYSWM_WINDOWS or parent.subsystem != SYSWM_WINDOWS { return false }
+        let window = child.window ifnull { return false }
+        let owner = parent.window ifnull { return false }
+        return begin_windows_modal{ &sdl, calls = host.owners.native, window, owner }
+    }
+
+    fn end_native_modal { mut sdl: Sdl, host: Host, owner: *mut u8 } {
+        let enable = host.owners.native.enable ifnull { return }
+        _ = enable{ &sdl, window = owner, enabled = 1 }
+    }
+
+    // ---- the folder picker (common/folder.ctx)
+
+    fn ask_native_folder { mut sdl: Sdl, host: Host, mut folders: Folders, at: usize, title: []u8, start: []u8 } -> bool {
+        return ask_windows_folder{ &sdl, host, &folders, at, title, start }
+    }
+
+    fn stop_native_folders { mut sdl: Sdl, watch: NativeWatch, mut folders: Folders } {
+        stop_windows_folders{ &sdl, &folders }
+    }
+
+    // A box the host gives back: its owner marked gone, so the thread shows its dialog owned by
+    // nothing if it has not yet.
+    fn drop_native_box { box: *mut u8 } {
+        abandon_windows_box{ box }
+    }
+
+    fn end_native_picker { mut sdl: Sdl, watch: NativeWatch, mut folders: Folders, at: usize, quitting: bool } {}
+
+    fn take_native_box { box: *mut u8, mut picker: Picker } -> bool {
+        return take_windows_box{ box, &picker }
+    }
+
+    // ---- notifications (common/notify.ctx)
+
+    fn name_native_app { mut sdl: Sdl, id: []u8 } {
+        name_windows_app{ &sdl, id }
+    }
+
+    fn start_native_notices { mut sdl: Sdl, mut host: Host, mut notices: Notices } {
+        start_windows_notices{ &sdl, &notices }
+    }
+
+    fn show_native_notice { mut sdl: Sdl, mut host: Host, mut notices: Notices, pick: NoticePick, notice: Notice } -> bool {
+        return show_windows_notice{ &sdl, &notices, pick, notice }
+    }
+
+    fn take_back_native_notice { mut sdl: Sdl, mut host: Host, mut notices: Notices, slot: usize, tag: []u8 } {
+        take_back_windows_notice{ &sdl, &notices, slot }
+    }
+
+    fn stop_native_notices { mut sdl: Sdl, mut host: Host, mut notices: Notices } {
+        stop_windows_notices{ &sdl, &notices }
+    }
+
+    // A click event's tag, when the event is one of Windows' (its activator carries the tag in a
+    // box, WINDOWS_CLICK_CODE); null for any other.
+    fn take_native_click { mut sdl: Sdl, host: Host, code: i32, data: ?*mut u8, into: []mut u8 } -> ?usize {
+        if code != WINDOWS_CLICK_CODE { return null }
+        return take_windows_click{ box = data, into }
+    }
+
+    // ---- a title bar's drag (common/title.ctx), and the one the main window draws (frame.ctx)
+
+    fn watch_native_title_bar { mut sdl: Sdl, mut host: Host, window: Window } {
+        watch_windows_title_bar{ &sdl, &host, window }
+    }
+
+    fn unwatch_native_title_bar { mut sdl: Sdl, mut host: Host, window: Window } {
+        unwatch_windows_title_bar{ &sdl, &host, window }
+    }
+
+    fn detach_native_title { mut sdl: Sdl, watch: *mut TitleWatch } {
+        detach_title_frame{ &sdl, watch }
+    }
+
+    fn close_native_title { mut sdl: Sdl, watch: *mut TitleWatch } {
+        close_title_calls{ &sdl, watch }
+    }
+
+    fn take_native_title_press { watch: *mut TitleWatch } -> ?TitlePress {
+        return take_windows_title_press{ watch }
+    }
+
+    fn show_native_move_cursor { mut sdl: Sdl, watch: *mut TitleWatch } {
+        show_windows_move_cursor{ &sdl, watch }
+    }
+
+    fn release_native_title { mut sdl: Sdl, watch: *mut TitleWatch } {
+        release_windows_title{ &sdl, watch }
+    }
+
+    // ---- what a program subclasses a window with (ui/desk's resize loop)
+
+    // comctl32, which SetWindowSubclass, RemoveWindowSubclass and DefSubclassProc are in, opened
+    // with the title bar's calls; null where it is missing, and on the other platforms.
+    fn find_subclass_library { mut sdl: Sdl, host: Host } -> ?*mut u8 {
+        open_title_calls{ &sdl, watch = host.title }
+        return host.title.comctl
+    }
+}

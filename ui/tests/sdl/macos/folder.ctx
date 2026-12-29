@@ -1,0 +1,36 @@
+// The folder picker (ui/PLAN.md section 12.20), what the host builds and reads without the OS:
+//
+//  - Windows: the dialog driven through its function table (IFileOpenDialog's places, the options,
+//    the title as UTF-16, the folder it starts in, the owner, the item picked read as a path, Cancel
+//    no folder), against objects of the test's own made of a table of callbacks; the CLSID and the
+//    IIDs as the SDK's headers write them; UTF-16 measured as UTF-8.
+//  - Linux: the portal's OpenFile and Request.Close byte for byte against an independent D-Bus
+//    implementation (jeepney 0.9: the calls below are what it writes for the same arguments), its
+//    Response read from jeepney's bytes (a folder picked past results of other types it skips, a
+//    Cancel in big-endian order) and its answer to OpenFile; the request's path and match rule;
+//    file:// URIs; X11's parent window; zenity's arguments.
+//  - The table: an answer for a ticket let go since names no slot; a cut start is none.
+
+use std::{Test}
+// Review finding 3: macOS's block is a stack block the runtime copies: each copy holds a reference
+// to the box (the copy helper adds it, the dispose helper gives it back), so the box outlives
+// every copy AppKit may still release, whoever lets go first.
+#test
+fn keeps_the_mac_box_while_a_copy_of_its_block_lives { mut t: Test } {
+    let mut box = ui_sdl::MacFolderBox{ refs = 1, .. }
+    let mut copy = ui_sdl::FolderBlock{ box = &box, .. }
+    ui_sdl::copy_folder_block{ to = &copy }
+    @expect(&t, box.refs == 2)
+    // the host takes the answer first and gives its reference back: the copy's still holds
+    box.done = 1
+    box.picked = true
+    box.path_len = 2
+    box.path[0] = '/'
+    box.path[1] = 'x'
+    let mut picker = ui_sdl::Picker{ state = ui_sdl::FolderState::asking, .. }
+    @expect(&t, ui_sdl::take_mac_folder_box{ box = &box, picker = &picker })
+    @expect(&t, box.refs == 1 and picker.state == ui_sdl::FolderState::answered and is_text{ a = picker.path[..picker.path_len], b = "/x" })
+    // the runtime frees its copy: the last reference (the box has no free here, so nothing is freed)
+    ui_sdl::dispose_folder_block{ block = &copy }
+    @expect(&t, box.refs == 0)
+}

@@ -1,0 +1,18 @@
+// ui_sdl: the local time's offset from UTC on macOS and Linux (common/clock.ctx): localtime_r's
+// tm_gmtoff (struct tm's eleventh field on both, at byte 40 on a 64-bit system), from the C
+// library each system's layer names.
+namespace ui_sdl {
+    type LocalTimeR = extern fn{ mut sdl: Sdl, time: *i64, tm: *mut i64 } -> ?*mut u8
+
+    fn read_posix_offset { mut sdl: Sdl, lib: cstr, unix_ms: u64 } -> i32 {
+        let handle = SDL_LoadObject{ &sdl, file = lib } ifnull { return 0 }
+        defer SDL_UnloadObject{ &sdl, handle }
+        let f = SDL_LoadFunction{ &sdl, handle, name = "localtime_r" } ifnull { return 0 }
+        let local_time = @cast(LocalTimeR, f)
+        let seconds = @as(i64, unix_ms / 1000)
+        // struct tm: nine ints, then tm_gmtoff (a long) at byte 40 and tm_zone at 48.
+        let mut tm: [8]i64 = [0; 8]
+        if local_time{ &sdl, time = &seconds, tm = &tm[0] } == null { return 0 }
+        return @as(i32, tm[5] / 60)
+    }
+}

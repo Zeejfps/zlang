@@ -1,0 +1,173 @@
+// ui_sdl's layer on macOS: what common/ calls of the platform, by the names every platform's
+// layer.ctx declares (windows/layer.ctx, linux/layer.ctx), over this folder's own calls and
+// posix/'s. Most go through the Objective-C runtime the theme's watch opens (theme.ctx), so a
+// program links nothing for them. A name added here is added to the other layers too, or the
+// program doesn't check for them (`ctxc check --os windows`, `--os linux`).
+namespace ui_sdl {
+    // ---- what the host keeps of the platform
+
+    type NativeWatch = MacosWatch                  // the system's theme, and the Objective-C runtime (theme.ctx)
+    type NativeFolders = MacosFolders              // the folder picker's sheet (folder.ctx)
+    type NativeNotices = MacosNotices              // UNUserNotificationCenter, or osascript (notify.ctx)
+
+    // The clipboard's pictures and owned windows go through the watch's runtime: nothing of
+    // their own to keep.
+    type NativeClipboard = NoNative
+    type NativeOwners = NoNative
+
+    // A picker's record and a notification's slot have nothing of macOS's own: a picker's box is
+    // the record's (common/folder.ctx), and a notification is found by its tag.
+    type NativePicker = NoNative
+    type NativeNoticeSlot = NoNative
+
+    // The window system moves a window by its title bar in the program's loop (common/title.ctx):
+    // nothing to keep, and the main window keeps the title bar macOS draws.
+    type TitleWatch = NoNative
+
+    // macOS's changes come as SDL events: the host waits on SDL's queue alone.
+    const NATIVE_WATCH_MS: i32 = 0
+
+    // ---- the local time (common/clock.ctx)
+
+    fn read_native_offset { mut sdl: Sdl, unix_ms: u64 } -> i32 {
+        return read_posix_offset{ &sdl, lib = "/usr/lib/libSystem.B.dylib", unix_ms }
+    }
+
+    // ---- the system's theme and the title bar's colour (common/host.ctx)
+
+    fn start_native_watch { mut sdl: Sdl, cell: *mut u32, folders: *mut Folders } -> NativeWatch {
+        return start_macos_watch{ &sdl, cell }
+    }
+
+    fn stop_native_watch { mut sdl: Sdl, mut watch: NativeWatch } {
+        stop_macos_watch{ &sdl, &watch }
+    }
+
+    fn read_native_dark { mut sdl: Sdl, watch: NativeWatch } -> bool {
+        return read_macos_dark{ &sdl, watch }
+    }
+
+    fn set_native_title_bar { mut sdl: Sdl, watch: NativeWatch, info: WmInfo, dark: bool } {
+        if info.subsystem != SYSWM_COCOA { return }
+        let window = info.window ifnull { return }
+        set_macos_title_bar{ &sdl, watch, window, dark }
+    }
+
+    fn cloak_native { mut sdl: Sdl, watch: NativeWatch, info: WmInfo, cloak: bool } -> bool { return false }
+
+    fn is_native_theme_event { watch: NativeWatch, raw: RawEvent } -> bool {
+        return is_macos_theme_event{ watch, raw }
+    }
+
+    fn take_native_change { mut sdl: Sdl, mut host: Host } -> bool { return false }
+
+    fn is_native_watching { host: Host } -> bool { return false }
+
+    // ---- what the host does as it polls (common/host.ctx)
+
+    // osascript's children that ended, reaped.
+    fn reap_native_children { mut sdl: Sdl, mut host: Host } {
+        reap_osascript{ &sdl, notices = &host.notices.native, waiting = false }
+    }
+
+    fn follow_native_folders { mut sdl: Sdl, mut folders: Folders } {}
+
+    // ---- the clipboard's pictures (common/host.ctx)
+
+    fn open_native_clipboard { mut sdl: Sdl } -> NativeClipboard { return NativeClipboard{ .. } }
+
+    fn read_native_image { mut sdl: Sdl, mut host: Host } -> bool {
+        return read_macos_image{ &sdl, &host }
+    }
+
+    fn close_native_clipboard { mut sdl: Sdl, mut clip: NativeClipboard } {}
+
+    // ---- owned and modal windows (common/windows.ctx)
+
+    fn close_native_owners { mut sdl: Sdl, mut calls: NativeOwners } {}
+
+    fn put_native_owner { mut sdl: Sdl, mut host: Host, window: Window, info: WmInfo, boss: ?WmInfo } {
+        if info.subsystem != SYSWM_COCOA { return }
+        let native = info.window ifnull { return }
+        put_macos_owner{ &sdl, watch = host.watch.native, window = native, owner = if let b = boss { b.window } else { null } }
+    }
+
+    fn begin_native_modal { mut sdl: Sdl, host: Host, child: WmInfo, parent: WmInfo } -> bool {
+        if child.subsystem != SYSWM_COCOA or parent.subsystem != SYSWM_COCOA { return false }
+        let window = child.window ifnull { return false }
+        let owner = parent.window ifnull { return false }
+        return begin_macos_modal{ &sdl, watch = host.watch.native, window, owner }
+    }
+
+    fn end_native_modal { mut sdl: Sdl, host: Host, owner: *mut u8 } {
+        end_macos_modal{ &sdl, watch = host.watch.native, owner }
+    }
+
+    // ---- the folder picker (common/folder.ctx)
+
+    fn ask_native_folder { mut sdl: Sdl, host: Host, mut folders: Folders, at: usize, title: []u8, start: []u8 } -> bool {
+        return ask_macos_folder{ &sdl, host, &folders, at, title, start }
+    }
+
+    fn stop_native_folders { mut sdl: Sdl, watch: NativeWatch, mut folders: Folders } {
+        stop_macos_folders{ &sdl, &folders }
+    }
+
+    // The host's reference to a box given back: the sheet ends with its window.
+    fn drop_native_box { box: *mut u8 } {
+        release_mac_folder_box{ box = @cast(*mut MacFolderBox, box) }
+    }
+
+    fn end_native_picker { mut sdl: Sdl, watch: NativeWatch, mut folders: Folders, at: usize, quitting: bool } {}
+
+    fn take_native_box { box: *mut u8, mut picker: Picker } -> bool {
+        return take_mac_folder_box{ box = @cast(*mut MacFolderBox, box), &picker }
+    }
+
+    // ---- notifications (common/notify.ctx)
+
+    fn name_native_app { mut sdl: Sdl, id: []u8 } {}
+
+    fn start_native_notices { mut sdl: Sdl, mut host: Host, mut notices: Notices } {
+        _ = open_macos_notices{ &sdl, watch = host.watch.native, &notices }
+    }
+
+    fn show_native_notice { mut sdl: Sdl, mut host: Host, mut notices: Notices, pick: NoticePick, notice: Notice } -> bool {
+        return show_macos_notice{ &sdl, watch = host.watch.native, &notices, notice }
+    }
+
+    fn take_back_native_notice { mut sdl: Sdl, mut host: Host, mut notices: Notices, slot: usize, tag: []u8 } {
+        take_back_macos_notice{ &sdl, watch = host.watch.native, &notices, tag }
+    }
+
+    fn stop_native_notices { mut sdl: Sdl, mut host: Host, mut notices: Notices } {
+        stop_macos_notices{ &sdl, watch = host.watch.native, &notices }
+    }
+
+    // A click event's tag, when the event is one of macOS's (the delegate carries the
+    // notification's identifier, MACOS_CLICK_CODE); null for any other.
+    fn take_native_click { mut sdl: Sdl, host: Host, code: i32, data: ?*mut u8, into: []mut u8 } -> ?usize {
+        if code != MACOS_CLICK_CODE { return null }
+        return take_macos_click{ &sdl, watch = host.watch.native, text = data, into }
+    }
+
+    // ---- a title bar's drag (common/title.ctx)
+
+    fn watch_native_title_bar { mut sdl: Sdl, mut host: Host, window: Window } {}
+    fn unwatch_native_title_bar { mut sdl: Sdl, mut host: Host, window: Window } {}
+    fn detach_native_title { mut sdl: Sdl, watch: *mut TitleWatch } {}
+    fn close_native_title { mut sdl: Sdl, watch: *mut TitleWatch } {}
+    fn take_native_title_press { watch: *mut TitleWatch } -> ?TitlePress { return null }
+    fn show_native_move_cursor { mut sdl: Sdl, watch: *mut TitleWatch } {}
+    fn release_native_title { mut sdl: Sdl, watch: *mut TitleWatch } {}
+
+    // ---- the title bar a main window draws itself (windows/frame.ctx): macOS keeps its own
+
+    fn get_title_bar { mut sdl: Sdl, host: Host } -> ui::TitleBar { return ui::TitleBar{ .. } }
+    fn set_title_region { host: Host, ui: ui::Ui, title: ui::TitleBar } {}
+    fn extend_title_bar { mut sdl: Sdl, mut host: Host, color: ui::Color } -> bool { return false }
+
+    // ---- what a program subclasses a window with (ui/desk's resize loop): Windows' alone
+
+    fn find_subclass_library { mut sdl: Sdl, host: Host } -> ?*mut u8 { return null }
+}

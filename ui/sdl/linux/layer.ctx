@@ -1,0 +1,183 @@
+// ui_sdl's layer on Linux: what common/ calls of the platform, by the names every platform's
+// layer.ctx declares (windows/layer.ctx, macos/layer.ctx), over this folder's own calls and
+// posix/'s: the session bus (theme.ctx's connection, which the portal's folder picker and the
+// notifications share) and X11. A name added here is added to the other layers too, or the
+// program doesn't check for them (`ctxc check --os windows`, `--os macos`).
+namespace ui_sdl {
+    // ---- what the host keeps of the platform
+
+    type NativeWatch = LinuxWatch                  // the system's theme, and the bus's connection (theme.ctx)
+    type NativeClipboard = X11Clipboard            // the clipboard's pictures (clipboard.ctx)
+    type NativeOwners = X11OwnerCalls              // owned windows (owner.ctx)
+    type NativeFolders = LinuxFolders              // the portal's FileChooser, or zenity (folder.ctx)
+    type NativeNotices = LinuxNotices              // org.freedesktop.Notifications (notify.ctx)
+
+    // A picker's record: how it is out; the portal's call's serial (0: answered) and its
+    // request's object path, and the portal's unique name that answered it (empty: not yet);
+    // zenity's process, the read end of its output's pipe, and whether it wrote past the path's
+    // room.
+    struct NativePicker {
+        way: LinuxPicker = LinuxPicker::none, serial: u32 = 0,
+        handle: [FOLDER_HANDLE_MOST]u8 = [0; FOLDER_HANDLE_MOST], handle_len: usize = 0,
+        owner: [FOLDER_HANDLE_MOST]u8 = [0; FOLDER_HANDLE_MOST], owner_len: usize = 0,
+        child: i32 = 0, pipe: i32 = -1, cut: bool = false,
+    }
+
+    // A notification's slot: the server's id of it, and the serial of the Notify not answered
+    // yet (0: none).
+    struct NativeNoticeSlot { bus_id: u32 = 0, serial: u32 = 0 }
+
+    // The window system moves a window by its title bar in the program's loop (common/title.ctx):
+    // nothing to keep, and the main window keeps the title bar the window manager draws.
+    type TitleWatch = NoNative
+
+    // How long the host waits on SDL's queue at a time while it watches the bus or zenity too
+    // (`is_native_watching`).
+    const NATIVE_WATCH_MS: i32 = LINUX_WATCH_MS
+
+    // ---- the local time (common/clock.ctx)
+
+    fn read_native_offset { mut sdl: Sdl, unix_ms: u64 } -> i32 {
+        return read_posix_offset{ &sdl, lib = "libc.so.6", unix_ms }
+    }
+
+    // ---- the system's theme (common/host.ctx); the window manager draws the title bar
+
+    // The watch knows the host's folder asks, which the portal's answers on its bus go to.
+    fn start_native_watch { mut sdl: Sdl, cell: *mut u32, folders: *mut Folders } -> NativeWatch {
+        let mut watch = start_linux_watch{ &sdl }
+        watch.folders = folders
+        return watch
+    }
+
+    fn stop_native_watch { mut sdl: Sdl, mut watch: NativeWatch } {
+        stop_linux_watch{ &sdl, &watch }
+    }
+
+    fn read_native_dark { mut sdl: Sdl, watch: NativeWatch } -> bool {
+        return read_linux_dark{ &sdl, watch }
+    }
+
+    fn set_native_title_bar { mut sdl: Sdl, watch: NativeWatch, info: WmInfo, dark: bool } {}
+
+    fn cloak_native { mut sdl: Sdl, watch: NativeWatch, info: WmInfo, cloak: bool } -> bool { return false }
+
+    // The portal's changes come on the bus, not as SDL events (`take_native_change`).
+    fn is_native_theme_event { watch: NativeWatch, raw: RawEvent } -> bool { return false }
+
+    // A change the portal signalled since the last look.
+    fn take_native_change { mut sdl: Sdl, mut host: Host } -> bool {
+        return take_linux_change{ &sdl, watch = &host.watch.native, notices = host.notices }
+    }
+
+    // Whether the host watches more than SDL's queue: the bus, or a zenity's output.
+    fn is_native_watching { host: Host } -> bool {
+        return host.watch.native.connection != null or has_zenity_out{ folders = host.folders.* }
+    }
+
+    // ---- what the host does as it polls (common/host.ctx)
+
+    fn reap_native_children { mut sdl: Sdl, mut host: Host } {}
+
+    // Each zenity's output read; one that ended reaped, and its record answered.
+    fn follow_native_folders { mut sdl: Sdl, mut folders: Folders } {
+        follow_zenity{ &sdl, &folders }
+    }
+
+    // ---- the clipboard's pictures (common/host.ctx)
+
+    fn open_native_clipboard { mut sdl: Sdl } -> NativeClipboard {
+        return open_x11_clipboard{ &sdl }
+    }
+
+    fn read_native_image { mut sdl: Sdl, mut host: Host } -> bool {
+        return read_x11_image{ &sdl, &host }
+    }
+
+    fn close_native_clipboard { mut sdl: Sdl, mut clip: NativeClipboard } {
+        close_x11_clipboard{ &sdl, &clip }
+    }
+
+    // ---- owned windows (common/windows.ctx); X11 has no modal a program can make
+
+    fn close_native_owners { mut sdl: Sdl, mut calls: NativeOwners } {
+        close_x11_owner_calls{ &sdl, &calls }
+    }
+
+    // XSetTransientForHint. A Wayland session's windows are left unowned (SDL2 gives no way to
+    // the xdg parent).
+    fn put_native_owner { mut sdl: Sdl, mut host: Host, window: Window, info: WmInfo, boss: ?WmInfo } {
+        if info.subsystem != SYSWM_X11 { return }
+        let display = info.window ifnull { return }
+        open_x11_owner_calls{ &sdl, calls = &host.owners.native }
+        put_x11_owner{ &sdl, calls = host.owners.native, display, window = info.rest[0], owner = if let b = boss { b.rest[0] } else { 0 } }
+    }
+
+    fn begin_native_modal { mut sdl: Sdl, host: Host, child: WmInfo, parent: WmInfo } -> bool { return false }
+
+    fn end_native_modal { mut sdl: Sdl, host: Host, owner: *mut u8 } {}
+
+    // ---- the folder picker (common/folder.ctx)
+
+    fn ask_native_folder { mut sdl: Sdl, host: Host, mut folders: Folders, at: usize, title: []u8, start: []u8 } -> bool {
+        return ask_linux_folder{ &sdl, host, &folders, at, title, start }
+    }
+
+    fn stop_native_folders { mut sdl: Sdl, watch: NativeWatch, mut folders: Folders } {
+        stop_linux_folders{ &sdl, watch, &folders }
+    }
+
+    // Linux's pickers have no box: the portal answers on the bus, and zenity on its pipe.
+    fn drop_native_box { box: *mut u8 } {}
+
+    // The portal's request closed, or zenity ended (and reaped as the host polls).
+    fn end_native_picker { mut sdl: Sdl, watch: NativeWatch, mut folders: Folders, at: usize, quitting: bool } {
+        end_linux_picker{ &sdl, watch, &folders, at, quitting }
+    }
+
+    fn take_native_box { box: *mut u8, mut picker: Picker } -> bool { return false }
+
+    // ---- notifications (common/notify.ctx)
+
+    fn name_native_app { mut sdl: Sdl, id: []u8 } {}
+
+    fn start_native_notices { mut sdl: Sdl, mut host: Host, mut notices: Notices } {
+        start_linux_notices{ &sdl, watch = &host.watch.native }
+    }
+
+    fn show_native_notice { mut sdl: Sdl, mut host: Host, mut notices: Notices, pick: NoticePick, notice: Notice } -> bool {
+        return show_linux_notice{ &sdl, watch = &host.watch.native, &notices, pick, notice }
+    }
+
+    fn take_back_native_notice { mut sdl: Sdl, mut host: Host, mut notices: Notices, slot: usize, tag: []u8 } {
+        take_back_linux_notice{ &sdl, watch = &host.watch.native, &notices, slot }
+    }
+
+    fn stop_native_notices { mut sdl: Sdl, mut host: Host, mut notices: Notices } {
+        stop_linux_notices{ &sdl, watch = &host.watch.native, &notices }
+    }
+
+    // Linux's clicks name their slot by the event's code, which common/notify.ctx reads: none
+    // carries its tag.
+    fn take_native_click { mut sdl: Sdl, host: Host, code: i32, data: ?*mut u8, into: []mut u8 } -> ?usize { return null }
+
+    // ---- a title bar's drag (common/title.ctx)
+
+    fn watch_native_title_bar { mut sdl: Sdl, mut host: Host, window: Window } {}
+    fn unwatch_native_title_bar { mut sdl: Sdl, mut host: Host, window: Window } {}
+    fn detach_native_title { mut sdl: Sdl, watch: *mut TitleWatch } {}
+    fn close_native_title { mut sdl: Sdl, watch: *mut TitleWatch } {}
+    fn take_native_title_press { watch: *mut TitleWatch } -> ?TitlePress { return null }
+    fn show_native_move_cursor { mut sdl: Sdl, watch: *mut TitleWatch } {}
+    fn release_native_title { mut sdl: Sdl, watch: *mut TitleWatch } {}
+
+    // ---- the title bar a main window draws itself (windows/frame.ctx): the window manager's
+
+    fn get_title_bar { mut sdl: Sdl, host: Host } -> ui::TitleBar { return ui::TitleBar{ .. } }
+    fn set_title_region { host: Host, ui: ui::Ui, title: ui::TitleBar } {}
+    fn extend_title_bar { mut sdl: Sdl, mut host: Host, color: ui::Color } -> bool { return false }
+
+    // ---- what a program subclasses a window with (ui/desk's resize loop): Windows' alone
+
+    fn find_subclass_library { mut sdl: Sdl, host: Host } -> ?*mut u8 { return null }
+}
