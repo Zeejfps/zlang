@@ -50,14 +50,14 @@ namespace play {
         // original does with no sound device, audio.md), so sounds still start and end.
         let mut adev: ?*mut audio::Device = null
         if not opts.headless or opts.sound_device {
-            let opened = audio::open{ &sdl, rate = 44100, latency_ms = 60 } iferr err{ error } {
+            let opened = audio::open{ &sdl, &threads, rate = 44100, latency_ms = 60 } iferr err{ error } {
                 io::print_fmt{ io = &w.io, text = @fmt("kotor: no sound: {}\n", error) }
                 null
             }
             if opened != null { adev = try alloc::new(audio::Device, heap::Heap){ realloc = heap::alloc, heap = w.heap, value = opened } }
         }
         let rate: u32 = match adev { some{ value } => { value.rate } null => { 44100 } }
-        let mixer = try mix::make(heap::Heap){ realloc = heap::alloc, heap = w.heap, rate, voices_2d = 24, voices_3d = 16 }
+        let mixer = try mix::make(heap::Heap){ &threads, realloc = heap::alloc, heap = w.heap, rate, voices_2d = 24, voices_3d = 16 }
         speed::mute_unheard{ mixer, opts }
         // With a device, the mixer runs as a task of its own (audio.ctx), and stops before anything else this fn set up goes.
         let mut pump: task::Task(!)
@@ -146,7 +146,7 @@ namespace play {
         ambience::start_area{ a = &amb, &w }
         brace_sound{ &sdl, adev, mixer }
         // HOOK(minigames): a minigame area has a run, its own stage and its own frames (game/minigame*.ctx).
-        // In a heap block: the world keeps its address (spec §14, Escape check, rule 4).
+        // In a heap block: the world keeps its address (spec §14, Addresses of locals).
         let mg_models = try alloc::new(mdl_cache::Cache, heap::Heap){ realloc = heap::alloc, heap = w.heap, value = mdl_cache::new{ rm = w.rm.*, keep = w.mod_arena } }
         _ = try mg_game::enter{ &w, models = mg_models }
         let mut mg_stage = mg_game::Stage{ .. }
@@ -825,7 +825,7 @@ namespace play {
         audio::close{ &sdl, dev = d }
     }
 
-    fn brace_sound { mut sdl: sdl::Sdl, adev: ?*mut audio::Device, mixer: *mut mix::Mixer } {
+    fn brace_sound { mut sdl: sdl::Sdl, adev: ?*mut audio::Device, mixer: mix::Shared } {
         match adev {
             some{ value } => { audio::brace{ &sdl, dev = value, m = mixer } iferr {} }
             null => {}
@@ -847,7 +847,7 @@ namespace play {
     // through lib/frontend until New Game (its module's name, in the heap) or Quit (""). Headless,
     // the input script's `FRAME newgame` stands for the New Game button.
     fn front_end {
-        mut sdl: sdl::Sdl, mut w: world::World, mut dev: gpu::Device, mut frame: render::Frame, mixer: *mut mix::Mixer,
+        mut sdl: sdl::Sdl, mut w: world::World, mut dev: gpu::Device, mut frame: render::Frame, mixer: mix::Shared,
         adev: ?*mut audio::Device, scratch: alloc::Bytes, opts: options::Options, script: []Scripted,
         mut next_line: usize, mut frame_no: u64, mut disp: display::Display,
     } -> ![]u8 {
@@ -1531,7 +1531,7 @@ namespace play {
     // Before a saved game loads in the game (CGuiInGame::QuickLoad, CSWGuiSaveLoad::LoadSelectedGame):
     // sound mode 1 for 500 ms, the screen standing still, while the ambient bed fades out (0x005f4ae0).
     // Nothing to wait for with no device to hear it.
-    fn fade_before_load { mut sdl: sdl::Sdl, mut a: ambience::Ambience, adev: ?*mut audio::Device, mixer: *mut mix::Mixer } {
+    fn fade_before_load { mut sdl: sdl::Sdl, mut a: ambience::Ambience, adev: ?*mut audio::Device, mixer: mix::Shared } {
         let dev = adev ifnull { return }
         _ = ambience::set_mode{ &a, mode = ambience::MODE_FADE }
         let start = sdl::ticks{ &sdl }

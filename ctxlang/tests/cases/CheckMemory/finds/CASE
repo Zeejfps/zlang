@@ -1,0 +1,70 @@
+// `--check-memory` (spec §14, Checked memory) builds a program that stops where it uses memory it
+// gave back, with where the memory was made and where it was freed, and lists the heap blocks
+// that are never freed.
+
+// An element of a list that has grown since.
+//# $ ctxc run --check-memory {dir}/heap.ctx
+//# exit: 134
+//# stderr:
+//| heap: panic: memory read after it was freed: byte 0 of a block of 16
+//|   it was freed
+//|     at std::heap::alloc ({home}/std/heap.ctx:{n}:{n})
+//|     at std::alloc::resize(u32, std::heap::Heap) ({home}/std/alloc.ctx:{n}:{n})
+//|     at std::list::reserve(u32, std::heap::Heap) ({home}/std/list.ctx:{n}:{n})
+//|     at std::list::push(u32, std::heap::Heap) ({home}/std/list.ctx:{n}:{n})
+//|     at main ({dir}/heap.ctx:7:37)
+//|   it was made
+//|     at std::heap::alloc ({home}/std/heap.ctx:{n}:{n})
+//|     at std::alloc::resize(u32, std::heap::Heap) ({home}/std/alloc.ctx:{n}:{n})
+//|     at std::list::reserve(u32, std::heap::Heap) ({home}/std/list.ctx:{n}:{n})
+//|     at std::list::push(u32, std::heap::Heap) ({home}/std/list.ctx:{n}:{n})
+//|     at main ({dir}/heap.ctx:5:19)
+//|   at main ({dir}/heap.ctx:8:45)
+
+// What an arena handed out, after a reset.
+//# $ ctxc run --check-memory {dir}/arena.ctx
+//# exit: 134
+//# stderr:
+//| arena: panic: an arena's memory read after a reset, a restore or the arena's end freed it
+//|   it was freed
+//|     at std::arena::reset ({home}/std/arena.ctx:{n}:{n})
+//|     at main ({dir}/arena.ctx:7:17)
+//|   at main ({dir}/arena.ctx:8:23)
+
+// A block freed twice.
+//# $ ctxc run --check-memory {dir}/twice.ctx
+//# exit: 134
+//# stderr:
+//| twice: panic: a block of 16 bytes freed or resized after it was freed
+//|   it was freed
+//|     at std::heap::free_block ({home}/std/heap.ctx:{n}:{n})
+//|     at std::heap::alloc ({home}/std/heap.ctx:{n}:{n})
+//|     at std::alloc::resize(u32, std::heap::Heap) ({home}/std/alloc.ctx:{n}:{n})
+//|     at main ({dir}/twice.ctx:5:27)
+//|   it was made
+//|     at std::heap::alloc ({home}/std/heap.ctx:{n}:{n})
+//|     at std::alloc::resize(u32, std::heap::Heap) ({home}/std/alloc.ctx:{n}:{n})
+//|     at std::alloc::make(u32, std::heap::Heap) ({home}/std/alloc.ctx:{n}:{n})
+//|     at main ({dir}/twice.ctx:4:45)
+//|   at std::heap::free_block ({home}/std/heap.ctx:{n}:{n})
+//|   at std::heap::alloc ({home}/std/heap.ctx:{n}:{n})
+//|   at std::alloc::resize(u32, std::heap::Heap) ({home}/std/alloc.ctx:{n}:{n})
+//|   at main ({dir}/twice.ctx:6:27)
+
+// A local's address kept past its function. What shares a page with something live is filled with 0xDD
+// instead of taken away.
+//# $ ctxc run --check-memory {dir}/stack.ctx
+//# stdout:
+//| dddddddddddddddd
+
+// Blocks never freed, which is no error.
+//# $ ctxc run --check-memory {dir}/left.ctx
+//# stderr:
+//| check-memory: 3 heap blocks were never freed, 48 bytes
+//|   3 blocks, 48 bytes
+//|     made
+//|     at std::heap::alloc ({home}/std/heap.ctx:{n}:{n})
+//|     at std::alloc::resize(u32, std::heap::Heap) ({home}/std/alloc.ctx:{n}:{n})
+//|     at std::alloc::make(u32, std::heap::Heap) ({home}/std/alloc.ctx:{n}:{n})
+//|     at load ({dir}/left.ctx:2:107)
+//|     at main ({dir}/left.ctx:5:29)

@@ -1,0 +1,20 @@
+// std: checked. What std's heap and arenas ask of a program built with `ctxc run`, `test` or `exe`
+// and `--check-memory` (spec §14, Checked memory). This is the half of every other program, which
+// asks nothing: `ON` is false, and none of these is called. The other half is
+// std/os/checked/on.ctx, which the compiler's driver puts in this file's place.
+
+namespace std {
+    namespace checked {
+        const ON: bool = false
+
+        fn allocate { mut mem: Mem, size: usize, align: usize } -> ?*mut u8 { return null }
+        fn resize { mut mem: Mem, p: *mut u8, old: usize, size: usize, align: usize } -> ?*mut u8 { return null }
+        fn free { mut mem: Mem, p: *mut u8, size: usize } {}
+        fn count_live { mem: Mem } -> usize { return 0 }
+        fn take_arena { buf: *u8, from: usize, size: usize } -> ?*mut u8 { return null }
+        fn cut_arena { buf: *u8, to: usize } {}
+        fn end_arenas { p: *u8, size: usize } {}
+        fn find_stack {} -> usize { return 0 }
+        fn list_left {} -> []u8 { return "" }
+    }
+}

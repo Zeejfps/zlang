@@ -131,7 +131,7 @@ namespace tools {
     // tool has that name.
     // `calling`: the caller's token, which a call that changes something, or waits, checks still
     // is the caller's (hub::is_calling); null where the server vouches for it (its tests).
-    fn call { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), data: []u8, caller: proto::By, calling: ?hub::Calling, name: []u8, arguments: []u8, mut b: utf8::Builder(heap::Heap) } -> !bool {
+    fn call { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, hub: sync::Guarded(hub::Hub), data: []u8, caller: proto::By, calling: ?hub::Calling, name: []u8, arguments: []u8, mut b: utf8::Builder(heap::Heap) } -> !bool {
         let pages = mem::reserve{ &mem, size = SCRATCH_MOST } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages }
         let mut scratch = arena::new{ buf = pages }
@@ -139,7 +139,7 @@ namespace tools {
         let mut reader = json::Reader{ input = args, .. }
         let time = agent::read_time{ &clock }
         let mut said: slot::Said
-        run_tool{ &threads, &proc, &fs, &mem, &hub, data, caller, calling, name, &reader, &scratch, time, &said, &b } iferr err{ error } {
+        run_tool{ &threads, &proc, &fs, &mem, hub, data, caller, calling, name, &reader, &scratch, time, &said, &b } iferr err{ error } {
             if error is unknown_tool { return error }
             if error is told { return true }
             utf8::clear{ &b }
@@ -151,63 +151,63 @@ namespace tools {
     }
 
     // The tool `name`, its arguments read from `reader`, as `call` says.
-    fn run_tool { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, caller: proto::By, calling: ?hub::Calling, name: []u8, mut reader: json::Reader, mut scratch: arena::Arena, time: u64, mut said: slot::Said, mut b: utf8::Builder(heap::Heap) } -> ! {
+    fn run_tool { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), data: []u8, caller: proto::By, calling: ?hub::Calling, name: []u8, mut reader: json::Reader, mut scratch: arena::Arena, time: u64, mut said: slot::Said, mut b: utf8::Builder(heap::Heap) } -> ! {
         if name == "read_todos" {
             let a = try read_project_args{ &reader, heap = &scratch, realloc = arena::alloc }
-            return try sync::with{ guarded = &hub, run = read_todos{ caller, project = a.project, &b, _ } }
+            return try sync::with{ guarded = hub, run = read_todos{ caller, project = a.project, &b, _ } }
         }
         if name == "add_todo_item" {
             let a = try read_add_item_args{ &reader, heap = &scratch, realloc = arena::alloc }
             let change = proto::TodoChange::add_item{ group = a.group ifnull todos::TOP, text = a.text, notes = a.notes, at = a.at, id = null }
-            return try sync::with{ guarded = &hub, run = change_todos{ &threads, &fs, &mem, data, caller, calling, project = a.project, time, change, &b, _ } }
+            return try sync::with{ guarded = hub, run = change_todos{ &threads, &fs, &mem, data, caller, calling, project = a.project, time, change, &b, _ } }
         }
         if name == "edit_todo_item" {
             let a = try read_edit_item_args{ &reader, heap = &scratch, realloc = arena::alloc }
             if a.text == null and a.notes == null { return bad_arguments{ why = "give the item's new text, its new notes, or both" } }
             let change = proto::TodoChange::edit_item{ item = a.item, text = a.text, notes = a.notes }
-            return try sync::with{ guarded = &hub, run = change_todos{ &threads, &fs, &mem, data, caller, calling, project = a.project, time, change, &b, _ } }
+            return try sync::with{ guarded = hub, run = change_todos{ &threads, &fs, &mem, data, caller, calling, project = a.project, time, change, &b, _ } }
         }
         if name == "set_todo_state" {
             let a = try read_state_args{ &reader, heap = &scratch, realloc = arena::alloc }
             let change = proto::TodoChange::set_state{ item = a.item, state = a.state }
-            return try sync::with{ guarded = &hub, run = change_todos{ &threads, &fs, &mem, data, caller, calling, project = a.project, time, change, &b, _ } }
+            return try sync::with{ guarded = hub, run = change_todos{ &threads, &fs, &mem, data, caller, calling, project = a.project, time, change, &b, _ } }
         }
         if name == "add_todo_group" {
             let a = try read_add_group_args{ &reader, heap = &scratch, realloc = arena::alloc }
             let change = proto::TodoChange::add_group{ name = a.name, parent = a.parent, at = a.at, id = null }
-            return try sync::with{ guarded = &hub, run = change_todos{ &threads, &fs, &mem, data, caller, calling, project = a.project, time, change, &b, _ } }
+            return try sync::with{ guarded = hub, run = change_todos{ &threads, &fs, &mem, data, caller, calling, project = a.project, time, change, &b, _ } }
         }
         if name == "list_roles" {
             let a = try read_project_args{ &reader, heap = &scratch, realloc = arena::alloc }
-            return try sync::with{ guarded = &hub, run = list_roles{ caller, project = a.project, &b, _ } }
+            return try sync::with{ guarded = hub, run = list_roles{ caller, project = a.project, &b, _ } }
         }
         if name == "read_role" {
             let a = try read_read_role_args{ &reader, heap = &scratch, realloc = arena::alloc }
-            return try sync::with{ guarded = &hub, run = read_role{ caller, args = a, &b, _ } }
+            return try sync::with{ guarded = hub, run = read_role{ caller, args = a, &b, _ } }
         }
         if name == "save_role" {
             let a = try read_save_role_args{ &reader, heap = &scratch, realloc = arena::alloc }
-            return try sync::with{ guarded = &hub, run = save_role{ &threads, &fs, &mem, data, caller, calling, args = a, time, &b, _ } }
+            return try sync::with{ guarded = hub, run = save_role{ &threads, &fs, &mem, data, caller, calling, args = a, time, &b, _ } }
         }
         if name == "start_thread" {
             let a = try read_start_args{ &reader, heap = &scratch, realloc = arena::alloc }
-            return try start_thread{ &threads, &proc, &fs, &mem, &hub, data, caller, calling, args = a, time, &said, &b }
+            return try start_thread{ &threads, &proc, &fs, &mem, hub, data, caller, calling, args = a, time, &said, &b }
         }
         if name == "send_message" {
             let a = try read_send_args{ &reader, heap = &scratch, realloc = arena::alloc }
-            return try sync::with{ guarded = &hub, run = send_message{ &fs, &mem, caller, calling, args = a, time, &b, _ } }
+            return try sync::with{ guarded = hub, run = send_message{ &fs, &mem, caller, calling, args = a, time, &b, _ } }
         }
         if name == "wait_for_turn" {
             let a = try read_wait_args{ &reader, heap = &scratch, realloc = arena::alloc }
-            return try wait_for_turn{ &threads, &hub, caller, calling, args = a, &scratch, &b }
+            return try wait_for_turn{ &threads, hub, caller, calling, args = a, &scratch, &b }
         }
         if name == "read_thread" {
             let a = try read_read_args{ &reader, heap = &scratch, realloc = arena::alloc }
-            return try sync::with{ guarded = &hub, run = read_thread{ caller, args = a, &scratch, &b, _ } }
+            return try sync::with{ guarded = hub, run = read_thread{ caller, args = a, &scratch, &b, _ } }
         }
         if name == "list_threads" {
             let a = try read_threads_args{ &reader, heap = &scratch, realloc = arena::alloc }
-            return try sync::with{ guarded = &hub, run = list_threads{ caller, project = a.project, archived = a.archived ifnull false, &b, _ } }
+            return try sync::with{ guarded = hub, run = list_threads{ caller, project = a.project, archived = a.archived ifnull false, &b, _ } }
         }
         return unknown_tool
     }
@@ -477,13 +477,13 @@ namespace tools {
     // in (0: one of its own), and its agent's program, model, effort and role (role::fill).
     struct Begin { project: u32, mode: proto::Mode, host: u64, filled: role::Filled }
 
-    fn start_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, caller: proto::By, calling: ?hub::Calling, args: StartArgs, time: u64, mut said: slot::Said, mut b: utf8::Builder(heap::Heap) } -> ! {
+    fn start_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), data: []u8, caller: proto::By, calling: ?hub::Calling, args: StartArgs, time: u64, mut said: slot::Said, mut b: utf8::Builder(heap::Heap) } -> ! {
         if let k = args.agent { if k != proto::Agent::claude and k != proto::Agent::codex { return bad_arguments{ why = "agent is claude or codex" } } }
         if args.role != null and args.new_role != null { return bad_arguments{ why = "give role or new_role, not both" } }
         if args.message.len == 0 { return bad_arguments{ why = "the first message can't be empty" } }
         let choice = args.slot ifnull SlotChoice::new
         if choice == SlotChoice::unknown { return bad_arguments{ why = "slot is new or mine" } }
-        let begin = try sync::with{ guarded = &hub, run = plan_start{ caller, calling, args, mine = choice == SlotChoice::mine, _ } }
+        let begin = try sync::with{ guarded = hub, run = plan_start{ caller, calling, args, mine = choice == SlotChoice::mine, _ } }
         let parent: u64 = if caller is agent{ thread } { thread } else { 0 }
         let f = begin.filled
         let model = f.model[..f.model_len]
@@ -491,9 +491,9 @@ namespace tools {
         let name = args.name ifnull ""
         let mut id: u64 = 0
         if begin.host != 0 {
-            id = try pool::start_guest{ &threads, &fs, &mem, &hub, data, host = begin.host, agent = f.kind, mode = begin.mode, model, effort, name, role = f.choice, time, parent, first = args.message, by = caller, calling }
+            id = try pool::start_guest{ &threads, &fs, &mem, hub, data, host = begin.host, agent = f.kind, mode = begin.mode, model, effort, name, role = f.choice, time, parent, first = args.message, by = caller, calling }
         } else {
-            id = pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project = begin.project, agent = f.kind, base = args.base, more = false, mode = begin.mode, model, effort, name, role = f.choice, time, parent, first = args.message, by = caller, calling, &said } iferr err{ error } {
+            id = pool::start_thread{ &threads, &proc, &fs, &mem, hub, data, project = begin.project, agent = f.kind, base = args.base, more = false, mode = begin.mode, model, effort, name, role = f.choice, time, parent, first = args.message, by = caller, calling, &said } iferr err{ error } {
                 if error is hub::pool_full{ slots, most } {
                     try utf8::push_fmt{ &b, text = @fmt("All {} of the project's slots are in use, and {} is its most: start the thread in your own slot (slot mine), or ask the user to make room.", slots, most) }
                     return told
@@ -502,7 +502,7 @@ namespace tools {
             }
         }
         // The thread and its first message were made as one (pool.ctx): a failure left neither.
-        try sync::with{ guarded = &hub, run = write_started{ thread = id, &b, _ } }
+        try sync::with{ guarded = hub, run = write_started{ thread = id, &b, _ } }
     }
 
     // A new thread's project, mode, slot and agent, checked as the header says. `mine`: in the
@@ -572,19 +572,19 @@ namespace tools {
         try utf8::push_fmt{ &b, text = @fmt("). wait_for_turn with thread {} waits for its answer.", args.thread) }
     }
 
-    fn wait_for_turn { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), caller: proto::By, calling: ?hub::Calling, args: WaitArgs, mut scratch: arena::Arena, mut b: utf8::Builder(heap::Heap) } -> ! {
+    fn wait_for_turn { mut threads: Threads, hub: sync::Guarded(hub::Hub), caller: proto::By, calling: ?hub::Calling, args: WaitArgs, mut scratch: arena::Arena, mut b: utf8::Builder(heap::Heap) } -> ! {
         let seconds = @clamp(args.timeout_seconds ifnull WAIT_S, 1, WAIT_MOST_S)
         let most = @as(usize, @clamp(args.max_bytes ifnull RESULT_BYTES, READ_LEAST, READ_MOST))
-        try sync::with{ guarded = &hub, run = begin_wait{ caller, thread = args.thread, _ } }
-        defer sync::with{ guarded = &hub, run = end_wait{ caller, thread = args.thread, _ } }
+        try sync::with{ guarded = hub, run = begin_wait{ caller, thread = args.thread, _ } }
+        defer sync::with{ guarded = hub, run = end_wait{ caller, thread = args.thread, _ } }
         // Whether the thread has settled and what it came to are read in one hold of the lock,
         // so no turn starts between them.
-        let waited = task::run_within{ cancel = &threads, nanoseconds = @as(u64, seconds) * SECOND, run = sync::when{ &threads, guarded = &hub, ready = is_done{ thread = args.thread, calling, _ }, run = write_wait{ thread = args.thread, calling, timed_out = false, seconds, most, &scratch, &b, _ }, _ } }
+        let waited = task::run_within{ cancel = &threads, nanoseconds = @as(u64, seconds) * SECOND, run = sync::when{ &threads, guarded = hub, ready = is_done{ thread = args.thread, calling, _ }, run = write_wait{ thread = args.thread, calling, timed_out = false, seconds, most, &scratch, &b, _ }, _ } }
         if waited is err{ error } {
             if not (error is task::deadline_passed) { return error }
             // Timed out: what the thread is doing now (its result, if it has settled since).
             utf8::clear{ &b }
-            try sync::with{ guarded = &hub, run = write_wait{ thread = args.thread, calling, timed_out = true, seconds, most, &scratch, &b, _ } }
+            try sync::with{ guarded = hub, run = write_wait{ thread = args.thread, calling, timed_out = true, seconds, most, &scratch, &b, _ } }
         }
     }
 

@@ -586,13 +586,23 @@ namespace ir_read {
         } else if spells{ s = tag, lit = "bind" } {
             let callee = id32{ &r }
             k = ir::ExprKind::bind{ callee, args = try args{ &r } }
-        } else if spells{ s = tag, lit = "tbind" } {
-            let callee = id32{ &r }
-            let a = try args{ &r }
-            let name = try string{ &r }
-            k = ir::ExprKind::tbind{ callee, args = a, name, pos = pos{ &r } }
         } else if spells{ s = tag, lit = "rsize" } {
             k = ir::ExprKind::rsize{ e = try sub{ &r } }
+        } else if spells{ s = tag, lit = "sent" } {
+            let e = try sub{ &r }
+            let carry = id32{ &r }
+            let mut which = list::new(u32){ realloc = arena::alloc, heap = r.heap }
+            expect{ &r, c = '[' }
+            while more{ &r, close = ']' } { try list::push{ list = &which, item = id32{ &r } } }
+            expect{ &r, c = ']' }
+            let name = try string{ &r }
+            k = ir::ExprKind::sent{ e, carry, which = list::items{ list = which }, name, pos = pos{ &r } }
+        } else if spells{ s = tag, lit = "carry" } {
+            let what = @as(ir::Carried, named{ &r, names = ir::CARRIED[..] })
+            let by = try sub{ &r }
+            let p = try sub{ &r }
+            let size = num{ &r }
+            k = ir::ExprKind::carry{ what, k = by, p, size, align = num{ &r } }
         } else if spells{ s = tag, lit = "rcopy" } {
             let a = try sub{ &r }
             k = ir::ExprKind::rcopy{ e = a, into = try sub{ &r } }

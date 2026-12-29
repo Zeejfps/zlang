@@ -28,11 +28,11 @@ namespace term {
     type Terminals
     type Session
 
-    fn make { heap: *mut heap::Heap } -> error(alloc::out_of_memory)!Terminals from heap
+    fn make { heap: *mut heap::Heap } -> error(alloc::out_of_memory)!Terminals
 
     // Starts the task that wakes the window, before the first `open`. `wake` is used until `quit` returns: bind it in
     // the function that calls `quit`, not in one that returns before.
-    fn start { mut threads: Threads, mut terminals: Terminals, mut group: task::Group, wake: &thread fn{} into group } -> error(task::out_of_resources)!
+    fn start { mut threads: Threads, mut terminals: Terminals, mut group: task::Group, wake: &thread fn{} } -> error(task::out_of_resources)!
 
     // ---- opening
 
@@ -62,7 +62,7 @@ namespace term {
     fn open {
         mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, mut library: vt::Library,
         mut terminals: Terminals, mut group: task::Group, options: Options,
-    } -> error(alloc::out_of_memory, vt::bad_library, task::out_of_resources)!*mut Session from terminals
+    } -> error(alloc::out_of_memory, vt::bad_library, task::out_of_resources)!*mut Session
 
     // Closes it as a terminal's window is closed (pty::close), in its own time.
     fn close { mut terminals: Terminals, session: *mut Session }
@@ -71,7 +71,7 @@ namespace term {
     fn count_closing { terminals: Terminals } -> usize
 
     // Closes all there are, side by side, and waits until nothing of them is left: a grace and a second at most.
-    fn quit { mut terminals: Terminals, mut threads: Threads, mut group: task::Group ends }
+    fn quit { mut terminals: Terminals, mut threads: Threads, mut group: task::Group }
 
     // ---- what a person does
 
@@ -120,10 +120,10 @@ namespace term {
     // The screen as it is now, if anything in it changed since the last one taken; null if not, and for the moment that a
     // long search or a resize takes, after which the window is woken. An update that the program wants shown whole is,
     // or as far as it is after 150 ms.
-    fn take_frame { session: *mut Session } -> ?*vt::Frame from session
+    fn take_frame { session: *mut Session } -> ?*vt::Frame
 
     // The one taken last, to draw again; an empty one before the first.
-    fn get_frame { session: *mut Session } -> *vt::Frame from session
+    fn get_frame { session: *mut Session } -> *vt::Frame
 
     // Whether anything was selected when a frame was last asked for.
     fn has_selection { session: *mut Session } -> bool
@@ -143,13 +143,13 @@ namespace term {
         state: bool = false, title: bool = false, folder: bool = false, bell: bool = false,
         clipboard: ?[]u8 = null, copied: ?[]u8 = null, ask: ?Ask = null, found: ?Found = null,
     }
-    fn take_news { session: *mut Session } -> News from session
+    fn take_news { session: *mut Session } -> News
 
     // As of the last take_news. What `why` has of text is the session's.
-    fn get_state { session: *mut Session } -> State from session
-    fn get_title { session: *mut Session } -> []u8 from session     // what the program calls itself, "" for nothing
-    fn get_name { session: *mut Session } -> []u8 from session      // the program's file, without folder and ending; "" until it runs
-    fn get_folder { session: *mut Session } -> vt::Folder from session
+    fn get_state { session: *mut Session } -> State
+    fn get_title { session: *mut Session } -> []u8     // what the program calls itself, "" for nothing
+    fn get_name { session: *mut Session } -> []u8      // the program's file, without folder and ending; "" until it runs
+    fn get_folder { session: *mut Session } -> vt::Folder
 
     // ---- for a dialog about a paste, as GitBench has it
 

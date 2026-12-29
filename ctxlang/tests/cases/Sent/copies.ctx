@@ -1,0 +1,54 @@
+// What a task is given is copied with all that it reads: text, slices of slices, what a union
+// holds, C strings and other function values. The starter overwrites its own while the task sleeps.
+
+use std::{Io, Threads, io, task, thread}
+
+struct Options { name: []u8, tags: [][]u8, limit: ?u32, kind: Kind }
+union Kind { plain, named{ text: []u8 }, many{ items: []Pair } }
+struct Pair { key: []u8, value: u32 }
+
+fn say { mut io: Io, prefix: []u8, line: []u8 } {
+    io::print_fmt{ &io, text = @fmt("{}{}\n", prefix, line) }
+}
+
+fn work { mut io: Io, mut threads: Threads, opts: Options, tell: &thread fn{ line: []u8 }, then: &thread fn{}, two: [2][]u8, title: ?[]u8, c: cstr } -> ! {
+    thread::sleep{ &threads, nanoseconds = 50000000 }
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", opts.name, opts.tags.len, opts.tags[0], opts.tags[1]) }
+    match opts.kind {
+        many{ items } => { for p in items { io::print_fmt{ &io, text = @fmt("{}={}\n", p.key, p.value) } } }
+        else => { io::print_fmt{ &io, text = @fmt("other\n") } }
+    }
+    tell{ line = two[1] }
+    then{}
+    if let t = title { io::print_fmt{ &io, text = @fmt("title {}\n", t) } }
+    io::print_fmt{ &io, text = @fmt("{}\n", @cast(*u8, c).*) }
+}
+
+fn start { mut io: Io, mut threads: Threads, mut task: task::Task(!), text: []mut u8, tags: [][]u8, items: []Pair } -> ! {
+    let said: []u8 = text[..3]
+    try task::start_concurrent{ &threads, &task, run = work{
+        &io, &threads, opts = Options{ name = text, tags, limit = 3, kind = Kind::many{ items } },
+        tell = say{ &io, prefix = said, _ }, then = say{ &io, prefix = text[3..], line = tags[0], _ }, two = [said, text], title = text, c = "Zed", _ } }
+}
+
+fn main { mut io: Io, mut threads: Threads } -> ! {
+    let mut text: [6]u8 = ['a', 'b', 'c', 'd', 'e', 'f']
+    let mut tags: [2][]u8 = [text[..2], text[2..]]
+    let mut items: [2]Pair = [Pair{ key = text[1..3], value = 7 }, Pair{ key = "static", value = 8 }]
+    let mut t: task::Task(!)
+    let again: []mut u8 = text[..]
+    let pairs: []mut Pair = items[..]
+    try start{ &io, &threads, task = &t, text = text[..], tags = tags[..], items = items[..] }
+    for &b in again { b = '#' }
+    pairs[0] = Pair{ key = "gone", value = 0 }
+    try task::wait{ &threads, task = &t }
+}
+//# stdout:
+//| abcdef 2 ab cdef
+//| bc=7
+//| static=8
+//| abcabcdef
+//| defab
+//| title abcdef
+//| 90
+//# interp: cannot run

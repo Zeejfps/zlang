@@ -1,0 +1,211 @@
+// What a task may be given (spec §15, Tasks): the types of what a `&thread fn`'s or a
+// `&parallel fn`'s bind holds, and those of a generic parameter `R: sent`. Two tasks can only
+// race on memory that one of them writes through a pointer, and a program has no state at top
+// level, so a bind that holds no such pointer can't race.
+
+use std::{list, map, slice, utf8}
+
+namespace check {
+    // Which rule a type is held to.
+    enum Sending: u8 {
+        given,          // what a `&thread fn` holds, a copy of its own: no pointer but a slice that only reads
+        lent,           // what a `&parallel fn` holds, uncopied while its lender waits: no pointer that writes
+        returned,       // what a task returns: no slice or pointer that only reads, which may be into the task's copy
+        failed,         // what an error it fails with holds: as returned, but text, which is kept (ctxrt.h, ctx_carry_kept)
+    }
+
+    // Whether another fn value's calls may be where a value of crossing `to` is called: a
+    // `&fn` is taken for either, and a `&thread fn`, whose own copy no call changes, may be
+    // called on several threads at once.
+    fn crosses_as { from: syntax::Crossing, to: syntax::Crossing } -> bool {
+        return to == syntax::Crossing::none or from == to or (from == syntax::Crossing::thread and to == syntax::Crossing::parallel)
+    }
+
+    // The part of type t that rule `how` refuses, or NONE. seen: the structs and unions being
+    // looked into, whose own parts in themselves are as they are.
+    fn unsent { mut c: Checker, t: Id, how: Sending, seen: []u32 } -> Id {
+        let x = types::prune{ s = c.ty, t }
+        let failing = if how == Sending::returned { Sending::failed } else { how }
+        let back = how == Sending::returned or how == Sending::failed
+        match types::get{ s = c.ty, id = x } {
+            ptr{ elem, mutable, c_string } => {
+                if c_string and how == Sending::failed { return NONE }
+                if back { return if mutable { unsent{ &c, t = elem, how, seen } } else { x } }
+                // A struct of capabilities alone has no bytes to write.
+                if mutable { return if how == Sending::lent and holds_only_caps{ &c, t = elem } { NONE } else { x } }
+                if c_string { return NONE }
+                return if how == Sending::lent { unsent{ &c, t = elem, how, seen } } else { x }
+            }
+            slice{ elem, mutable } => {
+                if how == Sending::failed and not mutable and types::prune{ s = c.ty, t = elem } == types::U8 { return NONE }
+                if mutable == back { return unsent{ &c, t = elem, how, seen } }
+                return x
+            }
+            opt{ elem } | array{ elem } => { return unsent{ &c, t = elem, how, seen } }
+            distinct{ base } => { return unsent{ &c, t = base, how, seen } }
+            func{ bound, thread } => {
+                // A named function's value is static. A `&parallel fn` that is lent on is an unchecked
+                // operation: whoever gives it to a task waits for the task, as std's task::each does.
+                if not bound or thread == syntax::Crossing::parallel { return NONE }
+                if back { return x }
+                return if crosses_as{ from = thread, to = if how == Sending::lent { syntax::Crossing::parallel } else { syntax::Crossing::thread } } { NONE } else { x }
+            }
+            record{ decl } => {
+                if has_id{ xs = seen, n = decl } or get_decl{ c, d = decl }.shared { return NONE }
+                let inner = set_add{ c, xs = seen, n = decl }
+                let fs = part_fields{ &c, t = x }
+                for f in fs {
+                    let bad = unsent{ &c, t = f.ty, how, seen = inner }
+                    if bad != NONE { return bad }
+                }
+                return NONE
+            }
+            sum{ decl } => {
+                if has_id{ xs = seen, n = decl } { return NONE }
+                let inner = set_add{ c, xs = seen, n = decl }
+                let vs = variants_of{ &c, t = x }
+                for i in 0..vs.len {
+                    let fs = vs[i].fields ifnull { continue }
+                    for f in fs {
+                        let bad = unsent{ &c, t = f.ty, how, seen = inner }
+                        if bad != NONE { return bad }
+                    }
+                }
+                return NONE
+            }
+            res{ ok, errs } => {
+                let bad = unsent{ &c, t = ok, how, seen }
+                return if bad != NONE { bad } else { unsent{ &c, t = errs, how, seen } }
+            }
+            errs{ owner, one } => {
+                if one != NONE { return unsent_fault{ &c, ds = one_id{ c, n = one }, how = failing, seen } }
+                // Any error: what it holds isn't known, so it is held to none here. The binds
+                // that make one are, each by its own set.
+                if owner == NONE { return NONE }
+                let set = map::get{ m = c.sets, key = owner } ifnull { return NONE }
+                return unsent_fault{ &c, ds = set, how = failing, seen }
+            }
+            eset{ errs } => { return unsent_fault{ &c, ds = errs, how = failing, seen } }
+            ejoin{ errs } => { return unsent_fault{ &c, ds = errs, how = failing, seen } }
+            param{ decl, index } => {
+                let ks = get_decl{ c, d = decl }.tkinds
+                if index < ks.len and ks[index] != syntax::ParamKind::any { return NONE }
+                return if back { NONE } else { x }
+            }
+            else => { return NONE }
+        }
+    }
+
+    // The part of an error's payload that rule `how` refuses, of the errors ds, or NONE.
+    fn unsent_fault { mut c: Checker, ds: []u32, how: Sending, seen: []u32 } -> Id {
+        for d in ds {
+            for f in get_decl{ c, d }.fields {
+                let bad = unsent{ &c, t = f.ty, how, seen }
+                if bad != NONE { return bad }
+            }
+        }
+        return NONE
+    }
+
+    // Whether t is a capability, or a struct of capabilities alone, as std's heap::Heap is: it
+    // has no bytes that a call could change.
+    fn holds_only_caps { mut c: Checker, t: Id } -> bool {
+        let x = types::prune{ s = c.ty, t }
+        match types::get{ s = c.ty, id = x } {
+            cap => { return true }
+            record{ decl } => {
+                if get_decl{ c, d = decl }.shared { return false }
+                let fs = part_fields{ &c, t = x }
+                for f in fs { if not (types::get{ s = c.ty, id = types::prune{ s = c.ty, t = f.ty } } is cap) { return false } }
+                return fs.len > 0
+            }
+            else => { return false }
+        }
+    }
+
+    // What to write instead of `part`, which a `&thread fn` can't hold.
+    fn send_instead { c: Checker, part: Id } -> []u8 {
+        match types::get{ s = c.ty, id = part } {
+            ptr{ mutable } => { return if mutable { "share what it points to through a `sync::Guarded`, or hand it over with `sync::own`" } else { "give the task the value itself" } }
+            slice => { return "share it through a `sync::Guarded`, hand it over with `sync::own`, or split it with `task::each`" }
+            func => { return "make it a `&thread fn`" }
+            param => { return "write `sent` after the parameter's name" }
+            else => { return "give the task a copy" }
+        }
+    }
+
+    // The binds that became a `&thread fn` or a `&parallel fn`, each field that they give and
+    // what they return, once the error sets are inferred.
+    fn sent_binds { mut c: Checker } {
+        for b in list::items{ list = c.sent_binds } {
+            let func{ fields, ret } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = b.ft } } else { continue }
+            let parallel = b.crossing == syntax::Crossing::parallel
+            for f in fields {
+                // One that reaches a thread-bound capability is an error already (thread_bind).
+                if not named_in{ names = b.given, name = f.name } or bound_cap{ c, t = f.ty } != NONE { continue }
+                if f.mutable {
+                    if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = f.ty } } is cap { continue }
+                    if parallel and holds_only_caps{ &c, t = f.ty } { continue }
+                    if parallel {
+                        errorf{ &c, at = b.at, msg = @fmt("this bind runs on several threads at once, and its `{}` is a place they would all write: give each its own in the item, or share it through a `sync::Guarded`", f.name) }
+                    } else {
+                        errorf{ &c, at = b.at, msg = @fmt("this bind runs on another thread, and its `{}` is a place of this one: share it through a `sync::Guarded`, or let the task return it", f.name) }
+                    }
+                    break
+                }
+                let bad = unsent{ &c, t = f.ty, how = if parallel { Sending::lent } else { Sending::given }, seen = no_vars{} }
+                if bad == NONE { continue }
+                let whole = bad == types::prune{ s = c.ty, t = f.ty }
+                let mut m = message{ c }
+                try! utf8::push_fmt{ b = &m, text = @fmt("this bind runs on {}, and its `{}`", if parallel { "several threads at once" } else { "another thread" }, f.name) }
+                if whole {
+                    try! utf8::push_fmt{ b = &m, text = @fmt(" is {}", a_type{ c, t = bad }.bytes) }
+                } else {
+                    try! utf8::push_fmt{ b = &m, text = @fmt(", {}, holds {}", a_type{ c, t = f.ty }.bytes, a_type{ c, t = bad }.bytes) }
+                }
+                if parallel and types::get{ s = c.ty, id = bad } is func {
+                    try! utf8::push_fmt{ b = &m, text = @fmt(", which was made to be called on one: take it as a `&parallel fn`") }
+                } else if parallel {
+                    try! utf8::push_fmt{ b = &m, text = @fmt(", which they could all write through: give each its own in the item, or share it through a `sync::Guarded`") }
+                } else {
+                    try! utf8::push_fmt{ b = &m, text = @fmt(": {}", send_instead{ c, part = bad }) }
+                }
+                error{ &c, at = b.at, msg = utf8::view{ b = m } }
+                break
+            }
+            if parallel { continue }
+            let bad = unsent{ &c, t = ret, how = Sending::returned, seen = no_vars{} }
+            if bad != NONE {
+                errorf{ &c, at = b.at, msg = @fmt("this bind runs on another thread, and returns {}, which may point into the task's own copy of what it was given: return a `[]mut` that the caller frees, or a value without pointers", a_type{ c, t = bad }.bytes) }
+            }
+        }
+    }
+
+    fn named_in { names: [][]u8, name: []u8 } -> bool {
+        for n in names { if slice::eq_bytes{ a = n, b = name } { return true } }
+        return false
+    }
+
+    // Each generic argument given for a parameter `R: sent`, inferred ones too.
+    fn sent_arguments { mut c: Checker } {
+        for u in list::items{ list = c.generic_uses } {
+            let x = get_decl{ c, d = u.decl }
+            for t at i in u.targs {
+                if i >= x.tkinds.len or x.tkinds[i] != syntax::ParamKind::sent { continue }
+                let arg = types::zonk{ s = &c.ty, t }
+                let bad = unsent{ &c, t = arg, how = Sending::given, seen = no_vars{} }
+                if bad == NONE { continue }
+                // Most are what a task or a `sync::with` gives back.
+                let instead: []u8 = if types::get{ s = c.ty, id = bad } is slice { "make it a `[]T` if it is only read, or hand it over with `sync::own`" } else { send_instead{ c, part = bad } }
+                let mut m = message{ c }
+                try! utf8::push_fmt{ b = &m, text = @fmt("type parameter `{}` of `{}` is `sent`, a type that another task may be given, and {} ", x.tparams[i].text, x.qual, a_type{ c, t = arg }.bytes) }
+                if bad == types::prune{ s = c.ty, t = arg } {
+                    try! utf8::push_fmt{ b = &m, text = @fmt("isn't: {}", instead) }
+                } else {
+                    try! utf8::push_fmt{ b = &m, text = @fmt("holds {}: {}", a_type{ c, t = bad }.bytes, instead) }
+                }
+                error{ &c, at = u.at, msg = utf8::view{ b = m } }
+            }
+        }
+    }
+}

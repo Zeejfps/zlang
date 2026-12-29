@@ -55,7 +55,7 @@ namespace check {
             // In either order: a handle's place is its tasks', a shared type's its module's.
             let both = (@as(u32, 1) << @as(u32, Attribute::shared)) | (@as(u32, 1) << @as(u32, Attribute::loan_holder))
             if given & both == both and x.k is record{ name } {
-                errorf{ &c, at = name.span, msg = @fmt("`{}` isn't both `#shared` and `#loan_holder`: a handle holds its tasks' loans, and a shared type's place is shared by them", name.text) }
+                errorf{ &c, at = name.span, msg = @fmt("`{}` isn't both `#shared` and `#loan_holder`: a handle stays where it is declared, and a shared type's values are given to tasks", name.text) }
                 if let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } { list::at{ list = c.decls, i = d }.shared = false }
             }
             if x.k is record{ fields } { setting_attrs{ &c, x, file, fields, ns } }
@@ -401,14 +401,14 @@ namespace check {
     }
 
     // `#scope_end` on x: a fn that ends a loan holder, which the end of the holder's scope calls
-    // (§15, Tasks, rule 6). task_decls checks it once the contracts are known (scope_ends).
+    // (§15, Tasks, rule 6). task_decls checks it once every signature is known (scope_ends).
     fn scope_attr { mut c: Checker, x: syntax::Decl, file: u32, a: syntax::Attr, seen: bool } {
         if not fn_attr{ &c, x, a, name = "scope_end", seen, generic = true } { return }
         let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
         try! list::push{ list = &c.scope_marks, item = ScopeMark{ d, at = a.span } }
     }
 
-    // `#loan_holder` on x: a struct that holds loans, as a task's handle or a group's does
+    // `#loan_holder` on x: a handle, a struct that has tasks, as task::Task and task::Group do
     // (handle_type).
     fn handle_attr { mut c: Checker, x: syntax::Decl, file: u32, a: syntax::Attr, seen: bool } {
         if not placed_once{ &c, a, ok = x.k is record, place = "a struct", name = "loan_holder", seen } { return }
@@ -417,8 +417,8 @@ namespace check {
         try! list::push{ list = &c.handle_spaces, item = get_decl{ c, d }.ns }
     }
 
-    // `#shared` on x: a struct whose places tasks share, reached only through its module's
-    // functions (spec §15, Tasks, rules 12 and 13). It is declared in a module, in one of its files, and
+    // `#shared` on x: a struct whose values tasks may be given whatever it holds (spec §15, Tasks,
+    // rule 10; check_sent.ctx). It is declared in a module, in one of its files, and
     // its api.ctx, if it exports it, declares it opaque with the attribute (api_attributes).
     // Declaring one is an unchecked declaration (§13): its module is trusted to be race-free.
     fn shared_attr { mut c: Checker, x: syntax::Decl, file: u32, a: syntax::Attr, seen: bool } {
@@ -436,7 +436,6 @@ namespace check {
             return
         }
         list::at{ list = c.decls, i = d }.shared = true
-        c.any_shared = true
         unchecked{ &c, at = y.name.span, what = utf8::from_literal{ "a `#shared` type" }, checked = utf8::from_literal{ "" } }
     }
 
@@ -619,85 +618,52 @@ namespace check {
         }
     }
 
-    // A start's `run` (§15, Tasks): a bind written in the call, of a task fn, supplying every
-    // field, as its type `&fn{} -> R` makes it. So the compiler sees what the task receives.
-    fn task_run { mut c: Checker, e: syntax::Expr } {
-        let msg: utf8::String = utf8::from_literal{ "a lent function value is a bind written here, supplying every field, so that what it borrows is seen: `run = f{ ..., _ }`" }
-        // A fn passes on the task it lends itself, which its caller wrote: a start's own `run`, or
-        // what a fn writes `into` a loan holder.
-        if c.fn_decl != NONE and e.k is path{ segs } and segs.len == 1 and lent_field{ c, d = c.fn_decl, name = segs[0].name.text } {
-            if let r = nodes::get{ m = c.refs, key = expr_key{ e } } { if r is local{ var } and get_var{ c, v = var }.kind == VarKind::ctx { return } }
-        }
-        let braced{ callee, bind } = e.k else {
-            error{ &c, at = expr_at{ e }, msg }
-            return
-        }
-        if not bind {
-            error{ &c, at = expr_at{ e }, msg }
-            return
-        }
-        let r = nodes::get{ m = c.refs, key = expr_key{ e = callee.* } } ifnull {
-            error{ &c, at = expr_at{ e }, msg }
-            return
-        }
-        let func{ decl, targs } = r else {
-            error{ &c, at = expr_at{ e }, msg }
-            return
-        }
-        // A lent function value's thread-bound capabilities are its type's to refuse (thread_bind).
-    }
-
-    // Whether exp is a `&thread fn`, or a `?` of one.
-    fn wants_thread { c: Checker, exp: Id } -> bool {
-        if exp == types::NO_TYPE { return false }
+    // Which kind of `&thread fn` or `&parallel fn` exp is, or is a `?` of; none if neither.
+    fn wants_thread { c: Checker, exp: Id } -> syntax::Crossing {
+        if exp == types::NO_TYPE { return syntax::Crossing::none }
         let mut want = types::prune{ s = c.ty, t = exp }
         if types::get{ s = c.ty, id = want } is opt{ elem } { want = types::prune{ s = c.ty, t = elem } }
-        return types::get{ s = c.ty, id = want } is func{ thread } and thread
+        let func{ thread } = types::get{ s = c.ty, id = want } else { return syntax::Crossing::none }
+        return thread
     }
 
-    // A bind that becomes a `&thread fn` (§5): it may run on another thread, so neither what it
+    // A bind that becomes a `&thread fn` or a `&parallel fn` (§5): it may run on another thread, so neither what it
     // binds nor what its caller gives it is a thread-bound capability, as fn type ft says.
-    fn thread_bind { mut c: Checker, e: syntax::Expr, ft: Id } {
+    fn thread_bind { mut c: Checker, e: syntax::Expr, ft: Id, crossing: syntax::Crossing } {
+        let word: []u8 = if crossing == syntax::Crossing::parallel { "parallel" } else { "thread" }
         let func{ fields } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = ft } } else { return }
         for f in fields {
             let b = bound_cap{ c, t = f.ty }
             if b != NONE {
                 let cap = get_decl{ c, d = b }.qual
                 if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = f.ty } } is cap {
-                    errorf{ &c, at = expr_at{ e }, msg = @fmt("this bind may run on another thread, a `&thread fn`, and its `{}` is `{}`, a thread-bound capability", f.name, cap) }
+                    errorf{ &c, at = expr_at{ e }, msg = @fmt("this bind may run on another thread, a `&{} fn`, and its `{}` is `{}`, a thread-bound capability", word, f.name, cap) }
                 } else {
-                    errorf{ &c, at = expr_at{ e }, msg = @fmt("this bind may run on another thread, a `&thread fn`, and its `{}`, {}, reaches `{}`, a thread-bound capability", f.name, a_type{ c, t = f.ty }.bytes, cap) }
+                    errorf{ &c, at = expr_at{ e }, msg = @fmt("this bind may run on another thread, a `&{} fn`, and its `{}`, {}, reaches `{}`, a thread-bound capability", word, f.name, a_type{ c, t = f.ty }.bytes, cap) }
                 }
                 return
             }
         }
     }
 
-    // @record_size(run) or @record_copy(run, into) (§15, Tasks): only of a function value the fn
-    // lends (lent_fn), whose borrows the loan keeps while the copy runs. The size of run's record, a usize; or a copy of it into `into`, a []mut u8 at
-    // least that long, aligned for any record, and the fn that runs the copy and writes what it
+    // @record_size(run) or @record_copy(run, into) (§15, Tasks, rule 5), of a `&thread fn`: the
+    // size of run's record, a usize; or a copy of it into `into`, a []mut u8 at least that long, aligned for any record, and the fn that runs the copy and writes what it
     // returns to `result`.
     fn task_record { mut c: Checker, e: syntax::Expr, n: []u8, args: []syntax::Expr } -> Id {
         let copy = slice::eq_bytes{ a = n, b = "record_copy" }
         if args.len < (if copy { 2 } else { 1 }) { return types::ERROR }
         let rt = expr{ &c, e = args[0], exp = types::NO_TYPE }
-        let mut own = false
-        if c.fn_decl != NONE and args[0].k is path{ segs } and segs.len == 1 and lent_fn{ c, d = c.fn_decl, name = segs[0].name.text } {
-            if let r = nodes::get{ m = c.refs, key = expr_key{ e = args[0] } } { own = r is local{ var } and get_var{ c, v = var }.kind == VarKind::ctx }
-        }
-        if not own {
-            errorf{ &c, at = expr_at{ e }, msg = @fmt("@{} is only of a function value its fn lends: a start's own `run`, or a field written `into` a loan holder", n) }
-        }
+        let thread = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = rt } } is func{ thread } and thread == syntax::Crossing::thread
+        if not thread and rt != types::ERROR { errorf{ &c, at = expr_at{ e }, msg = @fmt("@{} is only of a `&thread fn`, not {}", n, a_type{ c, t = rt }.bytes) } }
         if not copy { return types::USIZE }
         unchecked{ &c, at = expr_at{ e }, what = utf8::from_literal{ "`@record_copy`" }, checked = utf8::from_literal{ "start tasks with std's `task::start`" } }
         expect{ &c, e = args[1], t = types::slice{ s = &c.ty, elem = types::U8, mutable = true } }
         let p = types::ptr{ s = &c.ty, elem = types::U8, mutable = true }
-        let fields = [types::Field{ name = "record", mutable = false, ty = p, .. }, types::Field{ name = "result", mutable = false, ty = p, .. }]
+        let fields = [types::Field{ name = "record", mutable = false, ty = p }, types::Field{ name = "result", mutable = false, ty = p }]
         let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
         push{ xs = &fs, n = fields[0] }
         push{ xs = &fs, n = fields[1] }
-        _ = rt
-        return types::func{ s = &c.ty, fields = list::items{ list = fs }, ret = types::VOID, bound = false, external = false, keeps = slice::empty(types::Keep){}, thread = false }
+        return types::func{ s = &c.ty, fields = list::items{ list = fs }, ret = types::VOID, bound = false, external = false, thread = syntax::Crossing::none }
     }
 
     // The fn a call's callee path names, or NONE.
@@ -707,16 +673,6 @@ namespace check {
         return decl
     }
 
-    // `&x` passed to a field of a call: a fn that passes a local holding a loan holder touches
-    // loans, and its body is walked for them (task_borrows).
-    fn handle_flow { mut c: Checker, e: syntax::Expr } {
-        let path{ segs } = e.k else { return }
-        if segs.len != 1 { return }
-        let r = nodes::get{ m = c.refs, key = expr_key{ e } } ifnull { return }
-        let local{ var } = r else { return }
-        if holds_handle{ c, t = get_var{ c, v = var }.ty } { mark_tasky{ &c } }
-    }
-
     // A call's generic arguments hold no handle: a generic fn may copy what it takes.
     fn no_handle_targs { mut c: Checker, targs: []Id, at: source::Span } {
         if any_handle{ c, ts = targs } {
@@ -724,10 +680,9 @@ namespace check {
         }
     }
 
-    // Once every attribute is known: the loan contracts and scope ends, and no declaration holds
+    // Once every attribute is known: the scope ends, and that no declaration holds
     // a handle but where a local or a `mut` field may.
     fn task_decls { mut c: Checker } {
-        holder_contracts{ &c }
         let mut d: usize = 0
         while d < c.decls.len {
             let x = get_decl{ c, d = @as(u32, d) }
@@ -757,200 +712,29 @@ namespace check {
         scope_ends{ &c }
     }
 
-    // What a fn lends into, and ends of, its loan holder fields (§15, Tasks): `x: T into h` for a
-    // holder h is a loan, not a keep (§14), and `mut h: H ends` ends h's loans. Neither can be
-    // checked against the body, which hands its task to a thread, so each is taken on its word:
-    // an unchecked declaration (§13).
-    struct Lend { arg: u32, holder: u32 }
     struct ScopeMark { d: u32, at: source::Span }
 
-    fn holder_contracts { mut c: Checker } {
-        let mut d: usize = 0
-        while d < c.decls.len {
-            let x = get_decl{ c, d = @as(u32, d) }
-            let func{ params, external } = x.syn.k else {
-                d = d + 1
-                continue
-            }
-            if x.half or x.kind != Kind::func {
-                d = d + 1
-                continue
-            }
-            let mut ends = list::new(u32){ realloc = arena::alloc, heap = c.heap }
-            for p in params {
-                let at = p.ends ifnull { continue }
-                let fi = types::field_index{ fields = x.fields, name = p.name.text } ifnull { continue }
-                let f = x.fields[fi]
-                if not f.mutable or not handle_type{ c, t = f.ty } {
-                    error{ &c, at, msg = utf8::from_literal{ "`ends` follows a `mut` field of a loan holder type, whose loans the function ends: `mut task: Task(R) ends`" } }
-                    continue
-                }
-                unchecked{ &c, at, what = utf8::from_literal{ "`ends`" }, checked = utf8::from_literal{ "" } }
-                push{ xs = &ends, n = @as(u32, fi) }
-            }
-            let mut lends = list::new(Lend){ realloc = arena::alloc, heap = c.heap }
-            let mut froms = list::new(TaskFrom){ realloc = arena::alloc, heap = c.heap }
-            let mut kept = list::new(types::Keep){ realloc = arena::alloc, heap = c.heap }
-            for k in x.keeps {
-                if k.into.len == 0 {
-                    if let hi = types::field_index{ fields = x.fields, name = k.arg } {
-                        if x.fields[hi].mutable and handle_type{ c, t = x.fields[hi].ty } {
-                            try! list::push{ list = &froms, item = TaskFrom{ field = @as(u32, hi), split = false } }
-                            unchecked{ &c, at = find_from_span{ syn = x.syn, name = k.arg }, what = utf8::from_literal{ "`from` a loan holder" }, checked = utf8::from_literal{ "" } }
-                            continue
-                        }
-                    }
-                }
-                // A read-only field's `into` a loan holder lends it, unchecked (§15, Tasks, rule
-                // 7); a `mut` field's is a contract as any, which its body is held to.
-                if k.into.len > 0 and not k.captures {
-                    if let hi = types::field_index{ fields = x.fields, name = k.into } {
-                        if x.fields[hi].mutable and handle_type{ c, t = x.fields[hi].ty } {
-                            if let ai = types::field_index{ fields = x.fields, name = k.arg } {
-                                if x.fields[ai].mutable {
-                                    try! list::push{ list = &kept, item = k }
-                                    continue
-                                }
-                                try! list::push{ list = &lends, item = Lend{ arg = @as(u32, ai), holder = @as(u32, hi) } }
-                                unchecked{ &c, at = into_span{ params, arg = k.arg, into = k.into }, what = utf8::from_literal{ "`into` a loan holder" }, checked = utf8::from_literal{ "" } }
-                                continue
-                            }
-                        }
-                    }
-                }
-                try! list::push{ list = &kept, item = k }
-            }
-            if lends.len + froms.len > 0 or kept.len != x.keeps.len {
-                let at = list::at{ list = c.decls, i = @as(u32, d) }
-                at.keeps = list::items{ list = kept }
-                at.contract = external or kept.len > 0
-            }
-            if lends.len > 0 { try! map::put{ m = &c.lends, key = @as(u32, d), value = list::items{ list = lends } } }
-            if froms.len > 0 { try! map::put{ m = &c.task_from, key = @as(u32, d), value = list::items{ list = froms } } }
-            if ends.len > 0 { try! map::put{ m = &c.ends_of, key = @as(u32, d), value = list::items{ list = ends } } }
-            d = d + 1
-        }
-        // Whether each returns its tasks' results as their own, which needs every lend known.
-        d = 0
-        while d < c.decls.len {
-            if let fs = map::get{ m = c.task_from, key = @as(u32, d) } {
-                let mut now = list::new(TaskFrom){ realloc = arena::alloc, heap = c.heap }
-                for f in fs { try! list::push{ list = &now, item = TaskFrom{ field = f.field, split = returns_tasks_result{ c, d = @as(u32, d), k = f.field } } } }
-                try! map::put{ m = &c.task_from, key = @as(u32, d), value = list::items{ list = now } }
-            }
-            d = d + 1
-        }
-    }
-
-    // A fn's `-> R from h`, h a `mut` loan holder field (§14, Escape check, rule 5): it returns
-    // what the tasks in h return. split: its result is of their type, so its success is theirs
-    // and its error theirs, as `task::wait`'s is; otherwise any part of its result may hold
-    // either, as `task::wait_failure`'s holds their errors in its success.
-    struct TaskFrom { field: u32, split: bool }
-
-    // Where fn syn's `from` names `name`.
-    fn find_from_span { syn: syntax::Decl, name: []u8 } -> source::Span {
-        let func{ from } = syn.k else { return syn.span }
-        for n in from { if not n.fresh and slice::eq_bytes{ a = n.name.text, b = name } { return n.name.span } }
-        return syn.span
-    }
-
-    // Whether fn d's result is of the type of what the tasks in its handle field k return: of
-    // the function value a fn lends into a holder of that type, `run: &thread fn{} -> R into
-    // task`, whose result is one of the holder's generic arguments (`Task(R)`'s) or a type of
-    // its own (`Group`'s `!`).
-    fn returns_tasks_result { c: Checker, d: u32, k: u32 } -> bool {
-        let x = get_decl{ c, d }
-        let record{ decl = hd, args = ha } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = x.fields[k].ty } } else { return false }
-        let r = types::prune{ s = c.ty, t = x.ret }
-        for e in 0..c.decls.len {
-            let ls = map::get{ m = c.lends, key = @as(u32, e) } ifnull {
-                continue
-            }
-            let y = get_decl{ c, d = @as(u32, e) }
-            for l in ls {
-                let record{ decl = h2, args = a2 } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = y.fields[l.holder].ty } } else { continue }
-                if h2 != hd { continue }
-                let func{ ret = lr } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = y.fields[l.arg].ty } } else { continue }
-                let lt = types::prune{ s = c.ty, t = lr }
-                let mut arg = false
-                for i in 0..a2.len {
-                    if types::prune{ s = c.ty, t = a2[i] } == lt {
-                        arg = true
-                        if i < ha.len and types::prune{ s = c.ty, t = ha[i] } == r { return true }
-                    }
-                }
-                if not arg and is_same_result{ c, a = lt, b = r } { return true }
-            }
-        }
-        return false
-    }
-
-    // Whether a and b are one result type: the same, or `!T`s of one T, whatever errors each
-    // fails with.
-    fn is_same_result { c: Checker, a: Id, b: Id } -> bool {
-        if a == b { return true }
-        let res{ ok = x } = types::get{ s = c.ty, id = a } else { return false }
-        let res{ ok = y } = types::get{ s = c.ty, id = b } else { return false }
-        return types::prune{ s = c.ty, t = x } == types::prune{ s = c.ty, t = y }
-    }
-
-    // Where `arg: T into ... into ...` names `into`.
-    fn into_span { params: []syntax::Param, arg: []u8, into: []u8 } -> source::Span {
-        for p in params {
-            if not slice::eq_bytes{ a = p.name.text, b = arg } { continue }
-            for n in p.into { if slice::eq_bytes{ a = n.text, b = into } { return n.span } }
-            return p.span
-        }
-        return params[0].span
-    }
-
-    // Whether fn d lends its field `name`, a function value, so a call passes it as a bind written
-    // there, whose borrows the loan holds (§15, Tasks, rule 7): a start's `run`, or a bound
-    // function written `into` a loan holder.
-    fn lent_fn { c: Checker, d: u32, name: []u8 } -> bool {
-        if not lent_field{ c, d, name } { return false }
-        let f = types::find_field{ fields = get_decl{ c, d }.fields, name } ifnull { return false }
-        return types::get{ s = c.ty, id = types::prune{ s = c.ty, t = f.ty } } is func{ bound } and bound
-    }
-
-    // The fields of fn d that lent_fn says are lent function values, for lowering's records.
-    fn lent_fns { c: Checker, d: u32 } -> []u32 {
-        let x = get_decl{ c, d }
-        let mut out = list::new(u32){ realloc = arena::alloc, heap = c.heap }
-        for i in 0..x.fields.len {
-            if lent_fn{ c, d, name = x.fields[i].name } { push{ xs = &out, n = @as(u32, i) } }
-        }
-        return list::items{ list = out }
-    }
-
-    // Whether fn d's field `name` is one it writes `into` a loan holder: it lends it.
-    fn lent_field { c: Checker, d: u32, name: []u8 } -> bool {
-        let x = get_decl{ c, d }
-        let ls = map::get{ m = c.lends, key = d } ifnull { return false }
-        for l in ls { if slice::eq_bytes{ a = x.fields[l.arg].name, b = name } { return true } }
-        return false
-    }
-
-    // Whether fn d lends into, or ends, a loan holder by a written contract: it is then only
-    // called, as a start is, since a call through a value couldn't apply it.
-    fn lends_or_ends { c: Checker, d: u32 } -> bool {
-        return map::has{ m = c.lends, key = d } or map::has{ m = c.ends_of, key = d }
-    }
-
     // Each `#scope_end` fn ends one loan holder, as `fn end(R) { mut threads: Threads, mut task:
-    // Task(R) ends }` does: one `ends` field, the holder, whose generic arguments are the fn's
+    // Task(R) }` does: one `mut` field of a holder type, whose generic arguments are the fn's
     // own in order, and otherwise capabilities without fields, which a scope's end makes from
     // nothing; it returns nothing. Each holder has exactly one.
     fn scope_ends { mut c: Checker } {
         for m in list::items{ list = c.scope_marks } {
             let x = get_decl{ c, d = m.d }
-            let ends = map::get{ m = c.ends_of, key = m.d } ifnull { slice::empty(u32){} }
-            if ends.len != 1 {
-                error{ &c, at = m.at, msg = utf8::from_literal{ "a `scope_end` fn ends one loan holder: it has one field with `ends`, as `mut task: Task(R) ends`" } }
+            let mut holder: ?usize = null
+            let mut count: u32 = 0
+            for f at i in x.fields {
+                if f.mutable and handle_type{ c, t = f.ty } {
+                    holder = i
+                    count = count + 1
+                }
+            }
+            let hi = holder ifnull { 0 }
+            if count != 1 {
+                error{ &c, at = m.at, msg = utf8::from_literal{ "a `scope_end` fn ends one loan holder: it has one `mut` field of a loan holder type, as `mut task: Task(R)`" } }
                 continue
             }
-            let hf = x.fields[ends[0]]
+            let hf = x.fields[hi]
             let record{ decl = hd, args } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = hf.ty } } else { continue }
             let bad = c.diags.errors
             if types::prune{ s = c.ty, t = x.ret } != types::VOID {
@@ -960,7 +744,7 @@ namespace check {
             while i < x.fields.len {
                 let f = x.fields[i]
                 let t = types::prune{ s = c.ty, t = f.ty }
-                if i != ends[0] and t != types::ERROR and (not (types::get{ s = c.ty, id = t } is cap) or loaded_cap{ c, t }) {
+                if i != hi and t != types::ERROR and (not (types::get{ s = c.ty, id = t } is cap) or loaded_cap{ c, t }) {
                     errorf{ &c, at = x.name.span, msg = @fmt("a `scope_end` fn takes its loan holder and capabilities without fields, which a scope's end makes from nothing, not `{}: {}`", f.name, tstr{ c, t }.bytes) }
                 }
                 i = i + 1
@@ -972,7 +756,7 @@ namespace check {
                 i = i + 1
             }
             if not own {
-                errorf{ &c, at = x.name.span, msg = @fmt("a `scope_end` fn's generic parameters are its loan holder's, in order, as `fn end(R) {{ mut task: Task(R) ends }}`: `{}` takes {}", x.qual, tstr{ c, t = hf.ty }.bytes) }
+                errorf{ &c, at = x.name.span, msg = @fmt("a `scope_end` fn's generic parameters are its loan holder's, in order, as `fn end(R) {{ mut task: Task(R) }}`: `{}` takes {}", x.qual, tstr{ c, t = hf.ty }.bytes) }
             }
             if c.diags.errors != bad { continue }
             if let had = map::get{ m = c.scope_ends, key = hd } {

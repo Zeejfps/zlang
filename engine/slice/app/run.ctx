@@ -149,7 +149,7 @@ namespace app {
         if r is some{ value = rr } { try pump_boot{ &io, &fs, &sdl, &clock, screen, r = rr, &front, &input, heap = &frames } }
 
         // The read seam (engine/stream): a worker thread, or the tests' sync and scrambled backends.
-        let reader = try alloc::new(stream::Reader, heap::Heap){ realloc = heap::alloc, &heap, value = try stream::open_reader{ &fs, &heap, config = stream::ReaderConfig{
+        let reader = try alloc::new(stream::Reader, heap::Heap){ realloc = heap::alloc, &heap, value = try stream::open_reader{ &fs, &threads, &heap, config = stream::ReaderConfig{
             backend = opts.stream_io, seed = opts.stream_seed, most_delay = opts.stream_delay, ..
         } } }
         defer {
@@ -167,8 +167,8 @@ namespace app {
         }
         defer if io_started { stream::stop_worker{ &threads, reader, task = &io_worker } }
         // The builder thread: cells prepared ahead (stream.ctx).
-        let builder = try new_builder{ &heap }
-        defer free_builder{ &heap, builder }
+        let builder = try new_builder{ &threads }
+        defer std::sync::free{ guarded = builder }
         let mut build_task: task::Task(!)
         let mut build_physics = physics
         let mut build_started = true
@@ -215,7 +215,7 @@ namespace app {
             print_dropped{ &io, world, report }
         }
         let t_world = clock::read_monotonic{ &clock }
-        let ring = new_ring{ &heap, builder, prefetch = opts.prefetch, wait = opts.stream_wait, budget = opts.stream_budget }
+        let ring = new_ring{ &threads, &heap, builder, prefetch = opts.prefetch, wait = opts.stream_wait, budget = opts.stream_budget }
         let mut sync = try new_sync{ &io, physics, &heap, clock, fs, &world, land, ring, config = SyncConfig{ log_waits = true, trace_path = opts.stream_trace } }
         defer close_reporting{ &io, &sync }
         try open_navigation{ &io, &fs, &sync, &world, terrain_dir = opts.terrain, recs = &recs }
@@ -253,8 +253,8 @@ namespace app {
         defer view::free_assets{ &assets }
         try pump_boot{ &io, &fs, &sdl, &clock, screen, &r, &front, &input, heap = &frames }
         if front.quit { return 0 }
-        let view_builder = try view::new_view_builder{ &heap }
-        defer view::free_view_builder{ &heap, builder = view_builder }
+        let view_builder = try view::new_view_builder{ &threads }
+        defer std::sync::free{ guarded = view_builder }
         // Two builder threads: a near cell's 100 ms job doesn't hold the far nodes' up.
         let mut view_task: task::Task(!)
         let mut view_task2: task::Task(!)

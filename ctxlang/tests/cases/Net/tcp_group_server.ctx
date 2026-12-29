@@ -18,7 +18,7 @@
 //| handlers that served: 51
 //| clients whose connection ended: 50
 
-use std::{Io, Mem, Net, Threads, io, mem, mutex, net, task, thread, utf8}
+use std::{Io, Mem, Net, Threads, io, mem, mutex, net, sync, task, thread, utf8}
 
 const CLIENTS: usize = 50
 
@@ -66,7 +66,8 @@ fn serve_requests { mut net: Net, socket: net::Socket, server: *mut Server } -> 
     }
 }
 
-fn handle { mut net: Net, c: *mut Connection } -> ! {
+fn handle { mut net: Net, c: sync::Owned(*mut Connection) } -> ! {
+    let c = sync::take{ owned = c }
     let server = c.server
     defer _ = @atomic_add(&server.ended, 1)
     defer give_back{ server, c }
@@ -83,7 +84,8 @@ fn count_failures { mut threads: Threads, server: *mut Server, mut handlers: tas
     }
 }
 
-fn serve { mut net: Net, mut mem: Mem, mut threads: Threads, server: *mut Server, listener: net::Listener } -> ! {
+fn serve { mut net: Net, mut mem: Mem, mut threads: Threads, server: sync::Owned(*mut Server), listener: net::Listener } -> ! {
+    let server = sync::take{ owned = server }
     let mut handlers = task::Group{ failures = task::Failures::keep, .. }
     while true {
         count_failures{ &threads, server, &handlers }
@@ -96,7 +98,7 @@ fn serve { mut net: Net, mut mem: Mem, mut threads: Threads, server: *mut Server
             continue
         }
         c.* = Connection{ socket, server, next = null }
-        task::start_concurrent_in{ &threads, group = &handlers, run = handle{ &net, c, _ } } iferr err{ error } {
+        task::start_concurrent_in{ &threads, group = &handlers, run = handle{ &net, c = sync::own{ value = c }, _ } } iferr err{ error } {
             net::close{ &net, socket }
             give_back{ server, c }
             return error
@@ -105,7 +107,8 @@ fn serve { mut net: Net, mut mem: Mem, mut threads: Threads, server: *mut Server
 }
 
 // A client: connects, has its line echoed, and leaves its socket open in `slot`.
-fn client { mut net: Net, at: net::Address, slot: *mut net::Socket, n: usize } -> ! {
+fn client { mut net: Net, at: net::Address, slot: sync::Owned(*mut net::Socket), n: usize } -> ! {
+    let slot = sync::take{ owned = slot }
     let socket = try net::connect{ &net, address = at }
     slot.* = socket
     let line: [2]u8 = [@trunc(u8, n), '\n']
@@ -139,13 +142,13 @@ fn main { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads } -> i32 
     let at = net::listener_address{ &net, listener } iferr { return 1 }
     let mut server = Server{ lock = mutex::make{}, free = null, served = 0, ended = 0, failed = 0, resets = 0 }
     let mut accepting: task::Task(!)
-    task::start_concurrent{ &threads, task = &accepting, run = serve{ &net, &mem, &threads, server = &server, listener, _ } } iferr { return 2 }
+    task::start_concurrent{ &threads, task = &accepting, run = serve{ &net, &mem, &threads, server = sync::own{ value = &server }, listener, _ } } iferr { return 2 }
 
     let mut sockets: [CLIENTS]net::Socket = [net::Socket{ id = 0 }; CLIENTS]
     let mut clients: task::Group
     let mut i: usize = 0
     while i < CLIENTS {
-        task::start_concurrent_in{ &threads, group = &clients, run = client{ &net, at, slot = &sockets[i], n = i, _ } } iferr { return 3 }
+        task::start_concurrent_in{ &threads, group = &clients, run = client{ &net, at, slot = sync::own{ value = &sockets[i] }, n = i, _ } } iferr { return 3 }
         i = i + 1
     }
     task::wait_all{ &threads, group = &clients } iferr { return 4 }

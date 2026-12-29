@@ -1,4 +1,4 @@
-use std::{Args, Clock, Fs, Io, Mem, alloc, arena, fs, heap, io, list, utf8}
+use std::{Args, Clock, Fs, Io, Mem, Threads, alloc, arena, fs, heap, io, list, utf8}
 
 // The view's trial: proves engine/slice/view without physics. Loads the slice's content and the
 // valley's terrain, the world with the real ground, a headless renderer and view::load_assets;
@@ -61,17 +61,17 @@ fn parse_options { args: Args } -> !Options {
     return o
 }
 
-fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut gpu: render::Gpu, args: Args } -> !i32 {
+fn main { mut threads: Threads, mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut gpu: render::Gpu, args: Args } -> !i32 {
     let opts = try parse_options{ args }
     let mut recs = try data::reserve_arena{ &mem, size = 128 << 20 }
     defer data::release_arena{ &mem, a = &recs }
     // The heap's state lives in recs: what is allocated from the heap keeps its address, which
-    // can't be a local's (spec §14, Escape check, rule 4).
+    // can't be a local's (spec §14, Addresses of locals).
     let heap = try alloc::new(heap::Heap, arena::Arena){ realloc = arena::alloc, heap = &recs, value = heap::new{ &mem } }
     let mut scratch = try data::reserve_arena{ &mem, size = 64 << 20 }
     defer data::release_arena{ &mem, a = &scratch }
     // Errors name records by bytes in the arenas: report one before they are released.
-    run{ &io, &fs, &mem, &clock, gpu, heap, &recs, &scratch, opts } iferr err{ error } {
+    run{ &threads, &io, &fs, &mem, &clock, gpu, heap, &recs, &scratch, opts } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("view_demo: FAIL: {}\n", error) }
         return 1
     }
@@ -81,7 +81,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut gpu: rende
 // What a shot needs besides the world: the renderer, the assets, the terrain, where to write.
 struct Shots { written: u32, only: ?[]u8, out_dir: []u8 }
 
-fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, gpu: render::Gpu, mut heap: heap::Heap, mut recs: arena::Arena, mut scratch: arena::Arena, opts: Options } -> ! {
+fn run { mut threads: Threads, mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, gpu: render::Gpu, mut heap: heap::Heap, mut recs: arena::Arena, mut scratch: arena::Arena, opts: Options } -> ! {
     let out_dir: []u8 = "engine/trials/view_demo/out"
     fs::make_dir{ &fs, path = out_dir } iferr err{ error } {
         if not (error is fs::exists) { return error }
@@ -91,7 +91,7 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, gpu: render::Gp
     // first): their tiles held, their scatter expanded, their blend read for the index maps.
     let set = try terrain::load_world_records{ &fs, heap = &recs, content = "engine/slice/content", derived = "engine/slice/out/derived/terrain" }
     let manifests = try terrain::load_manifests{ &fs, heap = &recs, path = "engine/slice/out/derived/manifests/manifests.rec" }
-    let reader = try alloc::new(stream::Reader, heap::Heap){ realloc = heap::alloc, &heap, value = try stream::open_reader{ &fs, &heap, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } } }
+    let reader = try alloc::new(stream::Reader, heap::Heap){ realloc = heap::alloc, &heap, value = try stream::open_reader{ &fs, &threads, &heap, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } } }
     defer {
         stream::close_reader{ reader }
         alloc::free(stream::Reader, heap::Heap){ realloc = heap::alloc, &heap, p = reader }

@@ -5,13 +5,13 @@
 // (count_dropped), and a `kept` of 0 holds 64; the ring that holds them grows and wraps in
 // order; cancel_all and a group's scope drop what is unread.
 
-use std::{Io, Threads, alloc, arena, counting, heap, io, task, utf8}
+use std::{Io, Threads, alloc, arena, counting, heap, io, sync, task, utf8}
 
 error bad{ n: u64 }
 
 fn fail { n: u64 } -> ! { return bad{ n } }
 
-fn succeed { mut ran: u64 } -> ! { ran = ran + 1 }
+fn succeed { ran: sync::Atomic(u64) } -> ! { _ = sync::add{ atomic = ran, value = 1 } }
 
 fn number_of { e: error } -> u64 {
     match e {
@@ -35,12 +35,13 @@ fn show_all { mut io: Io, es: []error } {
 }
 
 // Failures that cancel nothing, read one at a time, then null.
-fn one_at_a_time { mut io: Io, mut threads: Threads } {
-    let mut ran: u64 = 0
+fn one_at_a_time { mut io: Io, mut threads: Threads } -> ! {
+    let ran = try sync::atomic(u64){ &threads, value = 0 }
+    defer sync::free_atomic{ atomic = ran }
     {
         let mut g = task::Group{ failures = task::Failures::keep, .. }
         task::start_in{ &threads, group = &g, run = fail{ n = 1, _ } }
-        task::start_in{ &threads, group = &g, run = succeed{ &ran, _ } }
+        task::start_in{ &threads, group = &g, run = succeed{ ran, _ } }
         task::start_in{ &threads, group = &g, run = fail{ n = 2, _ } }
         task::start_in{ &threads, group = &g, run = fail{ n = 3, _ } }
         task::wait_all{ &threads, group = &g } iferr { io::println{ &io, s = utf8::from_literal{ "wait_all failed" } } }
@@ -48,7 +49,7 @@ fn one_at_a_time { mut io: Io, mut threads: Threads } {
         read_all{ &io, &threads, &g }
         io::print_fmt{ &io, text = @fmt("dropped: {}\n", task::count_dropped{ &threads, group = &g }) }
     }
-    io::print_fmt{ &io, text = @fmt("ran: {}\n", ran) }
+    io::print_fmt{ &io, text = @fmt("ran: {}\n", sync::load{ atomic = ran }) }
 }
 
 // All at once, into an arena's slice and into the heap's, which is freed.
@@ -150,7 +151,7 @@ fn drop_unread { mut io: Io, mut threads: Threads } {
 
 fn main { mut io: Io, mut threads: Threads } -> i32 {
     task::set_limit{ &threads, workers = 0 }
-    one_at_a_time{ &io, &threads }
+    one_at_a_time{ &io, &threads } iferr { return 1 }
     all_at_once{ &io, &threads } iferr { return 1 }
     past_the_most{ &io, &threads }
     wrap_and_grow{ &io, &threads }

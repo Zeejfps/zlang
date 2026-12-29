@@ -114,10 +114,10 @@ namespace e2e_tests {
     }
 
     // Takes the client's mail until `done` holds of it, or the deadline passes.
-    fn wait_for { mut threads: Threads, mut mem: Mem, mut clock: Clock, mut c: client::Client, mut mailbox: sync::Guarded(client::Mailbox), done: &fn{ c: client::Client } -> bool } -> !bool {
+    fn wait_for { mut threads: Threads, mut mem: Mem, mut clock: Clock, mut c: client::Client, mailbox: sync::Guarded(client::Mailbox), done: &fn{ c: client::Client } -> bool } -> !bool {
         let start = clock::read_monotonic{ &clock }
         while clock::read_monotonic{ &clock } - start < DEADLINE_NS {
-            _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+            _ = try client::take_inbox{ client = &c, &mem, mailbox }
             if done{ c } { return true }
             thread::sleep{ &threads, nanoseconds = SECOND / 50 }
         }
@@ -125,7 +125,7 @@ namespace e2e_tests {
     }
 
     // What the connection's task wakes the window with, counted.
-    fn count_wake { mut wakes: sync::Atomic(u32) } { _ = sync::add(u32){ atomic = &wakes, value = 1 } }
+    fn count_wake { wakes: sync::Atomic(u32) } { _ = sync::add(u32){ atomic = wakes, value = 1 } }
 
     fn has_project { c: client::Client } -> bool { return c.projects.len > 0 }
     fn has_made_thread { c: client::Client } -> bool { return c.made_thread != 0 }
@@ -187,7 +187,7 @@ namespace e2e_tests {
 
     // Archives the thread with a new file in its slot, which goes to its hidden ref and the slot
     // back to the pool; a message to it is refused; unarchived, the file is back.
-    fn archive_and_back { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut c: client::Client, mut mailbox: sync::Guarded(client::Mailbox), thread: u64 } -> ! {
+    fn archive_and_back { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut c: client::Client, mailbox: sync::Guarded(client::Mailbox), thread: u64 } -> ! {
         let mut h = heap::new{ &mem }
         let mut slot = list::new(u8){ realloc = heap::alloc, heap = &h }
         @require(&t, find_slot_of{ c, thread, into = &slot })
@@ -196,19 +196,19 @@ namespace e2e_tests {
         let work = utf8::view{ b = fb }.bytes
         _ = try fs::write_all{ &fs, path = work, bytes = "the thread's\n" }
 
-        try client::ask_archive{ client = &c, &mailbox, &mem, thread }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = archive_done })
+        try client::ask_archive{ client = &c, mailbox, &mem, thread }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = archive_done })
         @expect(&t, client::get_answer{ client = c, asked = client::Asked::archive }.error.len == 0)
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_archived_listed })
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = is_archived_listed })
         @expect(&t, fs::size{ &fs, path = work } is fs::not_found)
-        try client::ask_send{ client = &c, &mailbox, &mem, thread, agent = 1, text = "still there?" }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = send_done })
+        try client::ask_send{ client = &c, mailbox, &mem, thread, agent = 1, text = "still there?" }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = send_done })
         @expect(&t, client::get_answer{ client = c, asked = client::Asked::send }.error.len > 0)
 
-        try client::ask_unarchive{ client = &c, &mailbox, &mem, thread }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = unarchive_done })
+        try client::ask_unarchive{ client = &c, mailbox, &mem, thread }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = unarchive_done })
         @expect(&t, client::get_answer{ client = c, asked = client::Asked::unarchive }.error.len == 0)
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_unarchived_listed })
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = is_unarchived_listed })
         let tr = client::find_transcript{ client = c, thread } ifnull { return no_ready_line }
         let mut saved: u32 = 0
         let mut restored: u32 = 0
@@ -228,7 +228,7 @@ namespace e2e_tests {
 
     // What a test checks of the client once the turn has ended: the thread it made. It may go on
     // with the thread.
-    type Check = &fn{ mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut c: client::Client, mut mailbox: sync::Guarded(client::Mailbox) &into mailbox, thread: u64 } -> !
+    type Check = &fn{ mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut c: client::Client, mailbox: sync::Guarded(client::Mailbox), thread: u64 } -> !
 
     // The server with fakeagent as `agent` replaying fixtures/`recording`, a thread of that agent,
     // and `prompt` sent to it; `check` then looks at the client. `name` names the folders made
@@ -290,44 +290,47 @@ namespace e2e_tests {
 
         let mut token: [64]u8
         try client::read_local_token{ &fs, data, into = &token }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut c = client::new_client{ heap = &h }
-        let mut wakes = sync::atomic(u32){ value = 0 }
+        let wakes = try sync::atomic(u32){ &threads, value = 0 }
+        defer sync::free_atomic{ atomic = wakes }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link }
 
-        try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_project })
+        try client::ask_add_project{ client = &c, mailbox, &mem, path = repo }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_project })
         @expect(&t, c.state == client::State::connected)
         let project = list::items{ list = c.projects }[0].id
-        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent, base = null, role = null, new_role = null, tag = 0 }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
+        try client::ask_new_thread{ client = &c, mailbox, &mem, project, agent, base = null, role = null, new_role = null, tag = 0 }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_made_thread })
         let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
-        try client::follow{ client = &c, &mailbox, &mem, thread }
-        try client::ask_send{ client = &c, &mailbox, &mem, thread, agent = 1, text = prompt }
+        try client::follow{ client = &c, mailbox, &mem, thread }
+        try client::ask_send{ client = &c, mailbox, &mem, thread, agent = 1, text = prompt }
         if deny {
             // A second client follows the thread: both see the approval waiting; the second's
             // answer counts, the first's after it is refused, and both see the answer.
-            let mut mailbox2 = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+            let mailbox2 = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+            defer sync::free{ guarded = mailbox2 }
             let mut c2 = client::new_client{ heap = &h }
             let mut link2: task::Task(!)
-            try task::start_concurrent{ &threads, task = &link2, run = client::run_link{ &net, &threads, &random, &mem, mailbox = &mailbox2, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
+            try task::start_concurrent{ &threads, task = &link2, run = client::run_link{ &net, &threads, &random, &mem, mailbox = mailbox2, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ wakes, _ }, _ } }
             defer _ = task::cancel{ &threads, task = &link2 }
-            try client::follow{ client = &c2, mailbox = &mailbox2, &mem, thread }
-            @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_asked })
-            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = is_asked })
-            try client::ask_answer{ client = &c2, mailbox = &mailbox2, &mem, thread, approval = 1, answer = proto::Answer::deny, message = "not now", mode = null }
-            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = answer_done })
+            try client::follow{ client = &c2, mailbox = mailbox2, &mem, thread }
+            @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = is_asked })
+            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = mailbox2, done = is_asked })
+            try client::ask_answer{ client = &c2, mailbox = mailbox2, &mem, thread, approval = 1, answer = proto::Answer::deny, message = "not now", mode = null }
+            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = mailbox2, done = answer_done })
             @expect(&t, client::get_answer{ client = c2, asked = client::Asked::answer }.error.len == 0)
-            try client::ask_answer{ client = &c, &mailbox, &mem, thread, approval = 1, answer = proto::Answer::once, message = null, mode = null }
-            @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = answer_done })
+            try client::ask_answer{ client = &c, mailbox, &mem, thread, approval = 1, answer = proto::Answer::once, message = null, mode = null }
+            @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = answer_done })
             let refused: []u8 = list::items{ list = client::get_answer{ client = c, asked = client::Asked::answer }.error }
             @expect(&t, refused == "approval 1 was already answered")
-            @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_answered })
-            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = is_answered })
+            @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = is_answered })
+            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = mailbox2, done = is_answered })
         }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = turn_ended })
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = turn_ended })
         // The thread list knows the thread by its first message, and its agent.
         let th = list::items{ list = c.threads }
         @require(&t, th.len == 1)
@@ -335,9 +338,9 @@ namespace e2e_tests {
         @expect(&t, title == prompt)
         @expect(&t, th[0].agent == agent)
         // The connection woke the window as what it waited for came.
-        @expect(&t, sync::load(u32){ atomic = &wakes } > 0)
-        try check{ &t, &threads, &fs, &mem, &clock, &c, &mailbox, thread }
-        try archive_and_back{ &t, &threads, &fs, &mem, &clock, &c, &mailbox, thread }
+        @expect(&t, sync::load(u32){ atomic = wakes } > 0)
+        try check{ &t, &threads, &fs, &mem, &clock, &c, mailbox, thread }
+        try archive_and_back{ &t, &threads, &fs, &mem, &clock, &c, mailbox, thread }
     }
 
     #test
@@ -345,7 +348,7 @@ namespace e2e_tests {
         try run_prompt{ &t, &threads, &proc, &fs, &mem, &net, &random, &clock, name = "e2e", agent = proto::Agent::claude, recording = "claude_resume.jsonl", prompt = "What is the name of the file you created?", deny = false, check = check_claude }
     }
 
-    fn check_claude { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut c: client::Client, mut mailbox: sync::Guarded(client::Mailbox), thread: u64 } -> ! {
+    fn check_claude { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut c: client::Client, mailbox: sync::Guarded(client::Mailbox), thread: u64 } -> ! {
         // The transcript: the agent added, in its mode (the project's default), your message, the
         // turn's start, Claude's text whole, and the turn's end.
         let tr = client::find_transcript{ client = c, thread } ifnull { return no_ready_line }
@@ -372,7 +375,7 @@ namespace e2e_tests {
         try run_prompt{ &t, &threads, &proc, &fs, &mem, &net, &random, &clock, name = "e2e_codex", agent = proto::Agent::codex, recording = "codex_main.jsonl", prompt = "What is your codename?", deny = true, check = check_codex }
     }
 
-    fn check_codex { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut c: client::Client, mut mailbox: sync::Guarded(client::Mailbox), thread: u64 } -> ! {
+    fn check_codex { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut c: client::Client, mailbox: sync::Guarded(client::Mailbox), thread: u64 } -> ! {
         let tr = client::find_transcript{ client = c, thread } ifnull { return no_ready_line }
         let es = list::items{ list = tr.entries }
         @require(&t, es.len == 8)
@@ -451,43 +454,43 @@ namespace e2e_tests {
         return text
     }
 
-    fn check_edits { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut c: client::Client, mut mailbox: sync::Guarded(client::Mailbox), thread: u64 } -> ! {
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_saved{ turn = 1, files = 1, _ } })
-        try client::ask_changes{ client = &c, &mailbox, &mem, thread, turn = 1 }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_changes })
+    fn check_edits { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut c: client::Client, mailbox: sync::Guarded(client::Mailbox), thread: u64 } -> ! {
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = is_saved{ turn = 1, files = 1, _ } })
+        try client::ask_changes{ client = &c, mailbox, &mem, thread, turn = 1 }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_changes })
         @require(&t, c.changes.files.len == 1)
         let f = list::items{ list = c.changes.files }[0]
         let path: []u8 = list::items{ list = f.path }
         @expect(&t, path == "notes.txt" and f.status == proto::FileStatus::added and f.added == 1)
-        try client::ask_file_diff{ client = &c, &mailbox, &mem, file = 0 }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_diff })
+        try client::ask_file_diff{ client = &c, mailbox, &mem, file = 0 }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_diff })
         let d = client::find_diff{ changes = c.changes, file = 0 } ifnull { return no_ready_line }
         let text: []u8 = list::items{ list = d.text }
         @expect(&t, text.len > 0 and text[text.len - 7..] == "+first\n")
 
         // Turn 2, then all the thread's changes.
-        try client::ask_send{ client = &c, &mailbox, &mem, thread, agent = 1, text = "Now extra.txt" }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_saved{ turn = 2, files = 2, _ } })
-        try client::ask_changes{ client = &c, &mailbox, &mem, thread, turn = 0 }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_changes })
+        try client::ask_send{ client = &c, mailbox, &mem, thread, agent = 1, text = "Now extra.txt" }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = is_saved{ turn = 2, files = 2, _ } })
+        try client::ask_changes{ client = &c, mailbox, &mem, thread, turn = 0 }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_changes })
         @expect(&t, c.changes.count == 2)
 
         // Revert to turn 1: asked, answered yes.
-        try client::ask_revert{ client = &c, &mailbox, &mem, thread, turn = 1 }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_question })
+        try client::ask_revert{ client = &c, mailbox, &mem, thread, turn = 1 }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_question })
         @expect(&t, try read_in_slot{ &fs, &mem, c, thread, name = "extra.txt" } == "x\n")
-        try client::answer_question{ client = &c, &mailbox, &mem, yes = true }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = revert_done })
+        try client::answer_question{ client = &c, mailbox, &mem, yes = true }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = revert_done })
         @expect(&t, client::get_answer{ client = c, asked = client::Asked::revert }.error.len == 0)
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_reverted })
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = is_reverted })
         @expect(&t, try read_in_slot{ &fs, &mem, c, thread, name = "notes.txt" } == "first\n")
         @expect(&t, try read_in_slot{ &fs, &mem, c, thread, name = "extra.txt" } == "(none)")
         // Undone, sent sure: the server says each step, then the files are back as they were.
         let n = find_revert_event{ c, thread } ifnull { return no_ready_line }
-        try client::send_revert{ client = &c, &mailbox, &mem, thread, turn = 1, undo = n }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = undo_done })
+        try client::send_revert{ client = &c, mailbox, &mem, thread, turn = 1, undo = n }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = undo_done })
         @expect(&t, c.reverting.error.len == 0 and c.reverting.steps >= 2 and c.reverting.step == c.reverting.steps and c.reverting.doing == proto::RevertStep::restoring)
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_undone })
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = is_undone })
         @expect(&t, try read_in_slot{ &fs, &mem, c, thread, name = "extra.txt" } == "x\n")
     }
 
@@ -608,17 +611,19 @@ namespace e2e_tests {
             }
             let mut token: [64]u8
             try client::read_local_token{ &fs, data, into = &token }
-            let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+            let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+            defer sync::free{ guarded = mailbox }
             let mut c = client::new_client{ heap = &h }
-            let mut wakes = sync::atomic(u32){ value = 0 }
+            let wakes = try sync::atomic(u32){ &threads, value = 0 }
+            defer sync::free_atomic{ atomic = wakes }
             let mut link: task::Task(!)
-            try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
+            try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ wakes, _ }, _ } }
             defer _ = task::cancel{ &threads, task = &link }
-            try client::follow{ client = &c, &mailbox, &mem, thread = 1 }
-            try client::ask_send{ client = &c, &mailbox, &mem, thread = 1, agent = 1, text = "work" }
+            try client::follow{ client = &c, mailbox, &mem, thread = 1 }
+            try client::ask_send{ client = &c, mailbox, &mem, thread = 1, agent = 1, text = "work" }
             let start = clock::read_monotonic{ &clock }
             while get_size{ &fs, path = beat } == 0 and clock::read_monotonic{ &clock } - start < DEADLINE_NS {
-                _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+                _ = try client::take_inbox{ client = &c, &mem, mailbox }
                 thread::sleep{ &threads, nanoseconds = SECOND / 20 }
             }
             @require(&t, get_size{ &fs, path = beat } > 0)
@@ -642,14 +647,16 @@ namespace e2e_tests {
         @expect(&t, get_size{ &fs, path = beat } == before)
         let mut token: [64]u8
         try client::read_local_token{ &fs, data, into = &token }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut c = client::new_client{ heap = &h }
-        let mut wakes = sync::atomic(u32){ value = 0 }
+        let wakes = try sync::atomic(u32){ &threads, value = 0 }
+        defer sync::free_atomic{ atomic = wakes }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link }
-        try client::follow{ client = &c, &mailbox, &mem, thread = 1 }
-        @expect(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_interrupted_turn })
+        try client::follow{ client = &c, mailbox, &mem, thread = 1 }
+        @expect(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_interrupted_turn })
     }
     // ---- two agents in a thread (DESIGN.md §4.2, M5 step 1)
 
@@ -757,32 +764,34 @@ namespace e2e_tests {
         let address = try read_address{ &proc, out, into = line[..] }
         let mut token: [64]u8
         try client::read_local_token{ &fs, data, into = &token }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut c = client::new_client{ heap = &h }
-        let mut wakes = sync::atomic(u32){ value = 0 }
+        let wakes = try sync::atomic(u32){ &threads, value = 0 }
+        defer sync::free_atomic{ atomic = wakes }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link }
 
-        try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_project })
+        try client::ask_add_project{ client = &c, mailbox, &mem, path = repo }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_project })
         let project = list::items{ list = c.projects }[0].id
-        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent = proto::Agent::claude, base = null, role = null, new_role = null, tag = 0 }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
+        try client::ask_new_thread{ client = &c, mailbox, &mem, project, agent = proto::Agent::claude, base = null, role = null, new_role = null, tag = 0 }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_made_thread })
         let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
-        try client::follow{ client = &c, &mailbox, &mem, thread }
-        try client::ask_add_agent{ client = &c, &mailbox, &mem, thread, agent = proto::Agent::codex, mode = null, model = null, effort = null, name = null, role = null, new_role = null }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_agent })
+        try client::follow{ client = &c, mailbox, &mem, thread }
+        try client::ask_add_agent{ client = &c, mailbox, &mem, thread, agent = proto::Agent::codex, mode = null, model = null, effort = null, name = null, role = null, new_role = null }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_made_agent })
         @expect(&t, client::take_made_agent{ client = &c } == 2)
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_two_agents })
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_two_agents })
         let two = list::items{ list = c.agents }[1]
         @expect(&t, two.thread == thread and two.number == 2 and two.agent == proto::Agent::codex and two.mode == proto::Mode::auto_edit)
         @expect(&t, client::get_first_agent{ client = c, thread } == 1)
 
-        try client::ask_send{ client = &c, &mailbox, &mem, thread, agent = 1, text = "What is the answer?" }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_one_turn })
-        try client::ask_send{ client = &c, &mailbox, &mem, thread, agent = 2, text = "What did Claude say?" }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_two_turns })
+        try client::ask_send{ client = &c, mailbox, &mem, thread, agent = 1, text = "What is the answer?" }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_one_turn })
+        try client::ask_send{ client = &c, mailbox, &mem, thread, agent = 2, text = "What did Claude say?" }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_two_turns })
         let tr = client::find_transcript{ client = c, thread } ifnull { return no_ready_line }
         let mut caught = false
         let mut asked_two = false
@@ -799,16 +808,16 @@ namespace e2e_tests {
         }
         @expect(&t, caught and asked_two and codex_said)
 
-        try client::ask_change_agent{ client = &c, &mailbox, &mem, thread, agent = 2, kind = null, model = "gpt-x", effort = null, name = null }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = change_done })
+        try client::ask_change_agent{ client = &c, mailbox, &mem, thread, agent = 2, kind = null, model = "gpt-x", effort = null, name = null }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = change_done })
         @expect(&t, client::get_answer{ client = c, asked = client::Asked::change_agent }.error.len == 0)
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_new_model })
-        try client::ask_remove_agent{ client = &c, &mailbox, &mem, thread, agent = 2 }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = remove_done })
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_new_model })
+        try client::ask_remove_agent{ client = &c, mailbox, &mem, thread, agent = 2 }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = remove_done })
         @expect(&t, client::get_answer{ client = c, asked = client::Asked::remove_agent }.error.len == 0)
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_two_removed })
-        try client::ask_send{ client = &c, &mailbox, &mem, thread, agent = 2, text = "Still there?" }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = send_done })
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = is_two_removed })
+        try client::ask_send{ client = &c, mailbox, &mem, thread, agent = 2, text = "Still there?" }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = send_done })
         let refused: []u8 = list::items{ list = client::get_answer{ client = c, asked = client::Asked::send }.error }
         @expect(&t, refused == "the thread has no agent 2")
     }
@@ -910,29 +919,31 @@ namespace e2e_tests {
         let address = try read_address{ &proc, out, into = line[..] }
         let mut token: [64]u8
         try client::read_local_token{ &fs, data, into = &token }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut c = client::new_client{ heap = &h }
-        let mut wakes = sync::atomic(u32){ value = 0 }
+        let wakes = try sync::atomic(u32){ &threads, value = 0 }
+        defer sync::free_atomic{ atomic = wakes }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link }
 
-        try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_project })
+        try client::ask_add_project{ client = &c, mailbox, &mem, path = repo }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_project })
         let project = list::items{ list = c.projects }[0].id
-        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent = proto::Agent::claude, base = null, role = null, new_role = null, tag = 0 }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
+        try client::ask_new_thread{ client = &c, mailbox, &mem, project, agent = proto::Agent::claude, base = null, role = null, new_role = null, tag = 0 }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_made_thread })
         let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
-        try client::follow{ client = &c, &mailbox, &mem, thread }
+        try client::follow{ client = &c, mailbox, &mem, thread }
 
         let pictures: [1]client::SendPicture = [client::SendPicture{ media = proto::Media::png, bytes = PICTURE }]
-        _ = try client::ask_send_pictures{ client = &c, &mailbox, &mem, thread, agent = 1, text = "What is this?", pictures = pictures[..] }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_picture_entry })
-        try client::ask_send{ client = &c, &mailbox, &mem, thread, agent = 1, text = "And then?" }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_queued })
+        _ = try client::ask_send_pictures{ client = &c, mailbox, &mem, thread, agent = 1, text = "What is this?", pictures = pictures[..] }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_picture_entry })
+        try client::ask_send{ client = &c, mailbox, &mem, thread, agent = 1, text = "And then?" }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = is_queued })
         let queued = find_mine{ c, text = "And then?" } ifnull { return no_ready_line }
-        try client::ask_remove_message{ client = &c, &mailbox, &mem, thread, message = queued.message }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_removed })
+        try client::ask_remove_message{ client = &c, mailbox, &mem, thread, message = queued.message }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = is_removed })
         @expect(&t, client::get_answer{ client = c, asked = client::Asked::remove_message }.error.len == 0)
 
         // The picture, back from the server as it was sent.
@@ -942,20 +953,20 @@ namespace e2e_tests {
         @require(&t, ps.len == 1)
         @expect(&t, ps[0].media == proto::Media::png and ps[0].size == @as(u64, PICTURE.len))
         let name: []u8 = ps[0].name[..ps[0].name_len]
-        try client::ask_picture{ client = &c, &mailbox, &mem, thread, name }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_fetched })
+        try client::ask_picture{ client = &c, mailbox, &mem, thread, name }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_fetched })
         let got = client::find_fetched{ client = c, thread, name } ifnull { return no_ready_line }
         let bytes: []u8 = list::items{ list = got.bytes }
         @expect(&t, got.state == client::Fetch::have and got.media == proto::Media::png and bytes == PICTURE)
 
         // The slot's files.
-        try client::ask_list_files{ client = &c, &mailbox, &mem, thread }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_files })
+        try client::ask_list_files{ client = &c, mailbox, &mem, thread }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_files })
         let files: []u8 = list::items{ list = c.files.text }
         @expect(&t, c.files.have and files == "notes.md\x00")
 
-        try client::ask_send{ client = &c, &mailbox, &mem, thread, agent = 1, text = "Thanks." }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_two_turns })
+        try client::ask_send{ client = &c, mailbox, &mem, thread, agent = 1, text = "Thanks." }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_two_turns })
         @expect(&t, count_turns{ c } == 2)
     }
 
@@ -966,10 +977,10 @@ namespace e2e_tests {
     const LIVE_NS: u64 = 240 * SECOND
 
     // Takes the client's mail until `done` holds of it, or LIVE_NS passes.
-    fn wait_live { mut threads: Threads, mut mem: Mem, mut clock: Clock, mut c: client::Client, mut mailbox: sync::Guarded(client::Mailbox), done: &fn{ c: client::Client } -> bool } -> !bool {
+    fn wait_live { mut threads: Threads, mut mem: Mem, mut clock: Clock, mut c: client::Client, mailbox: sync::Guarded(client::Mailbox), done: &fn{ c: client::Client } -> bool } -> !bool {
         let start = clock::read_monotonic{ &clock }
         while clock::read_monotonic{ &clock } - start < LIVE_NS {
-            _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+            _ = try client::take_inbox{ client = &c, &mem, mailbox }
             if done{ c } { return true }
             thread::sleep{ &threads, nanoseconds = SECOND / 10 }
         }
@@ -1033,29 +1044,31 @@ namespace e2e_tests {
         let address = try read_address{ &proc, out, into = line[..] }
         let mut token: [64]u8
         try client::read_local_token{ &fs, data, into = &token }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut c = client::new_client{ heap = &h }
-        let mut wakes = sync::atomic(u32){ value = 0 }
+        let wakes = try sync::atomic(u32){ &threads, value = 0 }
+        defer sync::free_atomic{ atomic = wakes }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link }
 
-        try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_project })
+        try client::ask_add_project{ client = &c, mailbox, &mem, path = repo }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_project })
         let project = list::items{ list = c.projects }[0].id
-        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent = proto::Agent::claude, base = null, role = null, new_role = null, tag = 0 }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
+        try client::ask_new_thread{ client = &c, mailbox, &mem, project, agent = proto::Agent::claude, base = null, role = null, new_role = null, tag = 0 }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_made_thread })
         let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
-        try client::follow{ client = &c, &mailbox, &mem, thread }
-        try client::ask_change_agent{ client = &c, &mailbox, &mem, thread, agent = 1, kind = null, model = "haiku", effort = null, name = null }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = change_done })
-        try client::ask_add_agent{ client = &c, &mailbox, &mem, thread, agent = proto::Agent::codex, mode = null, model = null, effort = null, name = null, role = null, new_role = null }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_agent })
+        try client::follow{ client = &c, mailbox, &mem, thread }
+        try client::ask_change_agent{ client = &c, mailbox, &mem, thread, agent = 1, kind = null, model = "haiku", effort = null, name = null }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = change_done })
+        try client::ask_add_agent{ client = &c, mailbox, &mem, thread, agent = proto::Agent::codex, mode = null, model = null, effort = null, name = null, role = null, new_role = null }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_made_agent })
         let pictures: [1]client::SendPicture = [client::SendPicture{ media = proto::Media::png, bytes = RED_PNG }]
-        _ = try client::ask_send_pictures{ client = &c, &mailbox, &mem, thread, agent = 1, text = "What colour is this picture? Answer with the colour's name alone.", pictures = pictures[..] }
-        @require(&t, try wait_live{ &threads, &mem, &clock, &c, &mailbox, done = has_one_turn })
-        _ = try client::ask_send_pictures{ client = &c, &mailbox, &mem, thread, agent = 2, text = "What colour is this picture? Answer with the colour's name alone.", pictures = pictures[..] }
-        @require(&t, try wait_live{ &threads, &mem, &clock, &c, &mailbox, done = has_two_turns })
+        _ = try client::ask_send_pictures{ client = &c, mailbox, &mem, thread, agent = 1, text = "What colour is this picture? Answer with the colour's name alone.", pictures = pictures[..] }
+        @require(&t, try wait_live{ &threads, &mem, &clock, &c, mailbox, done = has_one_turn })
+        _ = try client::ask_send_pictures{ client = &c, mailbox, &mem, thread, agent = 2, text = "What colour is this picture? Answer with the colour's name alone.", pictures = pictures[..] }
+        @require(&t, try wait_live{ &threads, &mem, &clock, &c, mailbox, done = has_two_turns })
         let mut cb = utf8::builder{ realloc = heap::alloc, heap = &h }
         try write_said{ c, agent = 1, b = &cb }
         let mut xb = utf8::builder{ realloc = heap::alloc, heap = &h }
@@ -1161,33 +1174,36 @@ namespace e2e_tests {
             let address = try read_address{ &proc, out, into = line[..] }
             let mut token: [64]u8
             try client::read_local_token{ &fs, data, into = &token }
-            let mut wakes = sync::atomic(u32){ value = 0 }
-            let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+            let wakes = try sync::atomic(u32){ &threads, value = 0 }
+            defer sync::free_atomic{ atomic = wakes }
+            let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+            defer sync::free{ guarded = mailbox }
             let mut c = client::new_client{ heap = &h }
             let mut link: task::Task(!)
-            try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
+            try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ wakes, _ }, _ } }
             defer _ = task::cancel{ &threads, task = &link }
-            let mut mailbox2 = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+            let mailbox2 = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+            defer sync::free{ guarded = mailbox2 }
             let mut c2 = client::new_client{ heap = &h }
             let mut link2: task::Task(!)
-            try task::start_concurrent{ &threads, task = &link2, run = client::run_link{ &net, &threads, &random, &mem, mailbox = &mailbox2, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
+            try task::start_concurrent{ &threads, task = &link2, run = client::run_link{ &net, &threads, &random, &mem, mailbox = mailbox2, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ wakes, _ }, _ } }
             defer _ = task::cancel{ &threads, task = &link2 }
 
-            try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
-            @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_todos })
-            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_todos })
+            try client::ask_add_project{ client = &c, mailbox, &mem, path = repo }
+            @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_todos })
+            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = mailbox2, done = has_todos })
             let project = list::items{ list = c.projects }[0].id
 
-            let grouping = try client::ask_change_todos{ client = &c, &mailbox, &mem, project, change = proto::TodoChange::add_group{ name = "Now", parent = null, at = null, id = null } }
-            @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_todo{ request = grouping, _ } })
+            let grouping = try client::ask_change_todos{ client = &c, mailbox, &mem, project, change = proto::TodoChange::add_group{ name = "Now", parent = null, at = null, id = null } }
+            @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_made_todo{ request = grouping, _ } })
             let group = client::take_made_todo{ client = &c, request = grouping } ifnull { return no_ready_line }
-            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_group })
+            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = mailbox2, done = has_group })
 
             // Both add an item at the top at once.
-            _ = try client::ask_change_todos{ client = &c, &mailbox, &mem, project, change = proto::TodoChange::add_item{ group, text = "one", notes = null, at = 0, id = null } }
-            _ = try client::ask_change_todos{ client = &c2, mailbox = &mailbox2, &mem, project, change = proto::TodoChange::add_item{ group, text = "two", notes = null, at = 0, id = null } }
-            @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_two_items })
-            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_two_items })
+            _ = try client::ask_change_todos{ client = &c, mailbox, &mem, project, change = proto::TodoChange::add_item{ group, text = "one", notes = null, at = 0, id = null } }
+            _ = try client::ask_change_todos{ client = &c2, mailbox = mailbox2, &mem, project, change = proto::TodoChange::add_item{ group, text = "two", notes = null, at = 0, id = null } }
+            @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_two_items })
+            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = mailbox2, done = has_two_items })
             let mut b1 = utf8::builder{ realloc = heap::alloc, heap = &h }
             try write_items{ c, b = &b1 }
             let mut b2 = utf8::builder{ realloc = heap::alloc, heap = &h }
@@ -1206,21 +1222,21 @@ namespace e2e_tests {
             @require(&t, one != 0 and two != 0)
 
             // One edits the text while the other marks it done.
-            _ = try client::ask_change_todos{ client = &c, &mailbox, &mem, project, change = proto::TodoChange::edit_item{ item = one, text = "one, better", notes = null } }
-            _ = try client::ask_change_todos{ client = &c2, mailbox = &mailbox2, &mem, project, change = proto::TodoChange::set_state{ item = one, state = proto::TodoState::done } }
-            @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_edited{ id = one, _ } })
-            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = is_edited{ id = one, _ } })
+            _ = try client::ask_change_todos{ client = &c, mailbox, &mem, project, change = proto::TodoChange::edit_item{ item = one, text = "one, better", notes = null } }
+            _ = try client::ask_change_todos{ client = &c2, mailbox = mailbox2, &mem, project, change = proto::TodoChange::set_state{ item = one, state = proto::TodoState::done } }
+            @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = is_edited{ id = one, _ } })
+            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = mailbox2, done = is_edited{ id = one, _ } })
 
             // One deletes an item; the other's edit of it after is refused.
-            _ = try client::ask_change_todos{ client = &c, &mailbox, &mem, project, change = proto::TodoChange::delete_item{ item = two } }
-            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_one_item })
-            _ = try client::ask_change_todos{ client = &c2, mailbox = &mailbox2, &mem, project, change = proto::TodoChange::edit_item{ item = two, text = "too late", notes = null } }
-            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = todo_done })
+            _ = try client::ask_change_todos{ client = &c, mailbox, &mem, project, change = proto::TodoChange::delete_item{ item = two } }
+            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = mailbox2, done = has_one_item })
+            _ = try client::ask_change_todos{ client = &c2, mailbox = mailbox2, &mem, project, change = proto::TodoChange::edit_item{ item = two, text = "too late", notes = null } }
+            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = mailbox2, done = todo_done })
             let refused: []u8 = list::items{ list = client::get_answer{ client = c2, asked = client::Asked::change_todos }.error }
             let mut wb = utf8::builder{ realloc = heap::alloc, heap = &h }
             try utf8::push_fmt{ b = &wb, text = @fmt("item {} was deleted", two) }
             @expect(&t, refused == utf8::view{ b = wb }.bytes)
-            @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_one_item })
+            @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_one_item })
             let q = todos_of{ c } ifnull { return no_ready_line }
             let q2 = todos_of{ c = c2 } ifnull { return no_ready_line }
             @expect(&t, q.model.version == q2.model.version and q.model.version == 6)
@@ -1239,13 +1255,15 @@ namespace e2e_tests {
         let address = try read_address{ &proc, out, into = line[..] }
         let mut token: [64]u8
         try client::read_local_token{ &fs, data, into = &token }
-        let mut wakes = sync::atomic(u32){ value = 0 }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let wakes = try sync::atomic(u32){ &threads, value = 0 }
+        defer sync::free_atomic{ atomic = wakes }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut c = client::new_client{ heap = &h }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_todos })
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_todos })
         let p = todos_of{ c } ifnull { return no_ready_line }
         @expect(&t, p.model.version == version)
         let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
@@ -1337,72 +1355,75 @@ namespace e2e_tests {
         let address = try read_address{ &proc, out, into = line[..] }
         let mut token: [64]u8
         try client::read_local_token{ &fs, data, into = &token }
-        let mut wakes = sync::atomic(u32){ value = 0 }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let wakes = try sync::atomic(u32){ &threads, value = 0 }
+        defer sync::free_atomic{ atomic = wakes }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut c = client::new_client{ heap = &h }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link }
-        let mut mailbox2 = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox2 = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox2 }
         let mut c2 = client::new_client{ heap = &h }
         let mut link2: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link2, run = client::run_link{ &net, &threads, &random, &mem, mailbox = &mailbox2, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link2, run = client::run_link{ &net, &threads, &random, &mem, mailbox = mailbox2, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link2 }
 
-        try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_project })
-        try client::ask_add_project{ client = &c, &mailbox, &mem, path = other }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_two_projects })
+        try client::ask_add_project{ client = &c, mailbox, &mem, path = repo }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_project })
+        try client::ask_add_project{ client = &c, mailbox, &mem, path = other }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_two_projects })
         let one = list::items{ list = c.projects }[0].id
         let two = list::items{ list = c.projects }[1].id
 
         // Saved by one, seen by the other; a new version, seen too.
-        let saving = try client::ask_save_role{ client = &c, &mailbox, &mem, project = one, role = null, name = "Reviewer", brief = "Check it.", agent = proto::Agent::codex, model = "gpt-x", effort = null, mode = proto::Mode::plan, base = null }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_role{ request = saving, _ } })
+        let saving = try client::ask_save_role{ client = &c, mailbox, &mem, project = one, role = null, name = "Reviewer", brief = "Check it.", agent = proto::Agent::codex, model = "gpt-x", effort = null, mode = proto::Mode::plan, base = null }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_made_role{ request = saving, _ } })
         let id = client::take_made_role{ client = &c, request = saving } ifnull { return no_ready_line }
         @expect(&t, id == 1)
-        @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_role{ project = one, id, versions = 1, name = "Reviewer", restored = 0, deleted = false, _ } })
-        _ = try client::ask_save_role{ client = &c2, mailbox = &mailbox2, &mem, project = one, role = id, name = "Reviewer", brief = "Check it twice.", agent = proto::Agent::codex, model = "gpt-x", effort = null, mode = proto::Mode::plan, base = null }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_role{ project = one, id, versions = 2, name = "Reviewer", restored = 0, deleted = false, _ } })
+        @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = mailbox2, done = has_role{ project = one, id, versions = 1, name = "Reviewer", restored = 0, deleted = false, _ } })
+        _ = try client::ask_save_role{ client = &c2, mailbox = mailbox2, &mem, project = one, role = id, name = "Reviewer", brief = "Check it twice.", agent = proto::Agent::codex, model = "gpt-x", effort = null, mode = proto::Mode::plan, base = null }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_role{ project = one, id, versions = 2, name = "Reviewer", restored = 0, deleted = false, _ } })
 
         // Version 1 read with its brief; restored as version 3.
-        try client::ask_read_role{ client = &c, &mailbox, &mem, project = one, role = id, version = 1 }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = read_done })
+        try client::ask_read_role{ client = &c, mailbox, &mem, project = one, role = id, version = 1 }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = read_done })
         let brief: []u8 = list::items{ list = c.role_read.brief }
         @expect(&t, c.role_read.have and c.role_read.version == 1 and brief == "Check it." and c.role_read.versions.len == 2)
-        _ = try client::ask_restore_role{ client = &c, &mailbox, &mem, project = one, role = id, version = 1 }
-        @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_role{ project = one, id, versions = 3, name = "Reviewer", restored = 1, deleted = false, _ } })
+        _ = try client::ask_restore_role{ client = &c, mailbox, &mem, project = one, role = id, version = 1 }
+        @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = mailbox2, done = has_role{ project = one, id, versions = 3, name = "Reviewer", restored = 1, deleted = false, _ } })
 
         // Copied to the other project.
-        let copying = try client::ask_copy_role{ client = &c, &mailbox, &mem, project = one, role = id, version = null, to = two, name = null }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_role{ request = copying, _ } })
+        let copying = try client::ask_copy_role{ client = &c, mailbox, &mem, project = one, role = id, version = null, to = two, name = null }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_made_role{ request = copying, _ } })
         @expect(&t, client::take_made_role{ client = &c, request = copying } == 1)
-        @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_role{ project = two, id = 1, versions = 1, name = "Reviewer", restored = 0, deleted = false, _ } })
+        @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = mailbox2, done = has_role{ project = two, id = 1, versions = 1, name = "Reviewer", restored = 0, deleted = false, _ } })
         let copied = client::find_role{ client = c2, project = two, id = 1 } ifnull { return no_ready_line }
         @expect(&t, copied.latest.copied == proto::RoleSource{ project = one, role = id, version = 3 })
 
         // A thread with the role: its suggested program, model and mode.
-        try client::ask_new_thread{ client = &c, &mailbox, &mem, project = one, agent = null, base = null, role = id, new_role = null, tag = 0 }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
+        try client::ask_new_thread{ client = &c, mailbox, &mem, project = one, agent = null, base = null, role = id, new_role = null, tag = 0 }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_made_thread })
         let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
-        @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_agent_role{ thread, number = 1, role = "Reviewer", version = 3, new_role = "", _ } })
+        @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = mailbox2, done = has_agent_role{ thread, number = 1, role = "Reviewer", version = 3, new_role = "", _ } })
         let first = list::items{ list = c2.agents }[0]
         let model: []u8 = list::items{ list = first.model }
         @expect(&t, first.agent == proto::Agent::codex and model == "gpt-x" and first.mode == proto::Mode::plan and first.role_id == id)
         // An agent with a new role to research.
-        try client::ask_add_agent{ client = &c, &mailbox, &mem, thread, agent = proto::Agent::claude, mode = null, model = null, effort = null, name = null, role = null, new_role = "a tester of the build" }
-        @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_agent_role{ thread, number = 2, role = "", version = 0, new_role = "a tester of the build", _ } })
+        try client::ask_add_agent{ client = &c, mailbox, &mem, thread, agent = proto::Agent::claude, mode = null, model = null, effort = null, name = null, role = null, new_role = "a tester of the build" }
+        @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = mailbox2, done = has_agent_role{ thread, number = 2, role = "", version = 0, new_role = "a tester of the build", _ } })
 
         // Deleted: seen so; a thread with it is refused.
-        _ = try client::ask_delete_role{ client = &c, &mailbox, &mem, project = one, role = id }
-        @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_role{ project = one, id, versions = 4, name = "Reviewer", restored = 0, deleted = true, _ } })
-        try client::ask_new_thread{ client = &c2, mailbox = &mailbox2, &mem, project = one, agent = null, base = null, role = id, new_role = null, tag = 0 }
-        @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = new_thread_done })
+        _ = try client::ask_delete_role{ client = &c, mailbox, &mem, project = one, role = id }
+        @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = mailbox2, done = has_role{ project = one, id, versions = 4, name = "Reviewer", restored = 0, deleted = true, _ } })
+        try client::ask_new_thread{ client = &c2, mailbox = mailbox2, &mem, project = one, agent = null, base = null, role = id, new_role = null, tag = 0 }
+        @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = mailbox2, done = new_thread_done })
         let refused: []u8 = list::items{ list = client::get_answer{ client = c2, asked = client::Asked::new_thread }.error }
         @expect(&t, refused == "role 1 is deleted: restore a version of it first")
         // A save with no name: refused, saying why.
-        _ = try client::ask_save_role{ client = &c, &mailbox, &mem, project = one, role = null, name = "", brief = "x", agent = null, model = null, effort = null, mode = null, base = null }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = save_done })
+        _ = try client::ask_save_role{ client = &c, mailbox, &mem, project = one, role = null, name = "", brief = "x", agent = null, model = null, effort = null, mode = null, base = null }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = save_done })
         let empty: []u8 = list::items{ list = client::get_answer{ client = c, asked = client::Asked::save_role }.error }
         @expect(&t, empty == "a role's name can't be empty")
     }
@@ -1470,34 +1491,36 @@ namespace e2e_tests {
         let address = try read_address{ &proc, out, into = line[..] }
         let mut token: [64]u8
         try client::read_local_token{ &fs, data, into = &token }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut c = client::new_client{ heap = &h }
-        let mut wakes = sync::atomic(u32){ value = 0 }
+        let wakes = try sync::atomic(u32){ &threads, value = 0 }
+        defer sync::free_atomic{ atomic = wakes }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link }
 
-        try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_project })
+        try client::ask_add_project{ client = &c, mailbox, &mem, path = repo }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_project })
         let project = list::items{ list = c.projects }[0].id
-        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent = proto::Agent::claude, base = null, role = null, new_role = null, tag = 0 }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
+        try client::ask_new_thread{ client = &c, mailbox, &mem, project, agent = proto::Agent::claude, base = null, role = null, new_role = null, tag = 0 }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_made_thread })
         let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
-        try client::follow{ client = &c, &mailbox, &mem, thread }
-        try client::ask_change_agent{ client = &c, &mailbox, &mem, thread, agent = 1, kind = null, model = "haiku", effort = null, name = null }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = change_done })
-        try client::ask_set_mode{ client = &c, &mailbox, &mem, thread, agent = 1, mode = proto::Mode::ask }
-        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = mode_done })
-        try client::ask_send{ client = &c, &mailbox, &mem, thread, agent = 1, text = "Use the Write tool to create note.txt containing the word hi, then use the Bash tool to run `git add note.txt`. Nothing else." }
+        try client::follow{ client = &c, mailbox, &mem, thread }
+        try client::ask_change_agent{ client = &c, mailbox, &mem, thread, agent = 1, kind = null, model = "haiku", effort = null, name = null }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = change_done })
+        try client::ask_set_mode{ client = &c, mailbox, &mem, thread, agent = 1, mode = proto::Mode::ask }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, mailbox, done = mode_done })
+        try client::ask_send{ client = &c, mailbox, &mem, thread, agent = 1, text = "Use the Write tool to create note.txt containing the word hi, then use the Bash tool to run `git add note.txt`. Nothing else." }
         // Each approval allowed once as it comes, until the turn ends.
         let mut answered: u32 = 0
         while answered < 8 {
-            @require(&t, try wait_live{ &threads, &mem, &clock, &c, &mailbox, done = has_waiting_or_ended })
+            @require(&t, try wait_live{ &threads, &mem, &clock, &c, mailbox, done = has_waiting_or_ended })
             let id = find_waiting_approval{ c } ifnull { break }
-            try client::ask_answer{ client = &c, &mailbox, &mem, thread, approval = id, answer = proto::Answer::once, message = null, mode = null }
+            try client::ask_answer{ client = &c, mailbox, &mem, thread, approval = id, answer = proto::Answer::once, message = null, mode = null }
             answered = answered + 1
         }
-        @require(&t, try wait_live{ &threads, &mem, &clock, &c, &mailbox, done = has_one_turn })
+        @require(&t, try wait_live{ &threads, &mem, &clock, &c, mailbox, done = has_one_turn })
         // What was asked, and how each was answered.
         let mut lb = utf8::builder{ realloc = heap::alloc, heap = &h }
         let mut command = false

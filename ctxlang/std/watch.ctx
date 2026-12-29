@@ -160,7 +160,7 @@ namespace std {
         struct Heap { fs: Fs }
 
         // Has type alloc::Fn(Heap).
-        fn realloc { mut heap: Heap, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes fresh {
+        fn realloc { mut heap: Heap, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes {
             if align > 16 { return null }
             if new == 0 {
                 if mem.len > 0 { os::fs_free{ fs = &heap.fs, p = mem.ptr } }

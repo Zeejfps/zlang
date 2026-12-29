@@ -173,7 +173,7 @@ namespace cine {
     }
 
     // The sound for one pass: the device is fed, or (no device) the mixer is run on by the step's worth.
-    fn run_sound { mut sdl: sdl::Sdl, mixer: *mut mix::Mixer, adev: ?*mut audio::Device, rate: u32, dt: f32, silent: []mut i16 } {
+    fn run_sound { mut sdl: sdl::Sdl, mixer: mix::Shared, adev: ?*mut audio::Device, rate: u32, dt: f32, silent: []mut i16 } {
         match adev {
             some{ value } => { audio::update{ &sdl, dev = value, m = mixer } iferr {} }
             null => {
@@ -205,7 +205,7 @@ namespace cine {
     // should end).
     fn show {
         mut c: Cinema, mut sdl: sdl::Sdl, mut w: world::World, mut dev: gpu::Device, mut frame: render::Frame,
-        ui: *mut ingame::Ingame, mixer: *mut mix::Mixer, mut amb: ambience::Ambience, adev: ?*mut audio::Device, rate: u32, opts: options::Options,
+        ui: *mut ingame::Ingame, mixer: mix::Shared, mut amb: ambience::Ambience, adev: ?*mut audio::Device, rate: u32, opts: options::Options,
         script: []play::Scripted, mut next_line: usize, mut frame_no: u64, mut inputs: inject::Inputs, mut disp: display::Display,
     } -> !bool {
         let hidden = opts.headless and not opts.cinema
@@ -268,7 +268,7 @@ namespace cine {
     // One film, from its first picture to its last or to a skip.
     fn play_one {
         mut c: Cinema, mut sdl: sdl::Sdl, mut w: world::World, mut dev: gpu::Device, mut frame: render::Frame,
-        ui: *mut ingame::Ingame, mixer: *mut mix::Mixer, adev: ?*mut audio::Device, rate: u32, opts: options::Options,
+        ui: *mut ingame::Ingame, mixer: mix::Shared, adev: ?*mut audio::Device, rate: u32, opts: options::Options,
         script: []play::Scripted, mut next_line: usize, mut frame_no: u64, mut inputs: inject::Inputs, mut disp: display::Display,
         item: Item, silent: []mut i16,
     } -> !Ended {
@@ -278,7 +278,7 @@ namespace cine {
             io::print_fmt{ io = &w.io, text = @fmt("movie {} (not shown: no Bink tables in binkw32.dll)\n", name) }
             return Ended::finished
         }
-        let sound: ?*mut mix::Mixer = mixer
+        let sound: ?mix::Shared = mixer
         let mut pl = movie::open(heap::Heap){ fs = &w.fs, &dev, realloc = heap::alloc, heap = w.heap, tables, mixer = sound, game = opts.game, name } iferr err{ error } {
             world::prefix{ &w }
             io::print_fmt{ io = &w.io, text = @fmt("movie {} (not shown: {})\n", name, error) }
@@ -411,7 +411,7 @@ namespace cine {
     // until the list has gone by or a skip.
     fn play_credits {
         mut sdl: sdl::Sdl, mut w: world::World, mut dev: gpu::Device, mut frame: render::Frame,
-        ui: *mut ingame::Ingame, mixer: *mut mix::Mixer, adev: ?*mut audio::Device, rate: u32, opts: options::Options,
+        ui: *mut ingame::Ingame, mixer: mix::Shared, adev: ?*mut audio::Device, rate: u32, opts: options::Options,
         script: []play::Scripted, mut next_line: usize, mut frame_no: u64, mut inputs: inject::Inputs, mut disp: display::Display,
         silent: []mut i16,
     } -> !Ended {

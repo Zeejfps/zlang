@@ -19,6 +19,7 @@ namespace std {
 
         // What a client's sessions share: made once, used by many connections and tasks at once,
         // freed when none uses it. Zero is none.
+        #shared
         type ClientConfig
         struct ClientOptions {
             trust: Trust = Trust::system,
@@ -27,6 +28,7 @@ namespace std {
         }
 
         // What a server's sessions share, as a ClientConfig is a client's.
+        #shared
         type ServerConfig
         struct ServerOptions {
             identity: Identity,
@@ -95,16 +97,16 @@ namespace std {
 
         // ---- streams
 
-        fn begin_client { mut net: Net, mut stream: Stream, socket: net::Socket, config: ClientConfig into stream, host: []u8, buffer: []mut u8 into stream } -> Error!
-        fn begin_server { mut net: Net, mut stream: Stream, socket: net::Socket, config: ServerConfig into stream, buffer: []mut u8 into stream } -> Error!
+        fn begin_client { mut net: Net, mut stream: Stream, socket: net::Socket, config: ClientConfig, host: []u8, buffer: []mut u8 } -> Error!
+        fn begin_server { mut net: Net, mut stream: Stream, socket: net::Socket, config: ServerConfig, buffer: []mut u8 } -> Error!
         fn read { mut net: Net, mut stream: Stream, into: []mut u8 } -> Error!usize
         fn write { mut net: Net, mut stream: Stream, bytes: []u8 } -> Error!usize
         fn finish { mut net: Net, mut stream: Stream } -> Error!
         fn close { mut net: Net, mut stream: Stream } -> Error!
         fn free { mut net: Net, mut stream: Stream }
 
-        fn get_protocol { stream: Stream } -> []u8 from stream
+        fn get_protocol { stream: Stream } -> []u8
         fn get_version { stream: Stream } -> u8
-        fn get_peer_certificate { stream: Stream } -> []u8 from stream
+        fn get_peer_certificate { stream: Stream } -> []u8
     }
 }

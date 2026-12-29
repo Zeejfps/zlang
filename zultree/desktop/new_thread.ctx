@@ -193,7 +193,7 @@ namespace desk {
     // Each new tab's request followed, open or not; each tab closed taken away. At the frame's
     // start in the main window. Made: the tab is the thread's (make_tab_thread). Refused: the
     // message back in the composer and why. A server removed: its requests end so too.
-    fn follow_new_tabs { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn follow_new_tabs { mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let mut i: usize = 0
         while i < app.new_tabs.len {
             let n = list::items{ list = app.new_tabs }[i]
@@ -202,7 +202,7 @@ namespace desk {
                     end_new_request{ &app, tab = n.tab, why = "" }
                 } else if let result = client::take_result{ client = find_client{ &app, server = n.server }, request = n.request } {
                     if result.ok and result.made != 0 {
-                        make_tab_thread{ &app, &mailbox, &mem, tab = n.tab, thread = ThreadRef{ server = n.server, id = result.made } }
+                        make_tab_thread{ &app, mailbox, &mem, tab = n.tab, thread = ThreadRef{ server = n.server, id = result.made } }
                         continue
                     }
                     end_new_request{ &app, tab = n.tab, why = result.why[..result.why_len] }
@@ -313,7 +313,7 @@ namespace desk {
     // agent 1 as the composer sends one (a refusal puts it back in the thread's draft, saying why).
     // Its agent is its project's from now on. The thread listed and opened before the reply came
     // (a tab and a draft of its own): that tab closes into this one, its draft joined to this one's.
-    fn make_tab_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tab: u64, thread: ThreadRef } {
+    fn make_tab_thread { mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tab: u64, thread: ThreadRef } {
         let first = find_new_tab{ &app, tab } ifnull { return }
         let project = first.project
         let agent = first.agent
@@ -365,7 +365,7 @@ namespace desk {
             app.drafts_dirty = true
         }
         app.tree_reveal = thread
-        client::follow{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id } iferr {}
+        client::follow{ client = find_client{ &app, server = thread.server }, mailbox, &mem, thread = thread.id } iferr {}
         // Every picture or none, and room to follow the send, before it is asked.
         let mut pictures = list::new(client::SendPicture){ realloc = heap::alloc, heap = app.heap }
         defer list::free{ list = &pictures }
@@ -373,7 +373,7 @@ namespace desk {
         for a in list::items{ list = held_pictures } { list::push{ list = &pictures, item = client::SendPicture{ media = to_media{ kind = a.media }, bytes = list::items{ list = a.sent } } } iferr { whole = false } }
         let mut why: []u8 = tr::composer_not_sent_memory{ lang = l10n::Lang{ .. } }
         if whole {
-            let sent = client::ask_send_pictures{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = 1, text = list::items{ list = held }, pictures = list::items{ list = pictures } }
+            let sent = client::ask_send_pictures{ client = find_client{ &app, server = thread.server }, mailbox, &mem, thread = thread.id, agent = 1, text = list::items{ list = held }, pictures = list::items{ list = pictures } }
             if let request = sent iferr { null } {
                 list::push{ list = &app.sending, item = Sending{ thread, request, attachments = held_pictures, text = held, first = true, .. } } iferr {}
                 app.drafts_dirty = true
@@ -484,7 +484,7 @@ namespace desk {
     // held in the tab, out of the draft (Ctrl+Z brings the text back), until the thread comes or
     // the request ends. The text is copied whole before anything is asked or cleared: without the
     // memory for it, nothing is asked and the draft stays, saying so.
-    fn send_new_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tab: u64 } {
+    fn send_new_thread { mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tab: u64 } {
         let lang = l10n::Lang{ .. }
         let n = find_new_tab{ &app, tab } ifnull { return }
         if n.request != 0 { return }
@@ -506,7 +506,7 @@ namespace desk {
             add_draft_note{ draft, note = AttachNote::not_sent, name = tr::composer_not_sent_memory{ lang } }
             return
         }
-        client::ask_new_thread_with{ client = find_client{ &app, server = project.server }, &mailbox, &mem, project = project.id, agent = a.program, base = if base_len > 0 { base[..base_len] } else { null }, role, new_role = null, tag = 0,
+        client::ask_new_thread_with{ client = find_client{ &app, server = project.server }, mailbox, &mem, project = project.id, agent = a.program, base = if base_len > 0 { base[..base_len] } else { null }, role, new_role = null, tag = 0,
             mode = a.mode, model = trim{ text = a.model[..a.model_len] }, effort, name = null } iferr {
             list::free{ list = &held }
             return
@@ -540,7 +540,7 @@ namespace desk {
 
     // A new-thread tab: the bar of a server that can't be reached, its header, the body (where the
     // transcript would be), the composer.
-    fn show_new_tab_panel { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tab: u64 } {
+    fn show_new_tab_panel { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tab: u64 } {
         let n = find_new_tab{ &app, tab } ifnull { return }
         // A project that went: its server's first (never another server's: what is typed goes
         // only where it was written for).
@@ -562,10 +562,10 @@ namespace desk {
             }
         }
         let pane = ui::begin_column{ &ui, opts = ui::Opts{ id = "thread-pane", box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
-        if is_server_live{ app, server } { _ = show_link_bar{ &ui, &app, &mailbox, server } }
+        if is_server_live{ app, server } { _ = show_link_bar{ &ui, &app, mailbox, server } }
         show_new_tab_head{ &ui, &app, tab }
-        show_new_tab_body{ &ui, &app, &mailbox, &mem, tab }
-        show_new_composer{ &ui, &app, &mailbox, &mem, tab }
+        show_new_tab_body{ &ui, &app, mailbox, &mem, tab }
+        show_new_composer{ &ui, &app, mailbox, &mem, tab }
         ui::end{ &ui, scope = pane }
     }
 
@@ -708,7 +708,7 @@ namespace desk {
 
     // Where the transcript would be: the quiet line, or the message sent and how the request
     // stands; the question card, or the refusal card.
-    fn show_new_tab_body { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tab: u64 } {
+    fn show_new_tab_body { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tab: u64 } {
         let t = ui.theme
         let lang = ui.lang
         let n = find_new_tab{ &app, tab } ifnull { return }
@@ -747,7 +747,7 @@ namespace desk {
             ui::end{ &ui, scope = buttons }
             ui::end{ &ui, scope = card }
             if no or yes {
-                client::answer_request_question{ client = find_client{ &app, server }, &mailbox, &mem, request = q.pending.request, yes } iferr {}
+                client::answer_request_question{ client = find_client{ &app, server }, mailbox, &mem, request = q.pending.request, yes } iferr {}
                 note_new_tab_answer{ &app, server, q, yes }
             }
         } else if not waiting and m.why.len > 0 {
@@ -807,7 +807,7 @@ namespace desk {
     // its model, effort and mode (in one settings menu where the row is short); the editor; the
     // status row (the connection's trouble, the pictures, notes, that `@` has no list yet) and
     // Send, off while the request waits, the server can't be reached or nothing is written.
-    fn show_new_composer { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tab: u64 } {
+    fn show_new_composer { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tab: u64 } {
         let t = ui.theme
         let lang = ui.lang
         let edge = if ui::is_dragging_files{ ui } { t.accent } else { t.border }
@@ -890,7 +890,7 @@ namespace desk {
             let can = wrote and not waiting and linked and has_project and is_setting_text{ text = trim{ text = a.model[..a.model_len] } }
             let send = ui::add_button{ &ui, label = tr::composer_send{ lang }, opts = ui::Opts{ id = "send", icon = ui::lucide::send_horizontal, enabled = can, tip = tr::new_tab_send_tip{ lang }, .. } }
             ui::end{ &ui, scope = row }
-            if (e.submitted or send) and can { send_new_thread{ &app, &mailbox, &mem, tab } }
+            if (e.submitted or send) and can { send_new_thread{ &app, mailbox, &mem, tab } }
         }
         ui::end{ &ui, scope = frame }
         if let d = find_tab_draft{ &app, tab } { show_attachment_view{ &ui, &app, draft = d } }

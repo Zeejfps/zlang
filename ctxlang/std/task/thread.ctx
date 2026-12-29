@@ -79,7 +79,7 @@ namespace std {
 
         // Runs `run` on a new thread, with task's stack size (task::set_stack). `handle` must be
         // zero. Fails with out_of_resources when the platform won't start one.
-        fn spawn(R) { mut threads: Threads, mut handle: Handle(R), run: &thread fn{} -> R into handle } -> ! {
+        fn spawn(R) { mut threads: Threads, mut handle: Handle(R), run: &thread fn{} -> R } -> ! {
             if handle.state != NONE { rt::fail{ msg = "thread::spawn into a handle that holds a thread" } }
             let t = task::table{ state = &threads }
             mutex::lock{ mutex = &t.lock }
@@ -109,7 +109,7 @@ namespace std {
 
         // Waits for the thread to end, and gives what it returned. Its loan ends: what it borrowed
         // is the caller's again.
-        fn join(R) { mut threads: Threads, mut handle: Handle(R) ends } -> R {
+        fn join(R) { mut threads: Threads, mut handle: Handle(R) } -> R {
             if handle.state == NONE { rt::fail{ msg = "thread::join on a handle that holds no thread" } }
             os::thread_join{ &threads, handle = handle.os }
             let t = task::table{ state = &threads }
@@ -122,7 +122,7 @@ namespace std {
 
         // What the end of a handle's scope runs: it joins a thread the handle still has.
         #scope_end
-        fn end(R) { mut threads: Threads, mut handle: Handle(R) ends } {
+        fn end(R) { mut threads: Threads, mut handle: Handle(R) } {
             if handle.state != NONE { _ = join{ &threads, &handle } }
         }
 

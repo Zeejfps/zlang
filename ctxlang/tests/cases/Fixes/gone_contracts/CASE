@@ -1,0 +1,38 @@
+// A signature doesn't say what memory a function keeps (spec §14): the words that said so are
+// one error where they stood, and `--fix` removes them.
+//# write a.ctx:
+//| use std::{alloc, heap}
+//| struct Box { text: []u8 }
+//| type Read = &fn{ line: []u8 into out, mut out: Box &into out } -> !*u8 from line and &out captures into out
+//| fn keep { mut box: Box, text: []u8 into box } { box.text = text }
+//| fn first { mut box: Box } -> *u8 from &box { return &box.text[0] }
+//| fn made { mut h: heap::Heap } -> ![]mut u8 fresh from h {
+//|     return alloc::make{ realloc = heap::alloc, heap = &h, count = 3 }
+//| }
+//| fn plain {} -> ! {}
+//| fn main {} {}
+//# $ ctxc check {dir}/a.ctx
+//# exit: 1
+//# stderr:
+//| {dir}/a.ctx:3:29: error: nothing follows a field's type: a signature doesn't say what memory a function keeps
+//|   and at 2 more places: {dir}/a.ctx:3:52, 4:36
+//| {dir}/a.ctx:3:72: error: nothing follows a function's result: a signature doesn't say what memory a function keeps
+//|   and at 2 more places: {dir}/a.ctx:5:34, 6:44
+//| check: 2 errors in 6 places; not checked until the program has no other error: the order of a call's fields, consts computed by running code; 2 of them have a fix that `ctxc check --fix` applies
+//# $ ctxc check --fix {dir}/a.ctx
+//# stdout any
+//# stderr any
+//# file a.ctx:
+//| use std::{alloc, heap}
+//| struct Box { text: []u8 }
+//| type Read = &fn{ line: []u8, mut out: Box } -> !*u8
+//| fn keep { mut box: Box, text: []u8 } { box.text = text }
+//| fn first { mut box: Box } -> *u8 { return &box.text[0] }
+//| fn made { mut h: heap::Heap } -> ![]mut u8 {
+//|     return alloc::make{ realloc = heap::alloc, heap = &h, count = 3 }
+//| }
+//| fn plain {} -> ! {}
+//| fn main {} {}
+//# $ ctxc check {dir}/a.ctx
+//# stderr:
+//| check: no errors

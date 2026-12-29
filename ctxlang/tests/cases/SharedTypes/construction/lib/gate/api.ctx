@@ -1,7 +1,7 @@
 namespace gate {
     #shared
     type Gate
-    // Holds a gate: a type holding a shared type is built in place too.
+    // Holds a gate.
     type Pair
     error closed
 

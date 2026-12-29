@@ -1,6 +1,6 @@
 // docs/todo/http.md's small server and its two ways of stopping (Serving, A small server and
 // Stopping), compiled and run: `connection`, `answer` and `serve` as the design writes them,
-// and `accept_into` and `serve_until` for a graceful stop, each with its connections in a group
+// and `watch_stop` and `serve_until` for a graceful stop, each with its connections in a group
 // that keeps their failures, and reports them on standard error (no connection fails here, so it
 // says nothing; Net/tcp_group_server has one that does). A client of raw sockets, which reads
 // the responses with http's own parser, has three requests answered on one connection; the
@@ -22,11 +22,11 @@
 //| serve_until: ended
 //| after the grace period: the connection closed
 
-use std::{Io, Net, Stop, Threads, http, io, net, slice, stop, task, thread, utf8}
+use std::{Io, Net, Stop, Threads, http, io, net, slice, stop, sync, task, thread, utf8}
 
 struct Site { home: []u8, about: []u8 }
 
-fn site_page { site: *Site, path: []u8 } -> ?[]u8 {
+fn site_page { site: Site, path: []u8 } -> ?[]u8 {
     if slice::eq_bytes{ a = path, b = "/" } { return site.home }
     if slice::eq_bytes{ a = path, b = "/about" } { return site.about }
     return null
@@ -38,7 +38,7 @@ fn site_page { site: *Site, path: []u8 } -> ?[]u8 {
 // closed it, a request was refused), is ordinary, and dropped; what fails it (a reset, a head
 // that stalled, a handler's error) is its error, and fails it alone: the group keeps its
 // failures.
-fn connection { mut net: Net, socket: net::Socket, site: *Site } -> ! {
+fn connection { mut net: Net, socket: net::Socket, site: Site } -> ! {
     defer net::close{ &net, socket }
     let mut buffer: [16384]u8
     let mut fields: [100]http::Header
@@ -47,7 +47,7 @@ fn connection { mut net: Net, socket: net::Socket, site: *Site } -> ! {
     _ = try http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer{ site, _ } }
 }
 
-fn answer { site: *Site, mut net: Net, exchange: http::Exchange } -> ! {
+fn answer { site: Site, mut net: Net, exchange: http::Exchange } -> ! {
     let r = exchange.request
     if not slice::eq_bytes{ a = r.method, b = "GET" } {
         return http::respond{ &net, exchange, status = 405, headers = [http::Header{ name = "Allow", value = "GET" }], body = "" }
@@ -71,7 +71,7 @@ fn report_failures { mut io: Io, mut threads: Threads, mut connections: task::Gr
 // Accepts until cancelled. The group is this function's local: however it returns, every
 // connection's task ends first. Only the group's holder reads its failures, so the loop does,
 // after each accept, and once a second when no client connects.
-fn serve { mut io: Io, mut net: Net, mut threads: Threads, listener: net::Listener, site: *Site } -> ! {
+fn serve { mut io: Io, mut net: Net, mut threads: Threads, listener: net::Listener, site: Site } -> ! {
     let mut connections = task::Group{ failures = task::Failures::keep, .. }
     while true {
         report_failures{ &io, &threads, &connections }
@@ -92,10 +92,21 @@ fn serve { mut io: Io, mut net: Net, mut threads: Threads, listener: net::Listen
     }
 }
 
-fn accept_into { mut io: Io, mut net: Net, mut threads: Threads, listener: net::Listener, site: *Site, mut connections: task::Group } -> ! {
-    while true {
+// Notes that the program is asked to stop: Ctrl-C, or the system asking.
+fn watch_stop { mut stop: Stop, asked: sync::Atomic(bool) } -> ! {
+    _ = try stop::wait{ &stop }
+    sync::store{ atomic = asked, value = true }
+}
+
+fn serve_until { mut io: Io, mut net: Net, mut threads: Threads, mut stop: Stop, listener: net::Listener, site: Site, grace_ns: u64 } -> ! {
+    let asked = try sync::atomic(bool){ &threads, value = false }
+    defer sync::free_atomic{ atomic = asked }
+    let mut connections = task::Group{ failures = task::Failures::keep, .. }
+    let mut watcher: task::Task(!)
+    try task::start_concurrent{ &threads, task = &watcher, run = watch_stop{ &stop, asked, _ } }
+    while not sync::load{ atomic = asked } {
         report_failures{ &io, &threads, &connections }
-        let socket = task::run_within{ cancel = &threads, nanoseconds = 1000000000, run = net::accept{ &net, listener, _ } } iferr err{ error } {
+        let socket = task::run_within{ cancel = &threads, nanoseconds = 100000000, run = net::accept{ &net, listener, _ } } iferr err{ error } {
             if error is task::deadline_passed { continue }
             return error
         }
@@ -103,16 +114,8 @@ fn accept_into { mut io: Io, mut net: Net, mut threads: Threads, listener: net::
             net::close{ &net, socket }
         }
     }
-}
-
-fn serve_until { mut io: Io, mut net: Net, mut threads: Threads, mut stop: Stop, listener: net::Listener, site: *Site, grace_ns: u64 } -> ! {
-    let mut connections = task::Group{ failures = task::Failures::keep, .. }
-    let mut acceptor: task::Task(!)
-    try task::start_concurrent{ &threads, task = &acceptor, run = accept_into{ &io, &net, &threads, listener, site, &connections, _ } }
-    _ = try stop::wait{ &stop }                             // Ctrl-C, or the system asking
-    _ = task::cancel{ &threads, task = &acceptor }          // no new connections
     let ended = task::wait_all_for{ &threads, group = &connections, nanoseconds = grace_ns }
-    report_failures{ &io, &threads, &connections }          // the acceptor's are the group's holder's now
+    report_failures{ &io, &threads, &connections }
     if not ended {
         task::cancel_all{ &threads, group = &connections }  // the grace period is over
     }
@@ -177,7 +180,7 @@ fn main { mut io: Io, mut net: Net, mut threads: Threads, mut stop: Stop } -> i3
 
     // Stopping at once.
     let mut server: task::Task(!)
-    task::start_concurrent{ &threads, task = &server, run = serve{ &io, &net, &threads, listener, site = &site, _ } } iferr { return 2 }
+    task::start_concurrent{ &threads, task = &server, run = serve{ &io, &net, &threads, listener, site, _ } } iferr { return 2 }
     let a = net::connect{ &net, address = at } iferr { return 3 }
     defer net::close{ &net, socket = a }
     ask{ &io, &net, socket = a, request = "GET / HTTP/1.1\r\nHost: x\r\n\r\n", line = "GET /" } iferr { return 4 }
@@ -188,7 +191,7 @@ fn main { mut io: Io, mut net: Net, mut threads: Threads, mut stop: Stop } -> i3
 
     // Stopping gracefully.
     let mut graceful: task::Task(!)
-    task::start_concurrent{ &threads, task = &graceful, run = serve_until{ &io, &net, &threads, &stop, listener, site = &site, grace_ns = 1000000000, _ } } iferr { return 5 }
+    task::start_concurrent{ &threads, task = &graceful, run = serve_until{ &io, &net, &threads, &stop, listener, site, grace_ns = 1000000000, _ } } iferr { return 5 }
     let b = net::connect{ &net, address = at } iferr { return 6 }
     defer net::close{ &net, socket = b }
     ask{ &io, &net, socket = b, request = "GET /about HTTP/1.1\r\nHost: x\r\n\r\n", line = "GET /about" } iferr { return 7 }

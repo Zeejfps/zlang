@@ -236,7 +236,7 @@ namespace desk {
 
     // Server `server`'s link given its job (client::give_job): This machine's local token, a
     // paired server's token, or none for a server removed.
-    fn link_server { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), server: u32 } {
+    fn link_server { mut app: App, mailbox: sync::Guarded(client::Mailbox), server: u32 } {
         let s = find_server{ &app, server }
         let mut job = client::Job{ .. }
         if not s.gone {
@@ -247,19 +247,19 @@ namespace desk {
             job.token_len = copy_into{ into = job.token[..], text = s.token[..s.token_len] }
             job.pin_len = copy_into{ into = job.pin[..], text = s.pin[..s.pin_len] }
         }
-        s.job = client::give_job{ &mailbox, link = s.link, job }
+        s.job = client::give_job{ mailbox, link = s.link, job }
     }
 
     // Every server's link given its job, as the app starts.
-    fn link_servers { mut app: App, mut mailbox: sync::Guarded(client::Mailbox) } {
-        for k in 0..app.servers.len { link_server{ &app, &mailbox, server = @as(u32, k) } }
+    fn link_servers { mut app: App, mailbox: sync::Guarded(client::Mailbox) } {
+        for k in 0..app.servers.len { link_server{ &app, mailbox, server = @as(u32, k) } }
     }
 
     // Reconnect now, and Retry: the link given its job again, which ends what it was doing (a
     // connection, a stalled handshake, a wait, a refusal) and connects at once, its waits from
     // the first again.
-    fn reconnect_server { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), server: u32 } {
-        link_server{ &app, &mailbox, server }
+    fn reconnect_server { mut app: App, mailbox: sync::Guarded(client::Mailbox), server: u32 } {
+        link_server{ &app, mailbox, server }
     }
 
     // What the app follows of each server's link, at each turn: when it dropped and when its next
@@ -428,7 +428,7 @@ namespace desk {
     // dots), how it stands in a word on the right, and Retry, Start… or Pair again… where they
     // help; under it, what more there is to say of how it stands. Its tooltip says it whole.
     // Whether its menu opened.
-    fn show_server_row { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), r: TreeRow, index: u32, top: f32 } -> bool {
+    fn show_server_row { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), r: TreeRow, index: u32, top: f32 } -> bool {
         let t = ui.theme
         let lang = ui.lang
         let s = list::items{ list = app.servers }[r.server]
@@ -482,7 +482,7 @@ namespace desk {
         ui::end{ &ui, scope = spaced }
         ui::describe{ &ui, id, role = ui::Role::tree_node, label = name, value = if r.folded { 0.0 } else { 1.0 }, flags = if r.folded { 0 } else { ui::NODE_OPEN } }
         ui::add_tooltip{ &ui, anchor = id, text = name }
-        if retry { reconnect_server{ &app, &mailbox, server = r.server } }
+        if retry { reconnect_server{ &app, mailbox, server = r.server } }
         if start { app.start_open = true }
         if pair { open_pair_again{ &app, server = r.server } }
         if touch.it.clicked or touch.key == TreeKey::activate { fold_tree_row{ &app, r, folded = not is_row_folded{ app, r } } }
@@ -514,18 +514,18 @@ namespace desk {
     // A server's menu (the tree's, on its row): Reconnect now (Start server on This machine when
     // nothing answers there), Pair again…, Rename…, Devices…, Add a project…, Remove from this
     // app…; then the folds.
-    fn add_server_items { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, server: u32 } {
+    fn add_server_items { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, server: u32 } {
         let lang = ui.lang
         let s = list::items{ list = app.servers }[server]
         let standing = get_standing{ s }
         if s.local and (standing == Standing::absent or standing == Standing::start_failed) {
             if ui::add_menu_item{ &ui, label = tr::start_start{ lang }, opts = ui::Opts{ id = "start item", icon = ui::lucide::play, enabled = app.can_start, .. } } { app.start_open = true }
         } else {
-            if ui::add_menu_item{ &ui, label = tr::server_menu_reconnect{ lang }, opts = ui::Opts{ id = "reconnect item", icon = ui::lucide::refresh_cw, .. } } { reconnect_server{ &app, &mailbox, server } }
+            if ui::add_menu_item{ &ui, label = tr::server_menu_reconnect{ lang }, opts = ui::Opts{ id = "reconnect item", icon = ui::lucide::refresh_cw, .. } } { reconnect_server{ &app, mailbox, server } }
         }
         if ui::add_menu_item{ &ui, label = tr::server_menu_pair{ lang }, opts = ui::Opts{ id = "pair item", icon = ui::lucide::key_round, enabled = not s.local, tip = if s.local { tr::server_menu_local_tip{ lang } } else { "" }, .. } } { open_pair_again{ &app, server } }
         if ui::add_menu_item{ &ui, label = tr::server_menu_rename{ lang }, opts = ui::Opts{ id = "rename item", icon = ui::lucide::pencil, enabled = not s.local, tip = if s.local { tr::server_menu_local_tip{ lang } } else { "" }, .. } } { open_rename_server{ &app, server, lang } }
-        if ui::add_menu_item{ &ui, label = tr::menu_devices{ lang }, opts = ui::Opts{ id = "devices item", icon = ui::lucide::monitor_smartphone, enabled = has_link{ app, server }, .. } } { open_devices{ &app, &mailbox, &mem, server } }
+        if ui::add_menu_item{ &ui, label = tr::menu_devices{ lang }, opts = ui::Opts{ id = "devices item", icon = ui::lucide::monitor_smartphone, enabled = has_link{ app, server }, .. } } { open_devices{ &app, mailbox, &mem, server } }
         ui::add_menu_separator{ &ui }
         if ui::add_menu_item{ &ui, label = tr::server_menu_add_project{ lang }, opts = ui::Opts{ id = "add project item", icon = ui::lucide::folder_plus, enabled = has_link{ app, server }, .. } } { open_add_project{ &app, server } }
         ui::add_menu_separator{ &ui }
@@ -550,7 +550,7 @@ namespace desk {
     // "build box can't be reached · reconnecting in 4 s · what you see may be behind", on the
     // warning surface, with Retry where it helps. One line, of a fixed height. Whether it shows
     // (approvals can't be answered while it does).
-    fn show_link_bar { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), server: u32 } -> bool {
+    fn show_link_bar { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), server: u32 } -> bool {
         if not is_cut_off{ app, server } { return false }
         let s = list::items{ list = app.servers }[server]
         let t = ui.theme
@@ -569,7 +569,7 @@ namespace desk {
         let tip = write_standing_tip{ &ui, app, s }
         ui::add_tooltip{ &ui, anchor = ui::make_id{ ui, name = "link bar" }, text = tip }
         if can_retry{ s } {
-            if ui::add_button{ &ui, label = tr::server_retry{ lang }, opts = ui::Opts{ id = "retry link", tip = tr::server_retry_tip{ lang }, box = ui::Box{ height = ui::fix{ size = 24.0 }, .. }, .. } } { reconnect_server{ &app, &mailbox, server } }
+            if ui::add_button{ &ui, label = tr::server_retry{ lang }, opts = ui::Opts{ id = "retry link", tip = tr::server_retry_tip{ lang }, box = ui::Box{ height = ui::fix{ size = 24.0 }, .. }, .. } } { reconnect_server{ &app, mailbox, server } }
         } else if s.local and app.can_start and (standing == Standing::absent or standing == Standing::start_failed) {
             if ui::add_button{ &ui, label = tr::server_start{ lang }, opts = ui::Opts{ id = "start link", tip = tr::status_start_tooltip{ lang }, box = ui::Box{ height = ui::fix{ size = 24.0 }, .. }, .. } } { app.start_open = true }
         }
@@ -633,7 +633,7 @@ namespace desk {
     // Remove from this app… (form.ctx's kind, M8 step 8): the question in the status line,
     // Cancel and Remove (the danger's, not Enter). Its link stops, its tabs close, it leaves the
     // settings and its token is forgotten; the server and its threads go on as they were.
-    fn show_remove_server { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox) } {
+    fn show_remove_server { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox) } {
         if not app.removing_open { return }
         let lang = ui.lang
         if not is_server_live{ app, server = app.removing } {
@@ -655,7 +655,7 @@ namespace desk {
             let remove = add_danger_button{ &ui, label = tr::remove_server_go{ lang }, id = "remove", enabled = true, icon = ui::lucide::trash_2, filled = true, width = DangerWidth::dialog }
             ui::end{ &ui, scope = buttons }
             if remove {
-                remove_server{ &app, &mailbox, server = app.removing }
+                remove_server{ &app, mailbox, server = app.removing }
                 app.removing_open = false
             }
         }
@@ -664,7 +664,7 @@ namespace desk {
 
     // Forgets `server` here: its link given no job, its tabs closed, its drafts and views let go
     // (as a thread the server no longer lists), its place kept, gone.
-    fn remove_server { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), server: u32 } {
+    fn remove_server { mut app: App, mailbox: sync::Guarded(client::Mailbox), server: u32 } {
         let s = find_server{ &app, server }
         s.gone = true
         s.token_len = 0
@@ -672,7 +672,7 @@ namespace desk {
         let address = s.address
         let address_len = s.address_len
         let remembered = s.remembered
-        link_server{ &app, &mailbox, server }
+        link_server{ &app, mailbox, server }
         close_server_tabs{ &app, server }
         forget_server_new_tabs{ &app, server }
         drop_unlisted_views{ &app }

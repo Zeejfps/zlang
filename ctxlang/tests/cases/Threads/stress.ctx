@@ -1,11 +1,12 @@
 // 8 tasks each add 1,000,000 times to one atomic counter and to one counter under a
-// mutex: both totals are exact.
+// mutex, reached through a pointer they are all given: both totals are exact.
 
-use std::{Io, Threads, io, mutex, task}
+use std::{Io, Threads, io, mutex, sync, task}
 
 struct Shared { atomic: u64, lock: mutex::Mutex, locked: u64 }
 
-fn add { data: *mut Shared } -> ! {
+fn add { shared: sync::Owned(*mut Shared) } -> ! {
+    let data = sync::take{ owned = shared }
     let mut i: u32 = 0
     while i < 1000000 {
         _ = @atomic_add_relaxed(&data.atomic, 1)
@@ -21,7 +22,7 @@ fn main { mut io: Io, mut threads: Threads } -> i32 {
     let mut ts: [8]task::Task(!)
     let mut i: usize = 0
     while i < 8 {
-        task::start_concurrent{ &threads, task = &ts[i], run = add{ data = &s, _ } } iferr { return 1 }
+        task::start_concurrent{ &threads, task = &ts[i], run = add{ shared = sync::own{ value = &s }, _ } } iferr { return 1 }
         i = i + 1
     }
     i = 0

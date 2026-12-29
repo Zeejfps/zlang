@@ -10,11 +10,11 @@ use std::{Mem, Test, Threads, heap, list, sync}
 
 // The Add agent dialog on thread 9 (zlang's) with a plain agent (a saved role fills in its own
 // model).
-fn open_plain_agent { mut r: DialogRig, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+fn open_plain_agent { mut r: DialogRig, mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
     desk::open_add_agent{ &app, thread = desk::ThreadRef{ id = 9, .. } }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
-    _ = click_dialog{ &r, &app, &mailbox, &mem, path = "plain" }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 3 }
+    _ = click_dialog{ &r, &app, mailbox, &mem, path = "plain" }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
 }
 
 // Whether the Add agent dialog's model is `model`.
@@ -38,21 +38,22 @@ fn is_role_model { app: desk::App, model: []u8 } -> bool {
 fn the_add_agent_dialog_picks_a_listed_model { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_demo_app{ heap = &h, servers = 1 }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
-    open_plain_agent{ &r, &app, &mailbox, &mem }
+    open_plain_agent{ &r, &app, mailbox, &mem }
     @require(&t, app.adding_agent.open and app.adding_agent.fields.program == 0)
     @expect(&t, count_text_with{ ui = r.ui, part = "Default · claude-opus-5-5" } == 1)
     @expect(&t, not has_node_flag{ ui = r.ui, path = "agent model", flag = ui::NODE_OPEN })
     // open: Default, the aliases, Other…
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "agent model" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "agent model" })
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     @expect(&t, has_node_flag{ ui = r.ui, path = "agent model", flag = ui::NODE_OPEN })
     @expect(&t, ui::find_node{ ui = r.ui, path = "Default · claude-opus-5-5" } != null)
     for alias in ["opus", "fable", "sonnet", "haiku", "Other…"] { @expect(&t, ui::find_node{ ui = r.ui, path = alias } != null) }
     // sonnet chosen: the model asked for, shown, the list shut
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "sonnet" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "sonnet" })
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     @expect(&t, is_agent_model{ app, model = "sonnet" } and not app.adding_agent.fields.typing)
     @expect(&t, count_text_with{ ui = r.ui, part = "sonnet" } == 1 and count_text_with{ ui = r.ui, part = "Default · " } == 0)
     // Codex (the program's second): the model back to Default, Codex's own named
@@ -60,29 +61,29 @@ fn the_add_agent_dialog_picks_a_listed_model { mut t: Test, mut mem: Mem, mut th
     app.adding_agent.fields.effort[1] = 'o'
     app.adding_agent.fields.effort[2] = 'w'
     app.adding_agent.fields.effort_len = 3
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "program" })
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::down, mods = 0 }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "program" })
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::down, mods = 0 }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::enter, mods = 0 }
     @require(&t, app.adding_agent.fields.program == 1)
     @expect(&t, app.adding_agent.fields.model_len == 0 and app.adding_agent.fields.effort_len == 0)
     @expect(&t, count_text_with{ ui = r.ui, part = "Default · gpt-6.2-sol" } == 1)
     // Codex's: a name the same as its id but for case shown once; another with its id after it
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "agent model" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "agent model" })
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     @expect(&t, ui::find_node{ ui = r.ui, path = "Default · gpt-6.2-sol" } != null and ui::find_node{ ui = r.ui, path = "GPT-6.2-Sol" } != null)
     @expect(&t, ui::find_node{ ui = r.ui, path = "GPT-6.2-Astra" } != null)
     @expect(&t, ui::find_node{ ui = r.ui, path = "GPT-6.2-Sol Mini (gpt-6.2-sol-mini)" } != null)
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "GPT-6.2-Sol Mini (gpt-6.2-sol-mini)" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "GPT-6.2-Sol Mini (gpt-6.2-sol-mini)" })
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     @expect(&t, is_agent_model{ app, model = "gpt-6.2-sol-mini" })
     // its efforts, three: the effort list Default and them
     let mut efforts = list::new([]u8){ realloc = heap::alloc, heap = &h }
     try desk::list_efforts{ app, server = 0, program = proto::Agent::codex, model = "gpt-6.2-sol-mini", into = &efforts }
     @expect(&t, efforts.len == 3)
     // asked with it
-    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "add agent go" })
-    let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    _ = try sync::with{ guarded = mailbox, run = take_outbox{ &mem, _ } }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "add agent go" })
+    let sent: []u8 = try sync::with{ guarded = mailbox, run = take_outbox{ &mem, _ } }
     @expect(&t, has_part{ text = sent, part = "\"agent\":\"codex\"" } and has_part{ text = sent, part = "\"model\":\"gpt-6.2-sol-mini\"" })
     @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
 }
@@ -94,19 +95,20 @@ fn the_add_agent_dialog_picks_a_listed_model { mut t: Test, mut mem: Mem, mut th
 fn other_turns_the_picker_into_a_field_and_back { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_demo_app{ heap = &h, servers = 1 }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
-    open_plain_agent{ &r, &app, &mailbox, &mem }
+    open_plain_agent{ &r, &app, mailbox, &mem }
     let dialog = find_rect{ ui = r.ui, path = "Add an agent" }
     let combo = find_rect{ ui = r.ui, path = "agent model" }
     @require(&t, dialog.w > 0 and combo.w > 0)
     // the list open: the dialog as it was
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "agent model" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "agent model" })
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     @expect(&t, find_rect{ ui = r.ui, path = "Add an agent" } == dialog)
     // Other… (the last), by the keys: the field, focused, in the combo's place
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::end, mods = 0 }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::end, mods = 0 }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::enter, mods = 0 }
     @require(&t, app.adding_agent.fields.typing)
     @expect(&t, ui::find_node{ ui = r.ui, path = "agent model" } == null)
     @expect(&t, is_node_focused{ ui = r.ui, path = "agent model name" })
@@ -116,32 +118,32 @@ fn other_turns_the_picker_into_a_field_and_back { mut t: Test, mut mem: Mem, mut
     @expect(&t, back.x + back.w == combo.x + combo.w and back.h == combo.h)
     @expect(&t, find_rect{ ui = r.ui, path = "Add an agent" } == dialog)
     // a model typed wrong: said in red, Add off
-    type_dialog{ &r, &app, &mailbox, &mem, text = "my model!" }
+    type_dialog{ &r, &app, mailbox, &mem, text = "my model!" }
     @expect(&t, has_node_flag{ ui = r.ui, path = "add agent go", flag = ui::NODE_DISABLED })
     @expect(&t, find_rect{ ui = r.ui, path = "Add an agent" } == dialog)
-    for _ in 0..9 { press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::backspace, mods = 0 } }
-    type_dialog{ &r, &app, &mailbox, &mem, text = "claude-x-2" }
+    for _ in 0..9 { press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::backspace, mods = 0 } }
+    type_dialog{ &r, &app, mailbox, &mem, text = "claude-x-2" }
     @expect(&t, is_agent_model{ app, model = "claude-x-2" })
     // back to the list: the typed model shown as itself, chosen, the combo with the keys
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "agent model list" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "agent model list" })
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     @expect(&t, not app.adding_agent.fields.typing and is_agent_model{ app, model = "claude-x-2" })
     @expect(&t, find_rect{ ui = r.ui, path = "agent model" } == combo and is_node_focused{ ui = r.ui, path = "agent model" })
     @expect(&t, count_text_with{ ui = r.ui, part = "claude-x-2" } == 1)
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "agent model" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "agent model" })
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     @expect(&t, has_node_flag{ ui = r.ui, path = "claude-x-2", flag = ui::NODE_CHECKED })
     @expect(&t, not has_node_flag{ ui = r.ui, path = "opus", flag = ui::NODE_CHECKED })
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::escape, mods = 0 }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::escape, mods = 0 }
     // Other… again, then Enter in the field: the agent asked for, with the model typed
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "agent model" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::end, mods = 0 }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "agent model" })
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::end, mods = 0 }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::enter, mods = 0 }
     @require(&t, is_node_focused{ ui = r.ui, path = "agent model name" })
-    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
-    let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    _ = try sync::with{ guarded = mailbox, run = take_outbox{ &mem, _ } }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    let sent: []u8 = try sync::with{ guarded = mailbox, run = take_outbox{ &mem, _ } }
     @expect(&t, has_part{ text = sent, part = "\"type\":\"add_agent\"" } and has_part{ text = sent, part = "\"model\":\"claude-x-2\"" })
     @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
 }
@@ -153,44 +155,45 @@ fn other_turns_the_picker_into_a_field_and_back { mut t: Test, mut mem: Mem, mut
 fn default_unknown_and_a_role_model_not_listed { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_demo_app{ heap = &h, servers = 1 }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
     list::clear{ list = &desk::find_client{ app = &app, server = 0 }.claude_default }
     desk::open_add_agent{ &app, thread = desk::ThreadRef{ id = 9, .. } }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 3 }
     // zlang's first saved role, Reviewer: Codex, gpt-5.1-codex, which Codex doesn't list
     @require(&t, app.adding_agent.open and app.adding_agent.fields.kind == desk::ROLE_SAVED)
     let f = app.adding_agent.fields
     @expect(&t, f.program == 1 and f.model[..f.model_len] == "gpt-5.1-codex")
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "agent model" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "agent model" })
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     @expect(&t, has_node_flag{ ui = r.ui, path = "gpt-5.1-codex", flag = ui::NODE_CHECKED })
     @expect(&t, ui::find_node{ ui = r.ui, path = "GPT-6.2-Sol" } != null)
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::escape, mods = 0 }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::escape, mods = 0 }
     // a plain agent, Claude: Default alone, its own model not known
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "plain" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "plain" })
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     @require(&t, app.adding_agent.fields.program == 0 and app.adding_agent.fields.model_len == 0)
     @expect(&t, count_text_with{ ui = r.ui, part = "Default · " } == 0)
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "agent model" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "agent model" })
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     @expect(&t, has_node_flag{ ui = r.ui, path = "Default", flag = ui::NODE_CHECKED })
     // opus chosen, then Codex: back to Default, Codex's own known
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "opus" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "opus" })
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     @require(&t, app.adding_agent.fields.model_len == 4)
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "program" })
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::down, mods = 0 }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "program" })
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::down, mods = 0 }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::enter, mods = 0 }
     @expect(&t, app.adding_agent.fields.program == 1 and app.adding_agent.fields.model_len == 0)
     @expect(&t, count_text_with{ ui = r.ui, part = "Default · gpt-6.2-sol" } == 1)
     // typing, then another program: back to the list, at Default
     app.adding_agent.fields.typing = true
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     @require(&t, ui::find_node{ ui = r.ui, path = "agent model name" } != null)
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "program" })
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::up, mods = 0 }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "program" })
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::up, mods = 0 }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::enter, mods = 0 }
     @expect(&t, app.adding_agent.fields.program == 0 and not app.adding_agent.fields.typing)
     @expect(&t, ui::find_node{ ui = r.ui, path = "agent model" } != null)
     @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
@@ -202,32 +205,33 @@ fn default_unknown_and_a_role_model_not_listed { mut t: Test, mut mem: Mem, mut 
 fn the_roles_panel_picks_a_model { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try roles_tests::make_app{ heap = &h }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut p = try roles_tests::make_pane{ heap = &h, width = 900, height = 800 }
-    try roles_tests::open_panel{ &p, &app, &mailbox, &mem }
+    try roles_tests::open_panel{ &p, &app, mailbox, &mem }
     @require(&t, app.roles.role == 1 and app.roles.program == 2)
     @expect(&t, is_role_model{ app, model = "gpt-5.1-codex" })
     @expect(&t, count_text_with{ ui = p.ui, part = "gpt-5.1-codex" } >= 1)
     let combo = find_rect{ ui = p.ui, path = "role model" }
-    @require(&t, roles_tests::click{ &p, &app, &mailbox, &mem, path = "role model" })
+    @require(&t, roles_tests::click{ &p, &app, mailbox, &mem, path = "role model" })
     @expect(&t, has_node_flag{ ui = p.ui, path = "gpt-5.1-codex", flag = ui::NODE_CHECKED })
     @expect(&t, ui::find_node{ ui = p.ui, path = "Default · gpt-6.2-sol" } != null)
-    @require(&t, roles_tests::click{ &p, &app, &mailbox, &mem, path = "GPT-6.2-Astra" })
+    @require(&t, roles_tests::click{ &p, &app, mailbox, &mem, path = "GPT-6.2-Astra" })
     @expect(&t, is_role_model{ app, model = "gpt-6.2-astra" } and desk::count_role_changes{ app } == 1)
     // Other…: the field where the combo was; back
     app.roles.model_typing = true
-    roles_tests::step{ &p, &app, &mailbox, &mem, count = 2 }
+    roles_tests::step{ &p, &app, mailbox, &mem, count = 2 }
     let field = find_rect{ ui = p.ui, path = "role model name" }
     let back = find_rect{ ui = p.ui, path = "role model list" }
     @expect(&t, field.x == combo.x and field.y == combo.y and back.x + back.w == combo.x + combo.w)
-    @require(&t, roles_tests::click{ &p, &app, &mailbox, &mem, path = "role model list" })
+    @require(&t, roles_tests::click{ &p, &app, mailbox, &mem, path = "role model list" })
     @expect(&t, not app.roles.model_typing and find_rect{ ui = p.ui, path = "role model" } == combo)
     // Claude: the model back to Default, Claude's own named
-    @require(&t, roles_tests::click{ &p, &app, &mailbox, &mem, path = "role agent" })
+    @require(&t, roles_tests::click{ &p, &app, mailbox, &mem, path = "role agent" })
     _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::up, mods = 0 }
-    roles_tests::step{ &p, &app, &mailbox, &mem, count = 2 }
+    roles_tests::step{ &p, &app, mailbox, &mem, count = 2 }
     _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::enter, mods = 0 }
-    roles_tests::step{ &p, &app, &mailbox, &mem, count = 2 }
+    roles_tests::step{ &p, &app, mailbox, &mem, count = 2 }
     @expect(&t, app.roles.program == 1 and app.roles.model_len == 0)
     @expect(&t, count_text_with{ ui = p.ui, part = "Default · claude-opus-5-5" } == 1)
     @expect(&t, p.d.unclean == 0 and p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
@@ -240,20 +244,21 @@ fn the_composer_menu_shows_an_unlisted_model_and_the_default { mut t: Test, mut 
     let mut h = heap::new{ &mem }
     let mut app = try make_test_app{ heap = &h }
     try make_two{ &app, running = false, events = [], agents = [] }
-    let listed = list::items{ list = desk::get_client{ app = app, server = 0 }.agents }
+    let listed = list::items{ list = desk::get_client{ app, server = 0 }.agents }
     try client::add_text{ text = &listed[0].model, bytes = "claude-x-1" }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut r = try make_rig{ heap = &h }
-    step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
-    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "model" })
-    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    step{ &r, &app, mailbox, &mem, thread = 9, count = 3 }
+    @require(&t, click_on{ &r, &app, mailbox, &mem, thread = 9, path = "model" })
+    step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
     @expect(&t, count_text_with{ ui = r.ui, part = "Default · claude-opus-5-5" } == 1)
     @expect(&t, ui::find_node{ ui = r.ui, path = "#4/claude-x-1" } != null and ui::find_node{ ui = r.ui, path = "other model" } != null)
     _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::escape, mods = 0 }
-    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
     list::clear{ list = &desk::find_client{ app = &app, server = 0 }.claude_default }
-    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "model" })
-    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    @require(&t, click_on{ &r, &app, mailbox, &mem, thread = 9, path = "model" })
+    step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
     @expect(&t, count_text_with{ ui = r.ui, part = "Default · " } == 0 and ui::find_node{ ui = r.ui, path = "own model" } != null)
     @expect(&t, is_clean{ r })
 }
@@ -266,20 +271,21 @@ fn the_composer_menu_shows_an_unlisted_model_and_the_default { mut t: Test, mut 
 fn default_is_said_and_never_filled_from_the_role { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_demo_app{ heap = &h, servers = 1 }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
     desk::open_add_agent{ &app, thread = desk::ThreadRef{ id = 9, .. } }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 3 }
     // Reviewer: Codex, gpt-5.1-codex, high, shown and chosen
     @require(&t, app.adding_agent.fields.kind == desk::ROLE_SAVED and app.adding_agent.fields.program == 1)
     // Claude: the model and effort back to Default
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "program" })
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::up, mods = 0 }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "program" })
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::up, mods = 0 }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::enter, mods = 0 }
     @require(&t, app.adding_agent.fields.program == 0 and app.adding_agent.fields.model_len == 0 and app.adding_agent.fields.effort_len == 0)
-    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "add agent go" })
-    let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    _ = try sync::with{ guarded = mailbox, run = take_outbox{ &mem, _ } }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "add agent go" })
+    let sent: []u8 = try sync::with{ guarded = mailbox, run = take_outbox{ &mem, _ } }
     @expect(&t, has_part{ text = sent, part = "\"agent\":\"claude\",\"mode\":\"plan\",\"model\":\"\",\"effort\":\"\",\"role\":1" })
 }
 
@@ -289,18 +295,19 @@ fn default_is_said_and_never_filled_from_the_role { mut t: Test, mut mem: Mem, m
 fn a_list_that_comes_while_open_closes_the_picker { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_demo_app{ heap = &h, servers = 1 }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
     let c = desk::find_client{ app = &app, server = 0 }
     let none: [0]proto::Model = []
     try client::apply{ client = c, message = proto::ToClient::models{ agent = proto::Agent::codex, models = none[..], default = "" } }
-    open_plain_agent{ &r, &app, &mailbox, &mem }
+    open_plain_agent{ &r, &app, mailbox, &mem }
     app.adding_agent.fields.program = 1
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "agent model" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "agent model" })
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     // Default, then Other…: Other… lit
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::down, mods = 0 }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::down, mods = 0 }
     @require(&t, has_node_flag{ ui = r.ui, path = "agent model", flag = ui::NODE_OPEN })
     let efforts: [1][]u8 = ["low"]
     let came: [2]proto::Model = [
@@ -308,9 +315,9 @@ fn a_list_that_comes_while_open_closes_the_picker { mut t: Test, mut mem: Mem, m
         proto::Model{ id = "gpt-7-mini", name = "gpt-7-mini", efforts = efforts[..], effort = "low", default = false },
     ]
     try client::apply{ client = c, message = proto::ToClient::models{ agent = proto::Agent::codex, models = came[..], default = "gpt-7" } }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     @expect(&t, not has_node_flag{ ui = r.ui, path = "agent model", flag = ui::NODE_OPEN })
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::enter, mods = 0 }
     @expect(&t, app.adding_agent.fields.model_len == 0 and not app.adding_agent.fields.typing)
     @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
 }
@@ -321,33 +328,34 @@ fn a_list_that_comes_while_open_closes_the_picker { mut t: Test, mut mem: Mem, m
 fn the_effort_is_kept_by_its_name { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_demo_app{ heap = &h, servers = 1 }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
     let c = desk::find_client{ app = &app, server = 0 }
     let none: [0]proto::Model = []
     try client::apply{ client = c, message = proto::ToClient::models{ agent = proto::Agent::codex, models = none[..], default = "" } }
-    open_plain_agent{ &r, &app, &mailbox, &mem }
+    open_plain_agent{ &r, &app, mailbox, &mem }
     app.adding_agent.fields.program = 1
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     // high, from the efforts before any list (low, medium, high, xhigh, max): the third
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "agent effort" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "high" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "agent effort" })
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "high" })
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     let four: [4][]u8 = ["minimal", "low", "medium", "high"]
     let came: [1]proto::Model = [proto::Model{ id = "gpt-7", name = "gpt-7", efforts = four[..], effort = "low", default = true }]
     try client::apply{ client = c, message = proto::ToClient::models{ agent = proto::Agent::codex, models = came[..], default = "gpt-7" } }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "add agent go" })
-    let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
+    _ = try sync::with{ guarded = mailbox, run = take_outbox{ &mem, _ } }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "add agent go" })
+    let sent: []u8 = try sync::with{ guarded = mailbox, run = take_outbox{ &mem, _ } }
     @expect(&t, has_part{ text = sent, part = "\"effort\":\"high\"" })
     // a list without it: Default
     let two: [2][]u8 = ["low", "medium"]
     let fewer: [1]proto::Model = [proto::Model{ id = "gpt-7", name = "gpt-7", efforts = two[..], effort = "low", default = true }]
     try client::apply{ client = c, message = proto::ToClient::models{ agent = proto::Agent::codex, models = fewer[..], default = "gpt-7" } }
     app.adding_agent.request = 0
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     @expect(&t, app.adding_agent.fields.effort_len == 0)
 }
 
@@ -358,18 +366,19 @@ fn the_settings_menu_closes_when_the_agent_changes { mut t: Test, mut mem: Mem, 
     let mut h = heap::new{ &mem }
     let mut app = try make_test_app{ heap = &h }
     try make_two{ &app, running = false, events = [], agents = [] }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut ui = try make_transcript_ui{ heap = &h }
     ui::give_heap{ &ui, heap = &h }
     let d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 420, height = 520, scale = 1.0, dt = 0.125, clipboard = 4096 }
     let mut r = Rig{ ui, d }
-    step{ &r, &app, &mailbox, &mem, thread = 9, count = 4 }
-    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "settings" })
-    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    step{ &r, &app, mailbox, &mem, thread = 9, count = 4 }
+    @require(&t, click_on{ &r, &app, mailbox, &mem, thread = 9, path = "settings" })
+    step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
     @require(&t, ui::find_node{ ui = r.ui, path = "model menu" } != null)
     let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     draft.agent = 2
-    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
     @expect(&t, ui::find_node{ ui = r.ui, path = "model menu" } == null)
 }
 
@@ -379,15 +388,16 @@ fn the_settings_menu_closes_when_the_agent_changes { mut t: Test, mut mem: Mem, 
 fn the_roles_panel_refuses_a_bad_model_name { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try roles_tests::make_app{ heap = &h }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut p = try roles_tests::make_pane{ heap = &h, width = 900, height = 800 }
-    try roles_tests::open_panel{ &p, &app, &mailbox, &mem }
+    try roles_tests::open_panel{ &p, &app, mailbox, &mem }
     app.roles.model_typing = true
-    roles_tests::step{ &p, &app, &mailbox, &mem, count = 2 }
-    @require(&t, roles_tests::click{ &p, &app, &mailbox, &mem, path = "role model name" })
+    roles_tests::step{ &p, &app, mailbox, &mem, count = 2 }
+    @require(&t, roles_tests::click{ &p, &app, mailbox, &mem, path = "role model name" })
     for _ in 0..20 { _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::backspace, mods = 0 } }
     _ = ui_test::type_text{ ui = &p.ui, text = "bad model!" }
-    roles_tests::step{ &p, &app, &mailbox, &mem, count = 2 }
+    roles_tests::step{ &p, &app, mailbox, &mem, count = 2 }
     @require(&t, is_role_model{ app, model = "bad model!" })
     @expect(&t, count_text_with{ ui = p.ui, part = "A model is at most 100" } == 1)
     @expect(&t, has_node_flag{ ui = p.ui, path = "save role", flag = ui::NODE_DISABLED })
@@ -399,7 +409,8 @@ fn the_roles_panel_refuses_a_bad_model_name { mut t: Test, mut mem: Mem, mut thr
 fn every_listed_model_is_offered { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_demo_app{ heap = &h, servers = 1 }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
     let mut ids: [70][4]u8 = [[0; 4]; 70]
     let long: [101]u8 = [97; 101]
@@ -413,11 +424,11 @@ fn every_listed_model_is_offered { mut t: Test, mut mem: Mem, mut threads: Threa
     }
     many[70] = proto::Model{ id = long[..], name = long[..], efforts = [], effort = "", default = false }
     try client::apply{ client = desk::find_client{ app = &app, server = 0 }, message = proto::ToClient::models{ agent = proto::Agent::codex, models = many[..], default = "" } }
-    open_plain_agent{ &r, &app, &mailbox, &mem }
+    open_plain_agent{ &r, &app, mailbox, &mem }
     app.adding_agent.fields.program = 1
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "agent model" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "agent model" })
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     @expect(&t, ui::find_node{ ui = r.ui, path = "m-00" } != null and ui::find_node{ ui = r.ui, path = "m-69" } != null)
     @expect(&t, ui::find_node{ ui = r.ui, path = long[..] } == null)
     @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)

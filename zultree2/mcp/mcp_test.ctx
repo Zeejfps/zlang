@@ -108,10 +108,10 @@ namespace mcp_tests {
     }
 
     // Answers calls as they come, until cancelled.
-    fn answer_all { mut threads: Threads, mut mem: Mem, mut hub: sync::Guarded(mcp::Hub) } -> ! {
+    fn answer_all { mut threads: Threads, mut mem: Mem, hub: sync::Guarded(mcp::Hub) } -> ! {
         while true {
-            try sync::when{ &threads, guarded = &hub, ready = mcp::has_call{ _ }, run = nothing{ _ } }
-            _ = mcp::answer_calls{ &hub, &mem, handle = handle{ _ } }
+            try sync::when{ &threads, guarded = hub, ready = mcp::has_call{ _ }, run = nothing{ _ } }
+            _ = mcp::answer_calls{ hub, &mem, handle = handle{ _ } }
         }
     }
 
@@ -132,18 +132,19 @@ namespace mcp_tests {
     #test
     fn the_protocol_and_who_may_call { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(mcp::Hub){ &threads, value = mcp::new{ heap = &h, keys = random::seed_from{ bytes = [7; 32] }, tools = TOOLS[..], info = mcp::Info{ .. } } }
-        let a1 = try sync::with{ guarded = &hub, run = add_token{ caller = 11, _ } }
-        let a2 = try sync::with{ guarded = &hub, run = add_token{ caller = 22, _ } }
+        let hub = try sync::make(mcp::Hub){ &threads, value = mcp::new{ heap = &h, keys = random::seed_from{ bytes = [7; 32] }, tools = TOOLS[..], info = mcp::Info{ .. } } }
+        defer sync::free{ guarded = hub }
+        let a1 = try sync::with{ guarded = hub, run = add_token{ caller = 11, _ } }
+        let a2 = try sync::with{ guarded = hub, run = add_token{ caller = 22, _ } }
         let one: []u8 = a1[..]
         let two: []u8 = a2[..]
 
         let listening = try mcp::listen{ &net, port = 0 }
         let at = net::Address{ ip = net::LOOPBACK_V4, port = listening.port }
         let mut serving: task::Task(!)
-        try task::start_concurrent{ &threads, task = &serving, run = mcp::serve{ &net, &threads, &mem, &hub, listener = listening.listener, options = options_fast{}, wake = no_wake{ _ }, _ } }
+        try task::start_concurrent{ &threads, task = &serving, run = mcp::serve{ &net, &threads, &mem, hub, listener = listening.listener, options = options_fast{}, wake = no_wake{ _ }, _ } }
         let mut answering: task::Task(!)
-        try task::start_concurrent{ &threads, task = &answering, run = answer_all{ &threads, &mem, &hub, _ } }
+        try task::start_concurrent{ &threads, task = &answering, run = answer_all{ &threads, &mem, hub, _ } }
         let into = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages = into }
 
@@ -234,10 +235,10 @@ namespace mcp_tests {
         }
         @expect(&t, (try post{ &net, at, token = one, session = first[..fl], body = PING, into }).status == 404)
         // A caller's requests at once: at most 16.
-        for _ in 0..16 { @expect(&t, sync::with{ guarded = &hub, run = mcp::begin_call{ caller = 99, _ } }) }
-        @expect(&t, not sync::with{ guarded = &hub, run = mcp::begin_call{ caller = 99, _ } })
-        sync::with{ guarded = &hub, run = mcp::end_call{ caller = 99, _ } }
-        @expect(&t, sync::with{ guarded = &hub, run = mcp::begin_call{ caller = 99, _ } })
+        for _ in 0..16 { @expect(&t, sync::with{ guarded = hub, run = mcp::begin_call{ caller = 99, _ } }) }
+        @expect(&t, not sync::with{ guarded = hub, run = mcp::begin_call{ caller = 99, _ } })
+        sync::with{ guarded = hub, run = mcp::end_call{ caller = 99, _ } }
+        @expect(&t, sync::with{ guarded = hub, run = mcp::begin_call{ caller = 99, _ } })
 
         // DELETE ends the session.
         @expect(&t, (try ask{ &net, at, host = "", method = "DELETE", token = one, session = first[..fl], origin = "", version = "", body = "", into }).status == 404)
@@ -249,14 +250,14 @@ namespace mcp_tests {
         // A token removed: refused at once, its sessions gone; another caller's still works.
         let mut tid: [64]u8
         let tn = try open_session{ &t, &net, at, token = two, into, id = &tid }
-        sync::with{ guarded = &hub, run = mcp::remove_token{ caller = 22, _ } }
+        sync::with{ guarded = hub, run = mcp::remove_token{ caller = 22, _ } }
         @expect(&t, (try post{ &net, at, token = two, session = tid[..tn], body = PING, into }).status == 401)
         @expect(&t, (try post{ &net, at, token = two, session = "", body = INIT, into }).status == 401)
         @expect(&t, (try post{ &net, at, token = one, session = live[..ln], body = INIT, into }).status == 200)
 
         _ = task::cancel{ &threads, task = &answering }
         _ = task::cancel{ &threads, task = &serving }
-        sync::with{ guarded = &hub, run = mcp::free{ _ } }
+        sync::with{ guarded = hub, run = mcp::free{ _ } }
     }
 
     // A call reaches the app's handler with the caller's id, its tool and its arguments, and
@@ -265,9 +266,10 @@ namespace mcp_tests {
     #test
     fn calls_reach_the_app_with_the_callers_id { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(mcp::Hub){ &threads, value = mcp::new{ heap = &h, keys = random::seed_from{ bytes = [3; 32] }, tools = TOOLS[..], info = mcp::Info{ instructions = "Units of work.", .. } } }
-        let a1 = try sync::with{ guarded = &hub, run = add_token{ caller = 5, _ } }
-        let a2 = try sync::with{ guarded = &hub, run = add_token{ caller = 6, _ } }
+        let hub = try sync::make(mcp::Hub){ &threads, value = mcp::new{ heap = &h, keys = random::seed_from{ bytes = [3; 32] }, tools = TOOLS[..], info = mcp::Info{ instructions = "Units of work.", .. } } }
+        defer sync::free{ guarded = hub }
+        let a1 = try sync::with{ guarded = hub, run = add_token{ caller = 5, _ } }
+        let a2 = try sync::with{ guarded = hub, run = add_token{ caller = 6, _ } }
         @expect(&t, a1 != a2)
         // A token is 64 hex digits.
         for c in a1 { @expect(&t, c is '0'..='9' or c is 'a'..='f') }
@@ -279,9 +281,9 @@ namespace mcp_tests {
         let mut eb: [64]u8
         @expect(&t, url == try write_fmt{ into = eb[..], text = @fmt("http://127.0.0.1:{}/mcp", listening.port) })
         let mut serving: task::Task(!)
-        try task::start_concurrent{ &threads, task = &serving, run = mcp::serve{ &net, &threads, &mem, &hub, listener = listening.listener, options = options_fast{}, wake = no_wake{ _ }, _ } }
+        try task::start_concurrent{ &threads, task = &serving, run = mcp::serve{ &net, &threads, &mem, hub, listener = listening.listener, options = options_fast{}, wake = no_wake{ _ }, _ } }
         let mut answering: task::Task(!)
-        try task::start_concurrent{ &threads, task = &answering, run = answer_all{ &threads, &mem, &hub, _ } }
+        try task::start_concurrent{ &threads, task = &answering, run = answer_all{ &threads, &mem, hub, _ } }
         let into = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages = into }
 
@@ -303,11 +305,11 @@ namespace mcp_tests {
         let fails = try call_tool{ &net, at, token = a1[..], session = s1[..n1], name = "fail", arguments = "{}", into }
         @expect(&t, fails.status == 200 and failed{ a = fails } and contains{ text = fails.body, part = "caller 5 ran fail" })
         // Nothing is left waiting.
-        @expect(&t, sync::with{ guarded = &hub, run = count_waiting{ _ } } == 0)
+        @expect(&t, sync::with{ guarded = hub, run = count_waiting{ _ } } == 0)
 
         _ = task::cancel{ &threads, task = &answering }
         _ = task::cancel{ &threads, task = &serving }
-        sync::with{ guarded = &hub, run = mcp::free{ _ } }
+        sync::with{ guarded = hub, run = mcp::free{ _ } }
     }
 
     // A call the app doesn't answer within Options.answer_ns is the error -32603, and is gone:
@@ -315,12 +317,13 @@ namespace mcp_tests {
     #test
     fn an_answer_that_doesnt_come_in_time { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(mcp::Hub){ &threads, value = mcp::new{ heap = &h, keys = random::seed_from{ bytes = [4; 32] }, tools = TOOLS[..], info = mcp::Info{ .. } } }
-        let a1 = try sync::with{ guarded = &hub, run = add_token{ caller = 8, _ } }
+        let hub = try sync::make(mcp::Hub){ &threads, value = mcp::new{ heap = &h, keys = random::seed_from{ bytes = [4; 32] }, tools = TOOLS[..], info = mcp::Info{ .. } } }
+        defer sync::free{ guarded = hub }
+        let a1 = try sync::with{ guarded = hub, run = add_token{ caller = 8, _ } }
         let listening = try mcp::listen{ &net, port = 0 }
         let at = net::Address{ ip = net::LOOPBACK_V4, port = listening.port }
         let mut serving: task::Task(!)
-        try task::start_concurrent{ &threads, task = &serving, run = mcp::serve{ &net, &threads, &mem, &hub, listener = listening.listener, options = mcp::Options{ answer_ns = 200 * MS, wrong_token_ns = MS, .. }, wake = no_wake{ _ }, _ } }
+        try task::start_concurrent{ &threads, task = &serving, run = mcp::serve{ &net, &threads, &mem, hub, listener = listening.listener, options = mcp::Options{ answer_ns = 200 * MS, wrong_token_ns = MS, .. }, wake = no_wake{ _ }, _ } }
         let into = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages = into }
         let mut s1: [64]u8
@@ -329,27 +332,27 @@ namespace mcp_tests {
         // Nobody answers: the call waits, then is the error.
         let late = try call_tool{ &net, at, token = a1[..], session = s1[..n1], name = "unit_get", arguments = "{}", into }
         @expect(&t, late.status == 200 and contains{ text = late.body, part = "\"id\":7,\"error\":{\"code\":-32603" })
-        @expect(&t, sync::with{ guarded = &hub, run = count_waiting{ _ } } == 0)
-        @expect(&t, not sync::with{ guarded = &hub, run = mcp::has_call{ _ } })
+        @expect(&t, sync::with{ guarded = hub, run = count_waiting{ _ } } == 0)
+        @expect(&t, not sync::with{ guarded = hub, run = mcp::has_call{ _ } })
         // An answer to it is dropped.
-        @expect(&t, not sync::with{ guarded = &hub, run = mcp::answer{ id = 1, text = "too late", failed = false, _ } })
+        @expect(&t, not sync::with{ guarded = hub, run = mcp::answer{ id = 1, text = "too late", failed = false, _ } })
 
         _ = task::cancel{ &threads, task = &serving }
-        sync::with{ guarded = &hub, run = mcp::free{ _ } }
+        sync::with{ guarded = hub, run = mcp::free{ _ } }
     }
 
     // A call that waits on the app, from a task of its own: its answer's status, 0 where its
     // connection ended without one.
-    fn wait_on_call { mut net: Net, at: net::Address, token: []u8, session: []u8, mut status: u16 } -> ! {
+    fn wait_on_call { mut net: Net, at: net::Address, token: []u8, session: []u8 } -> u16 {
         let mut into: [4096]u8
-        let a = call_tool{ &net, at, token, session, name = "unit_get", arguments = "{}", into = into[..] } iferr { return }
-        status = a.status
+        let a = call_tool{ &net, at, token, session, name = "unit_get", arguments = "{}", into = into[..] } iferr { return 0 }
+        return a.status
     }
 
     fn has_waiting { value: mcp::Hub } -> bool { return value.waiting.len > 0 }
 
-    fn wait_waiting { mut threads: Threads, mut hub: sync::Guarded(mcp::Hub) } -> ! {
-        try sync::when{ &threads, guarded = &hub, ready = has_waiting{ _ }, run = nothing{ _ } }
+    fn wait_waiting { mut threads: Threads, hub: sync::Guarded(mcp::Hub) } -> ! {
+        try sync::when{ &threads, guarded = hub, ready = has_waiting{ _ }, run = nothing{ _ } }
     }
 
     // Stopping the server (cancelling serve's task) ends its connections, a call waiting on the
@@ -357,33 +360,32 @@ namespace mcp_tests {
     #test
     fn stopping_the_server { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(mcp::Hub){ &threads, value = mcp::new{ heap = &h, keys = random::seed_from{ bytes = [5; 32] }, tools = TOOLS[..], info = mcp::Info{ .. } } }
-        let a1 = try sync::with{ guarded = &hub, run = add_token{ caller = 9, _ } }
+        let hub = try sync::make(mcp::Hub){ &threads, value = mcp::new{ heap = &h, keys = random::seed_from{ bytes = [5; 32] }, tools = TOOLS[..], info = mcp::Info{ .. } } }
+        defer sync::free{ guarded = hub }
+        let a1 = try sync::with{ guarded = hub, run = add_token{ caller = 9, _ } }
         let listening = try mcp::listen{ &net, port = 0 }
         let at = net::Address{ ip = net::LOOPBACK_V4, port = listening.port }
         let mut serving: task::Task(!)
-        try task::start_concurrent{ &threads, task = &serving, run = mcp::serve{ &net, &threads, &mem, &hub, listener = listening.listener, options = options_fast{}, wake = no_wake{ _ }, _ } }
+        try task::start_concurrent{ &threads, task = &serving, run = mcp::serve{ &net, &threads, &mem, hub, listener = listening.listener, options = options_fast{}, wake = no_wake{ _ }, _ } }
         let into = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages = into }
         let mut s1: [64]u8
         let n1 = try open_session{ &t, &net, at, token = a1[..], into, id = &s1 }
 
         // A call that waits on the app, which never answers.
-        let mut status: u16 = 1
-        let mut calling: task::Task(!)
-        try task::start_concurrent{ &threads, task = &calling, run = wait_on_call{ &net, at, token = a1[..], session = s1[..n1], &status, _ } }
-        try task::run_within{ cancel = &threads, nanoseconds = 5000 * MS, run = wait_waiting{ &threads, &hub, _ } }
-        @expect(&t, sync::with{ guarded = &hub, run = mcp::has_call{ _ } })
+        let mut calling: task::Task(u16)
+        try task::start_concurrent{ &threads, task = &calling, run = wait_on_call{ &net, at, token = a1[..], session = s1[..n1], _ } }
+        try task::run_within{ cancel = &threads, nanoseconds = 5000 * MS, run = wait_waiting{ &threads, hub, _ } }
+        @expect(&t, sync::with{ guarded = hub, run = mcp::has_call{ _ } })
 
         _ = task::cancel{ &threads, task = &serving }
-        try task::wait{ &threads, task = &calling }
-        @expect(&t, status == 1)
-        @expect(&t, sync::with{ guarded = &hub, run = count_waiting{ _ } } == 0)
-        @expect(&t, sync::with{ guarded = &hub, run = count_connections{ _ } } == 0)
+        @expect(&t, task::wait{ &threads, task = &calling } == 0)
+        @expect(&t, sync::with{ guarded = hub, run = count_waiting{ _ } } == 0)
+        @expect(&t, sync::with{ guarded = hub, run = count_connections{ _ } } == 0)
         // The port is free again.
         let again = try mcp::listen{ &net, port = listening.port }
         net::close_listener{ &net, listener = again.listener }
-        sync::with{ guarded = &hub, run = mcp::free{ _ } }
+        sync::with{ guarded = hub, run = mcp::free{ _ } }
     }
 
     // The Host a request names must be this machine's loopback: a loopback address or

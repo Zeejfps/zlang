@@ -74,7 +74,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock:
         return 0
     }
     if command == "refs" {
-        let r = try demo::run_refs{ &fs, &mem, dir = base, leak = find_flag{ args, name = "--leak" } }
+        let r = try demo::run_refs{ &threads, &fs, &mem, dir = base, leak = find_flag{ args, name = "--leak" } }
         io::print_fmt{ &io, text = @fmt("refs survived={} pressure_evictions={} evicted_after_release={} reloaded_equal={} leaks={} leak_key={}:{} closed={}\n",
             r.survived, r.pressure_evictions, r.evicted_after_release, r.reloaded_equal, r.leaks, r.leak_kind, r.leak_id, r.closed) }
         return 0

@@ -26,30 +26,30 @@ namespace roles_tests {
     }
 
     // The panel on thread 9's project, the main window's dialogs over it, and the demo's answers.
-    fn show { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, mut ui: ui::Ui } {
+    fn show { mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, mut ui: ui::Ui } {
         desk::answer_demo_manage{ &app } iferr {}
-        desk::show_roles_panel{ &ui, &app, &mailbox, &mem, followed = desk::ThreadRef{ id = 9, .. } }
-        desk::show_role_dialogs{ &ui, &app, &mailbox, &mem }
+        desk::show_roles_panel{ &ui, &app, mailbox, &mem, followed = desk::ThreadRef{ id = 9, .. } }
+        desk::show_role_dialogs{ &ui, &app, mailbox, &mem }
     }
 
-    fn step { mut p: Pane, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, count: u32 } {
-        for _ in 0..count { ui_test::step_frame{ d = &p.d, ui = &p.ui, show = show{ &app, &mailbox, &mem, _ } } }
+    fn step { mut p: Pane, mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, count: u32 } {
+        for _ in 0..count { ui_test::step_frame{ d = &p.d, ui = &p.ui, show = show{ &app, mailbox, &mem, _ } } }
     }
 
-    fn click { mut p: Pane, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, path: []u8 } -> bool {
-        let done = ui_test::click{ d = &p.d, ui = &p.ui, path, show = show{ &app, &mailbox, &mem, _ } }
-        step{ &p, &app, &mailbox, &mem, count = 2 }
+    fn click { mut p: Pane, mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, path: []u8 } -> bool {
+        let done = ui_test::click{ d = &p.d, ui = &p.ui, path, show = show{ &app, mailbox, &mem, _ } }
+        step{ &p, &app, mailbox, &mem, count = 2 }
         return done
     }
 
-    fn take_sent { mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ![]mut u8 {
-        return try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+    fn take_sent { mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ![]u8 {
+        return try sync::with{ guarded = mailbox, run = pool_tests::take_sent{ &mem, _ } }
     }
 
     // The panel open on zlang, Reviewer picked and read, what it asked taken.
-    fn open_panel { mut p: Pane, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ! {
-        step{ &p, &app, &mailbox, &mem, count = 4 }
-        _ = try take_sent{ &mailbox, &mem }
+    fn open_panel { mut p: Pane, mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ! {
+        step{ &p, &app, mailbox, &mem, count = 4 }
+        _ = try take_sent{ mailbox, &mem }
     }
 
     // zlang's three roles listed, the deleted one under its fold (folded); Reviewer picked first,
@@ -59,13 +59,14 @@ namespace roles_tests {
     fn lists_the_roles_and_reads_the_picked_brief { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut p = try make_pane{ heap = &h, width = 900, height = 800 }
-        step{ &p, &app, &mailbox, &mem, count = 1 }
-        let asked: []u8 = try take_sent{ &mailbox, &mem }
+        step{ &p, &app, mailbox, &mem, count = 1 }
+        let asked: []u8 = try take_sent{ mailbox, &mem }
         // the latest version of role 1 asked for
         @expect(&t, has_part{ text = asked, part = "{\"type\":\"read_role\",\"request\":1,\"project\":1,\"role\":1}" })
-        step{ &p, &app, &mailbox, &mem, count = 3 }
+        step{ &p, &app, mailbox, &mem, count = 3 }
         @expect(&t, app.roles.role == 1 and app.roles.rows.len == 4)
         @expect(&t, count_text_with{ ui = p.ui, part = "Doc writer" } == 1 and count_text_with{ ui = p.ui, part = "Net reviewer" } == 0)
         @expect(&t, count_text_with{ ui = p.ui, part = "v3 · Codex" } == 1 and desk::find_panel_role{ app, id = 1 } != null)
@@ -79,7 +80,7 @@ namespace roles_tests {
         // the bar: nothing changed, Save off
         @expect(&t, has_node_flag{ ui = p.ui, path = "save role", flag = ui::NODE_DISABLED })
         // the Deleted fold opened: Net reviewer listed, muted
-        @require(&t, click{ &p, &app, &mailbox, &mem, path = "roles/#3" })
+        @require(&t, click{ &p, &app, mailbox, &mem, path = "roles/#3" })
         @expect(&t, app.roles.deleted_open and app.roles.rows.len == 5 and count_text_with{ ui = p.ui, part = "Net reviewer" } == 1)
         @expect(&t, p.d.unclean == 0 and p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
     }
@@ -91,25 +92,26 @@ namespace roles_tests {
     fn saves_a_change_as_a_new_version { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut p = try make_pane{ heap = &h, width = 900, height = 800 }
-        try open_panel{ &p, &app, &mailbox, &mem }
-        @require(&t, click{ &p, &app, &mailbox, &mem, path = "edit brief" })
+        try open_panel{ &p, &app, mailbox, &mem }
+        @require(&t, click{ &p, &app, mailbox, &mem, path = "edit brief" })
         @expect(&t, app.roles.editing and has_node_flag{ ui = p.ui, path = "brief editor", flag = ui::NODE_FOCUSED })
         try ui::set_edit_text{ edit = &app.roles.edit, text = "Review it." }
         app.roles.mode = 2
-        step{ &p, &app, &mailbox, &mem, count = 2 }
+        step{ &p, &app, mailbox, &mem, count = 2 }
         @expect(&t, desk::count_role_changes{ app } == 2 and count_text_with{ ui = p.ui, part = "2 unsaved changes: Save makes them v4." } == 1)
         // another role picked: held, the changes kept
         desk::pick_role{ &app, id = 2 }
         @expect(&t, app.roles.role == 1 and app.roles.held and desk::count_role_changes{ app } == 2)
-        step{ &p, &app, &mailbox, &mem, count = 2 }
+        step{ &p, &app, mailbox, &mem, count = 2 }
         @expect(&t, count_text_with{ ui = p.ui, part = "before picking another role" } == 1)
-        @require(&t, click{ &p, &app, &mailbox, &mem, path = "save role" })
-        let sent: []u8 = try take_sent{ &mailbox, &mem }
+        @require(&t, click{ &p, &app, mailbox, &mem, path = "save role" })
+        let sent: []u8 = try take_sent{ mailbox, &mem }
         @expect(&t, sent == "{\"type\":\"save_role\",\"request\":2,\"project\":1,\"role\":1,\"name\":\"Reviewer\",\"brief\":\"Review it.\",\"agent\":\"codex\",\"model\":\"gpt-5.1-codex\",\"effort\":\"high\",\"mode\":\"auto_edit\",\"base\":3}\n")
         @expect(&t, count_text_with{ ui = p.ui, part = "Saving…" } >= 1 and has_node_flag{ ui = p.ui, path = "save role", flag = ui::NODE_DISABLED })
-        step{ &p, &app, &mailbox, &mem, count = 16 }
+        step{ &p, &app, mailbox, &mem, count = 16 }
         // saved: v4, yours, current; the editor closed, nothing unsaved
         @expect(&t, not app.roles.editing and desk::count_role_changes{ app } == 0)
         let r = desk::find_panel_role{ app, id = 1 } ifnull { return missing_node }
@@ -122,15 +124,16 @@ namespace roles_tests {
     fn reverts_a_change { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut p = try make_pane{ heap = &h, width = 900, height = 800 }
-        try open_panel{ &p, &app, &mailbox, &mem }
+        try open_panel{ &p, &app, mailbox, &mem }
         app.roles.program = 1
-        step{ &p, &app, &mailbox, &mem, count = 2 }
+        step{ &p, &app, mailbox, &mem, count = 2 }
         @expect(&t, desk::count_role_changes{ app } == 1)
-        @require(&t, click{ &p, &app, &mailbox, &mem, path = "revert role" })
+        @require(&t, click{ &p, &app, mailbox, &mem, path = "revert role" })
         @expect(&t, desk::count_role_changes{ app } == 0 and app.roles.program == 2)
-        let none: []u8 = try take_sent{ &mailbox, &mem }
+        let none: []u8 = try take_sent{ mailbox, &mem }
         @expect(&t, none == "")
     }
 
@@ -140,14 +143,15 @@ namespace roles_tests {
     fn restores_an_old_version { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut p = try make_pane{ heap = &h, width = 900, height = 900 }
-        try open_panel{ &p, &app, &mailbox, &mem }
-        @require(&t, click{ &p, &app, &mailbox, &mem, path = "#1/restore" })
-        let sent: []u8 = try take_sent{ &mailbox, &mem }
+        try open_panel{ &p, &app, mailbox, &mem }
+        @require(&t, click{ &p, &app, mailbox, &mem, path = "#1/restore" })
+        let sent: []u8 = try take_sent{ mailbox, &mem }
         @expect(&t, sent == "{\"type\":\"restore_role\",\"request\":2,\"project\":1,\"role\":1,\"version\":1}\n")
         @expect(&t, count_text_with{ ui = p.ui, part = "Restoring v1…" } == 1)
-        step{ &p, &app, &mailbox, &mem, count = 16 }
+        step{ &p, &app, mailbox, &mem, count = 16 }
         let r = desk::find_panel_role{ app, id = 1 } ifnull { return missing_node }
         @expect(&t, r.latest.n == 4 and r.latest.restored == 1)
         @expect(&t, p.ui.stats.problems == 0)
@@ -159,18 +163,19 @@ namespace roles_tests {
     fn compares_an_old_version_with_the_current_one { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut p = try make_pane{ heap = &h, width = 900, height = 900 }
-        try open_panel{ &p, &app, &mailbox, &mem }
-        @require(&t, click{ &p, &app, &mailbox, &mem, path = "#2/compare" })
-        let sent: []u8 = try take_sent{ &mailbox, &mem }
+        try open_panel{ &p, &app, mailbox, &mem }
+        @require(&t, click{ &p, &app, mailbox, &mem, path = "#2/compare" })
+        let sent: []u8 = try take_sent{ mailbox, &mem }
         @expect(&t, sent == "{\"type\":\"read_role\",\"request\":2,\"project\":1,\"role\":1,\"version\":2}\n")
-        step{ &p, &app, &mailbox, &mem, count = 3 }
+        step{ &p, &app, mailbox, &mem, count = 3 }
         // both briefs kept, the latest still the panel's
         @expect(&t, app.roles.compare == 2 and app.roles.old_of.version == 2 and app.roles.brief_of.version == 3)
         @expect(&t, count_text_with{ ui = p.ui, part = "v2 against v3, the current one" } == 1)
         @expect(&t, count_text_with{ ui = p.ui, part = "Work in Plan mode" } == 1)
-        @require(&t, click{ &p, &app, &mailbox, &mem, path = "close compare" })
+        @require(&t, click{ &p, &app, mailbox, &mem, path = "close compare" })
         @expect(&t, app.roles.compare == 0 and ui::find_node{ ui = p.ui, path = "#2/restore" } != null)
         @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
     }
@@ -207,10 +212,11 @@ namespace roles_tests {
     fn copies_to_another_project_under_a_name { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut p = try make_pane{ heap = &h, width = 900, height = 800 }
-        try open_panel{ &p, &app, &mailbox, &mem }
-        @require(&t, click{ &p, &app, &mailbox, &mem, path = "copy role" })
+        try open_panel{ &p, &app, mailbox, &mem }
+        @require(&t, click{ &p, &app, mailbox, &mem, path = "copy role" })
         @expect(&t, app.roles.dialog == desk::RoleDialog::copy and has_node_flag{ ui = p.ui, path = "role name", flag = ui::NODE_FOCUSED })
         let dialog = find_rect{ ui = p.ui, path = "copy role dialog" }
         @expect(&t, count_text_with{ ui = p.ui, part = "kotor has a Reviewer (v5)" } == 1 and count_text_with{ ui = p.ui, part = "Add as v6" } == 1)
@@ -218,17 +224,17 @@ namespace roles_tests {
         let name: []u8 = "Parser reviewer"
         for c at i in name { app.roles.name[i] = c }
         app.roles.name_len = name.len
-        step{ &p, &app, &mailbox, &mem, count = 2 }
+        step{ &p, &app, mailbox, &mem, count = 2 }
         @expect(&t, count_text_with{ ui = p.ui, part = "Add as" } == 0 and count_text_with{ ui = p.ui, part = "A project of the same server takes it." } == 1)
         @expect(&t, find_rect{ ui = p.ui, path = "copy role dialog" } == dialog)
         _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::enter, mods = 0 }
-        step{ &p, &app, &mailbox, &mem, count = 2 }
-        let sent: []u8 = try take_sent{ &mailbox, &mem }
+        step{ &p, &app, mailbox, &mem, count = 2 }
+        let sent: []u8 = try take_sent{ mailbox, &mem }
         @expect(&t, sent == "{\"type\":\"copy_role\",\"request\":2,\"project\":1,\"role\":1,\"version\":3,\"to\":2,\"name\":\"Parser reviewer\"}\n")
         @expect(&t, count_text_with{ ui = p.ui, part = "Copying…" } >= 1)
         @expect(&t, find_rect{ ui = p.ui, path = "copy role dialog" } == dialog)
         // done: the dialog closes; kotor has Parser reviewer
-        step{ &p, &app, &mailbox, &mem, count = 16 }
+        step{ &p, &app, mailbox, &mem, count = 16 }
         @expect(&t, app.roles.dialog == desk::RoleDialog::none)
         @expect(&t, desk::find_named_role{ app, server = 0, project = 2, name = "parser reviewer", but = 0 } != null)
         @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
@@ -239,12 +245,13 @@ namespace roles_tests {
     fn a_copy_under_its_own_name_sends_none { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut p = try make_pane{ heap = &h, width = 900, height = 800 }
-        try open_panel{ &p, &app, &mailbox, &mem }
-        @require(&t, click{ &p, &app, &mailbox, &mem, path = "copy role" })
-        @require(&t, click{ &p, &app, &mailbox, &mem, path = "copy role go" })
-        let sent: []u8 = try take_sent{ &mailbox, &mem }
+        try open_panel{ &p, &app, mailbox, &mem }
+        @require(&t, click{ &p, &app, mailbox, &mem, path = "copy role" })
+        @require(&t, click{ &p, &app, mailbox, &mem, path = "copy role go" })
+        let sent: []u8 = try take_sent{ mailbox, &mem }
         @expect(&t, sent == "{\"type\":\"copy_role\",\"request\":2,\"project\":1,\"role\":1,\"version\":3,\"to\":2}\n")
     }
 
@@ -255,29 +262,30 @@ namespace roles_tests {
     fn renames_and_refuses_a_name_taken { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut p = try make_pane{ heap = &h, width = 900, height = 800 }
-        try open_panel{ &p, &app, &mailbox, &mem }
-        @require(&t, click{ &p, &app, &mailbox, &mem, path = "rename role" })
+        try open_panel{ &p, &app, mailbox, &mem }
+        @require(&t, click{ &p, &app, mailbox, &mem, path = "rename role" })
         let taken: []u8 = "DOC WRITER"
         for c at i in taken { app.roles.name[i] = c }
         app.roles.name_len = taken.len
-        step{ &p, &app, &mailbox, &mem, count = 2 }
+        step{ &p, &app, mailbox, &mem, count = 2 }
         @expect(&t, count_text_with{ ui = p.ui, part = "zlang has a role named Doc writer already." } == 1)
         @expect(&t, has_node_flag{ ui = p.ui, path = "rename role go", flag = ui::NODE_DISABLED })
         app.roles.name_len = 0
-        step{ &p, &app, &mailbox, &mem, count = 2 }
+        step{ &p, &app, mailbox, &mem, count = 2 }
         @expect(&t, count_text_with{ ui = p.ui, part = "A role's name can't be empty." } == 1)
         let name: []u8 = "Parser reviewer"
         for c at i in name { app.roles.name[i] = c }
         app.roles.name_len = name.len
-        step{ &p, &app, &mailbox, &mem, count = 2 }
+        step{ &p, &app, mailbox, &mem, count = 2 }
         _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::enter, mods = 0 }
-        step{ &p, &app, &mailbox, &mem, count = 2 }
-        let sent: []u8 = try take_sent{ &mailbox, &mem }
+        step{ &p, &app, mailbox, &mem, count = 2 }
+        let sent: []u8 = try take_sent{ mailbox, &mem }
         @expect(&t, has_part{ text = sent, part = "{\"type\":\"save_role\",\"request\":2,\"project\":1,\"role\":1,\"name\":\"Parser reviewer\",\"brief\":\"Check each parser change" })
         @expect(&t, has_part{ text = sent, part = "\"agent\":\"codex\",\"model\":\"gpt-5.1-codex\",\"effort\":\"high\",\"mode\":\"plan\",\"base\":3}" })
-        step{ &p, &app, &mailbox, &mem, count = 16 }
+        step{ &p, &app, mailbox, &mem, count = 16 }
         let r = desk::find_panel_role{ app, id = 1 } ifnull { return missing_node }
         let now: []u8 = list::items{ list = r.latest.name }
         @expect(&t, app.roles.dialog == desk::RoleDialog::none and now == "Parser reviewer" and r.latest.n == 4)
@@ -289,16 +297,17 @@ namespace roles_tests {
     fn deletes_after_asking { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut p = try make_pane{ heap = &h, width = 900, height = 800 }
-        try open_panel{ &p, &app, &mailbox, &mem }
-        @require(&t, click{ &p, &app, &mailbox, &mem, path = "delete role" })
-        let none: []u8 = try take_sent{ &mailbox, &mem }
+        try open_panel{ &p, &app, mailbox, &mem }
+        @require(&t, click{ &p, &app, mailbox, &mem, path = "delete role" })
+        let none: []u8 = try take_sent{ mailbox, &mem }
         @expect(&t, app.roles.dialog == desk::RoleDialog::delete and none == "")
-        @require(&t, click{ &p, &app, &mailbox, &mem, path = "delete role go" })
-        let sent: []u8 = try take_sent{ &mailbox, &mem }
+        @require(&t, click{ &p, &app, mailbox, &mem, path = "delete role go" })
+        let sent: []u8 = try take_sent{ mailbox, &mem }
         @expect(&t, sent == "{\"type\":\"delete_role\",\"request\":2,\"project\":1,\"role\":1}\n")
-        step{ &p, &app, &mailbox, &mem, count = 16 }
+        step{ &p, &app, mailbox, &mem, count = 16 }
         let r = desk::find_panel_role{ app, id = 1 } ifnull { return missing_node }
         @expect(&t, r.latest.deleted and app.roles.role == 1 and app.roles.dialog == desk::RoleDialog::none)
         @expect(&t, ui::find_node{ ui = p.ui, path = "rename role" } == null and count_text_with{ ui = p.ui, part = "Deleted: restore a version to bring it back." } == 1)
@@ -309,9 +318,10 @@ namespace roles_tests {
     fn a_narrow_panel_picks_by_a_combo { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut p = try make_pane{ heap = &h, width = 420, height = 700 }
-        try open_panel{ &p, &app, &mailbox, &mem }
+        try open_panel{ &p, &app, mailbox, &mem }
         @expect(&t, ui::find_node{ ui = p.ui, path = "role picker" } != null and ui::find_node{ ui = p.ui, path = "roles" } == null)
         @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
     }
@@ -344,11 +354,11 @@ namespace roles_review_tests {
     }
 
     // The panel open on Reviewer, its brief edited.
-    fn open_edited { mut p: roles_tests::Pane, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ! {
-        try roles_tests::open_panel{ &p, &app, &mailbox, &mem }
-        _ = roles_tests::click{ &p, &app, &mailbox, &mem, path = "edit brief" }
+    fn open_edited { mut p: roles_tests::Pane, mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ! {
+        try roles_tests::open_panel{ &p, &app, mailbox, &mem }
+        _ = roles_tests::click{ &p, &app, mailbox, &mem, path = "edit brief" }
         try ui::set_edit_text{ edit = &app.roles.edit, text = "My own brief." }
-        roles_tests::step{ &p, &app, &mailbox, &mem, count = 2 }
+        roles_tests::step{ &p, &app, mailbox, &mem, count = 2 }
     }
 
     // #1: a copy to another project leaves the draft as it is; Rename and Delete, which make a
@@ -357,14 +367,15 @@ namespace roles_review_tests {
     fn a_copy_keeps_the_draft_and_rename_waits_for_it { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try roles_tests::make_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut p = try roles_tests::make_pane{ heap = &h, width = 900, height = 800 }
-        try open_edited{ &p, &app, &mailbox, &mem }
+        try open_edited{ &p, &app, mailbox, &mem }
         @require(&t, desk::count_role_changes{ app } == 1)
         @expect(&t, has_node_flag{ ui = p.ui, path = "rename role", flag = ui::NODE_DISABLED } and has_node_flag{ ui = p.ui, path = "delete role", flag = ui::NODE_DISABLED })
-        @require(&t, roles_tests::click{ &p, &app, &mailbox, &mem, path = "copy role" })
-        @require(&t, roles_tests::click{ &p, &app, &mailbox, &mem, path = "copy role go" })
-        roles_tests::step{ &p, &app, &mailbox, &mem, count = 16 }
+        @require(&t, roles_tests::click{ &p, &app, mailbox, &mem, path = "copy role" })
+        @require(&t, roles_tests::click{ &p, &app, mailbox, &mem, path = "copy role go" })
+        roles_tests::step{ &p, &app, mailbox, &mem, count = 16 }
         // copied, the dialog closed: the edit is still the draft's
         let text: []u8 = ui::get_edit_text{ edit = app.roles.edit }
         @expect(&t, app.roles.dialog == desk::RoleDialog::none and app.roles.editing and text == "My own brief." and desk::count_role_changes{ app } == 1)
@@ -378,18 +389,19 @@ namespace roles_review_tests {
     fn a_draft_whose_role_moved_on_saves_over_it_only_when_said { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try roles_tests::make_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut p = try roles_tests::make_pane{ heap = &h, width = 900, height = 800 }
-        try open_edited{ &p, &app, &mailbox, &mem }
+        try open_edited{ &p, &app, mailbox, &mem }
         try move_role_on{ &app, n = 4, deleted = false }
-        roles_tests::step{ &p, &app, &mailbox, &mem, count = 3 }
+        roles_tests::step{ &p, &app, mailbox, &mem, count = 3 }
         let text: []u8 = ui::get_edit_text{ edit = app.roles.edit }
         @expect(&t, desk::is_role_moved{ app } and app.roles.draft_of.version == 3 and text == "My own brief.")
         @expect(&t, count_text_with{ ui = p.ui, part = "began from v3" } == 1 and has_shape{ ui = p.ui, text = "Save over" })
-        @require(&t, roles_tests::click{ &p, &app, &mailbox, &mem, path = "copy brief" })
-        _ = try roles_tests::take_sent{ &mailbox, &mem }
-        @require(&t, roles_tests::click{ &p, &app, &mailbox, &mem, path = "save role" })
-        let sent: []u8 = try roles_tests::take_sent{ &mailbox, &mem }
+        @require(&t, roles_tests::click{ &p, &app, mailbox, &mem, path = "copy brief" })
+        _ = try roles_tests::take_sent{ mailbox, &mem }
+        @require(&t, roles_tests::click{ &p, &app, mailbox, &mem, path = "save role" })
+        let sent: []u8 = try roles_tests::take_sent{ mailbox, &mem }
         @expect(&t, has_part{ text = sent, part = "\"brief\":\"My own brief.\"" } and has_part{ text = sent, part = "\"base\":4}" })
     }
 
@@ -399,11 +411,12 @@ namespace roles_review_tests {
     fn a_draft_outlives_its_role_deleted_elsewhere { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try roles_tests::make_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut p = try roles_tests::make_pane{ heap = &h, width = 900, height = 800 }
-        try open_edited{ &p, &app, &mailbox, &mem }
+        try open_edited{ &p, &app, mailbox, &mem }
         try move_role_on{ &app, n = 4, deleted = true }
-        roles_tests::step{ &p, &app, &mailbox, &mem, count = 3 }
+        roles_tests::step{ &p, &app, mailbox, &mem, count = 3 }
         let text: []u8 = ui::get_edit_text{ edit = app.roles.edit }
         @expect(&t, app.roles.editing and text == "My own brief." and desk::count_role_changes{ app } == 1)
         @expect(&t, count_text_with{ ui = p.ui, part = "the role was deleted since" } == 1 and not has_node_flag{ ui = p.ui, path = "save role", flag = ui::NODE_DISABLED })
@@ -415,23 +428,24 @@ namespace roles_review_tests {
     fn a_read_for_a_role_left_doesnt_block_the_next { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try roles_tests::make_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut p = try roles_tests::make_pane{ heap = &h, width = 900, height = 800 }
         // the panel without the demo's answers: the reads wait
-        for _ in 0..2 { ui_test::step_frame{ d = &p.d, ui = &p.ui, show = show_bare{ &app, &mailbox, &mem, _ } } }
-        let first: []u8 = try roles_tests::take_sent{ &mailbox, &mem }
+        for _ in 0..2 { ui_test::step_frame{ d = &p.d, ui = &p.ui, show = show_bare{ &app, mailbox, &mem, _ } } }
+        let first: []u8 = try roles_tests::take_sent{ mailbox, &mem }
         @require(&t, has_part{ text = first, part = "\"role\":1}" })
         desk::pick_role{ &app, id = 2 }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"role\",\"request\":1,\"project\":1,\"role\":1,\"version\":3,\"brief\":\"x\",\"versions\":[]}" }
-        for _ in 0..2 { ui_test::step_frame{ d = &p.d, ui = &p.ui, show = show_bare{ &app, &mailbox, &mem, _ } } }
-        let next: []u8 = try roles_tests::take_sent{ &mailbox, &mem }
+        try pool_tests::apply{ &app, mailbox, &mem, text = "{\"type\":\"role\",\"request\":1,\"project\":1,\"role\":1,\"version\":3,\"brief\":\"x\",\"versions\":[]}" }
+        for _ in 0..2 { ui_test::step_frame{ d = &p.d, ui = &p.ui, show = show_bare{ &app, mailbox, &mem, _ } } }
+        let next: []u8 = try roles_tests::take_sent{ mailbox, &mem }
         @expect(&t, has_part{ text = next, part = "{\"type\":\"read_role\",\"request\":2,\"project\":1,\"role\":2}" })
         // and role 1's brief wasn't taken for role 2's
         @expect(&t, app.roles.brief_of.role != 1)
     }
 
-    fn show_bare { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, mut ui: ui::Ui } {
-        desk::show_roles_panel{ &ui, &app, &mailbox, &mem, followed = desk::ThreadRef{ id = 9, .. } }
+    fn show_bare { mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, mut ui: ui::Ui } {
+        desk::show_roles_panel{ &ui, &app, mailbox, &mem, followed = desk::ThreadRef{ id = 9, .. } }
     }
 
     // #5: a restore asked on one server waits for that server's reply, whatever project the
@@ -442,15 +456,16 @@ namespace roles_review_tests {
         let mut app = try make_test_app{ heap = &h }
         app.now = 10 * desk::DAY_MS
         try desk::add_demo_data{ &app, servers = 2, down = false }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut p = try roles_tests::make_pane{ heap = &h, width = 900, height = 900 }
-        try roles_tests::open_panel{ &p, &app, &mailbox, &mem }
-        @require(&t, roles_tests::click{ &p, &app, &mailbox, &mem, path = "#1/restore" })
+        try roles_tests::open_panel{ &p, &app, mailbox, &mem }
+        @require(&t, roles_tests::click{ &p, &app, mailbox, &mem, path = "#1/restore" })
         @require(&t, app.roles.wait == desk::RoleWait::restore and app.roles.wait_of.server == 0)
         // the panel on the laptop's project (server 1), the reply on This machine's link
         desk::set_roles_project{ &app, project = desk::ProjectRef{ server = 1, id = 1 } }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"error\":\"role 1 has no version 1\"}" }
-        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = show_bare{ &app, &mailbox, &mem, _ } }
+        try pool_tests::apply{ &app, mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"error\":\"role 1 has no version 1\"}" }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = show_bare{ &app, mailbox, &mem, _ } }
         @expect(&t, app.roles.wait == desk::RoleWait::none and has_part{ text = std::list::items{ list = app.roles.refused }, part = "no version 1" })
     }
 
@@ -459,18 +474,19 @@ namespace roles_review_tests {
     fn a_projects_menu_keeps_its_project_over_the_thread_followed { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try roles_tests::make_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut p = try roles_tests::make_pane{ heap = &h, width = 900, height = 800 }
         // thread 9 (zlang) followed, Roles never shown
-        desk::show_thread{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. } }
+        desk::show_thread{ &app, mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. } }
         desk::open_roles{ &app, project = desk::ProjectRef{ id = 2, .. } }
         let followed = desk::find_followed_thread{ app }
-        for _ in 0..2 { ui_test::step_frame{ d = &p.d, ui = &p.ui, show = show_followed{ &app, &mailbox, &mem, followed, _ } } }
+        for _ in 0..2 { ui_test::step_frame{ d = &p.d, ui = &p.ui, show = show_followed{ &app, mailbox, &mem, followed, _ } } }
         @expect(&t, app.roles.project == desk::ProjectRef{ id = 2, .. })
     }
 
-    fn show_followed { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, followed: desk::ThreadRef, mut ui: ui::Ui } {
-        desk::show_roles_panel{ &ui, &app, &mailbox, &mem, followed }
+    fn show_followed { mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, followed: desk::ThreadRef, mut ui: ui::Ui } {
+        desk::show_roles_panel{ &ui, &app, mailbox, &mem, followed }
     }
 
     // #7: Copy sends the version its dialog said, though another came since.
@@ -478,15 +494,16 @@ namespace roles_review_tests {
     fn a_copy_sends_the_version_it_confirmed { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try roles_tests::make_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut p = try roles_tests::make_pane{ heap = &h, width = 900, height = 800 }
-        try roles_tests::open_panel{ &p, &app, &mailbox, &mem }
-        @require(&t, roles_tests::click{ &p, &app, &mailbox, &mem, path = "copy role" })
+        try roles_tests::open_panel{ &p, &app, mailbox, &mem }
+        @require(&t, roles_tests::click{ &p, &app, mailbox, &mem, path = "copy role" })
         try move_role_on{ &app, n = 4, deleted = false }
-        roles_tests::step{ &p, &app, &mailbox, &mem, count = 2 }
+        roles_tests::step{ &p, &app, mailbox, &mem, count = 2 }
         @expect(&t, count_text_with{ ui = p.ui, part = "Copies v3" } == 1)
-        @require(&t, roles_tests::click{ &p, &app, &mailbox, &mem, path = "copy role go" })
-        let sent: []u8 = try roles_tests::take_sent{ &mailbox, &mem }
+        @require(&t, roles_tests::click{ &p, &app, mailbox, &mem, path = "copy role go" })
+        let sent: []u8 = try roles_tests::take_sent{ mailbox, &mem }
         @expect(&t, has_part{ text = sent, part = "\"version\":3,\"to\":2" })
     }
 
@@ -495,22 +512,23 @@ namespace roles_review_tests {
     fn quit_asks_over_a_drafts_changes { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try roles_tests::make_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut p = try roles_tests::make_pane{ heap = &h, width = 900, height = 800 }
-        try open_edited{ &p, &app, &mailbox, &mem }
-        desk::do_command{ &app, &mailbox, &mem, command = desk::Command::quit }
+        try open_edited{ &p, &app, mailbox, &mem }
+        desk::do_command{ &app, mailbox, &mem, command = desk::Command::quit }
         @expect(&t, not app.quit and app.quit_asked)
         for _ in 0..3 { ui_test::step_frame{ d = &p.d, ui = &p.ui, show = show_quit{ &app, _ } } }
         @expect(&t, count_text_with{ ui = p.ui, part = "1 unsaved change to Reviewer" } == 1)
         @require(&t, ui_test::click{ d = &p.d, ui = &p.ui, path = "keep editing", show = show_quit{ &app, _ } })
         @expect(&t, not app.quit and not app.quit_asked)
-        desk::do_command{ &app, &mailbox, &mem, command = desk::Command::quit }
+        desk::do_command{ &app, mailbox, &mem, command = desk::Command::quit }
         for _ in 0..3 { ui_test::step_frame{ d = &p.d, ui = &p.ui, show = show_quit{ &app, _ } } }
         @require(&t, ui_test::click{ d = &p.d, ui = &p.ui, path = "quit anyway", show = show_quit{ &app, _ } })
         @expect(&t, app.quit)
         // nothing changed: Quit quits
         let mut clean = try roles_tests::make_app{ heap = &h }
-        desk::do_command{ app = &clean, &mailbox, &mem, command = desk::Command::quit }
+        desk::do_command{ app = &clean, mailbox, &mem, command = desk::Command::quit }
         @expect(&t, clean.quit and not clean.quit_asked)
     }
 
@@ -521,9 +539,10 @@ namespace roles_review_tests {
     fn ten_thousand_versions_record_only_those_in_view { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try roles_tests::make_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut p = try roles_tests::make_pane{ heap = &h, width = 900, height = 800 }
-        try roles_tests::open_panel{ &p, &app, &mailbox, &mem }
+        try roles_tests::open_panel{ &p, &app, mailbox, &mem }
         // read_role's answer of every version, as a server sends it (the last asked, request 1)
         let mut b = std::utf8::builder{ realloc = heap::alloc, heap = &h }
         try std::utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"role\",\"request\":1,\"project\":1,\"role\":1,\"version\":3,\"brief\":\"b\",\"versions\":[") }
@@ -537,8 +556,8 @@ namespace roles_review_tests {
         let c = desk::find_client{ &app, server = 0 }
         c.role_read.request = 1
         try std::list::push{ list = &c.pending, item = client::Pending{ request = 1, asked = client::Asked::read_role, project = 1, .. } }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = std::utf8::view{ b }.bytes }
-        roles_tests::step{ &p, &app, &mailbox, &mem, count = 4 }
+        try pool_tests::apply{ &app, mailbox, &mem, text = std::utf8::view{ b }.bytes }
+        roles_tests::step{ &p, &app, mailbox, &mem, count = 4 }
         @require(&t, desk::get_client{ app, server = 0 }.role_read.versions.len == 10000)
         let mut restores: u32 = 0
         for i in 0..ui::get_node_count{ ui = p.ui } {

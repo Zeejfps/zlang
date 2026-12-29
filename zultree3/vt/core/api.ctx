@@ -44,7 +44,7 @@ namespace vt {
 
     // The terminal keeps `heap`. What it and the library hold is of the heap, but for the cells of the screen
     // and the history, which the library takes from the system in pages of some 400 KB, and gives back at close.
-    fn open { mut library: Library, heap: *mut heap::Heap, options: Options } -> error(alloc::out_of_memory, bad_library)!*mut Terminal from heap
+    fn open { mut library: Library, heap: *mut heap::Heap, options: Options } -> error(alloc::out_of_memory, bad_library)!*mut Terminal
     fn close { terminal: *mut Terminal }
 
     // ---- the program's side
@@ -54,22 +54,22 @@ namespace vt {
 
     // The bytes for the shell that came since the last call: replies, keys, mouse, paste. They last until the
     // next call that adds some. Take them after every write, or a program that asks without end fills the heap.
-    fn take_output { mut terminal: Terminal } -> []u8 from terminal
+    fn take_output { mut terminal: Terminal } -> []u8
 
     // What the program told since the last call. The text of each is got with the functions below, as it is now.
     struct News { title: bool = false, folder: bool = false, bell: bool = false, clipboard: bool = false, primary: bool = false }
     fn take_news { mut terminal: Terminal } -> News
 
     // One line of UTF-8; empty when the program gave none, or took it back.
-    fn get_title { terminal: Terminal } -> []u8 from terminal
+    fn get_title { terminal: Terminal } -> []u8
 
     // The shell's folder and the machine it is on, which may be another (ssh): empty where it isn't told.
     struct Folder { path: []u8, host: []u8 }
-    fn get_folder { terminal: Terminal } -> Folder from terminal
+    fn get_folder { terminal: Terminal } -> Folder
 
     // The text the program put on the clipboard, or on X11's primary selection; empty where it cleared it. A
     // program that asks for the clipboard is told it is empty.
-    fn get_clipboard { terminal: Terminal, primary: bool } -> []u8 from terminal
+    fn get_clipboard { terminal: Terminal, primary: bool } -> []u8
 
     // ---- size, colours, history
 
@@ -143,17 +143,17 @@ namespace vt {
 
     struct Frame { stamp: u64 = 0, head: Head = Head{ .. }, lines: list::List(Line, heap::Heap) }
 
-    fn make_frame { heap: *mut heap::Heap } -> Frame from heap
+    fn make_frame { heap: *mut heap::Heap } -> Frame
     fn free_frame { mut frame: Frame }
 
     // Brings `frame` up to date, and says whether anything in it changed. It reads only the lines that did,
     // so taking one again when little changed costs little. A frame is one terminal's.
     fn take_frame { mut terminal: Terminal, mut frame: Frame } -> error(alloc::out_of_memory)!bool
 
-    fn get_lines { frame: Frame } -> []Line from frame
-    fn get_runs { line: Line } -> []Run from line
-    fn get_text { line: Line, run: Run } -> []u8 from line
-    fn get_link { line: Line, run: Run } -> []u8 from line              // its address, empty for none
+    fn get_lines { frame: Frame } -> []Line
+    fn get_runs { line: Line } -> []Run
+    fn get_text { line: Line, run: Run } -> []u8
+    fn get_link { line: Line, run: Run } -> []u8              // its address, empty for none
 
     // What to draw a style with: inverse, faint and hidden are in it. No background: the frame's own.
     struct Colors { foreground: Rgb, background: ?Rgb, underline: Rgb }
@@ -217,7 +217,7 @@ namespace vt {
     fn has_selection { terminal: Terminal } -> bool
 
     // Its text: a line that wrapped is one line, without the blanks at its end. Empty if nothing is selected.
-    fn copy_selection(S) { realloc: alloc::Fn(S), mut heap: S, mut terminal: Terminal } -> error(alloc::out_of_memory)![]mut u8 from heap
+    fn copy_selection(S) { realloc: alloc::Fn(S), mut heap: S, mut terminal: Terminal } -> error(alloc::out_of_memory)![]mut u8
 
     // ---- searching the history and the screen, whatever the case of ASCII letters
 

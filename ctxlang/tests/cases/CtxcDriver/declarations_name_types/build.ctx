@@ -24,12 +24,8 @@ fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
             io::print_fmt{ &io, text = @fmt("  from {}: {}\n", if from.len == 0 { "the top" } else { from }, spelt ifnull { "-" }) }
         }
     }
-    // A shared type's Decl has its `#shared` among its attributes, its api.ctx's opaque one too;
-    // a fn's context field says whether it is `alone`.
+    // A shared type's Decl has its `#shared` among its attributes, its api.ctx's opaque one too.
     for d in found.decls {
-        if d.name == "reset" and d.path == "gate" {
-            for f in d.fields { io::print_fmt{ &io, text = @fmt("gate::reset{}: {} alone: {}\n", if d.api { " in api.ctx" } else { "" }, f.name, f.alone) } }
-        }
         if d.name != "Gate" { continue }
         for a in d.attrs { io::print_fmt{ &io, text = @fmt("gate::Gate{}: #{}\n", if d.api { " in api.ctx" } else { "" }, a.name) } }
     }

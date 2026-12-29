@@ -265,7 +265,7 @@ fn keeps_nothing_from_a_sync_that_ran_out_of_memory { mut t: Test, mut mem: Mem 
 }
 
 // An allocator that refuses whatever has 4-byte alignment, and is the heap's otherwise.
-fn refuse_small_items { mut heap: heap::Heap, mem: std::alloc::Bytes, new: usize, align: usize } -> ?std::alloc::Bytes fresh from mem {
+fn refuse_small_items { mut heap: heap::Heap, mem: std::alloc::Bytes, new: usize, align: usize } -> ?std::alloc::Bytes {
     if align == 4 and new > 0 { return null }
     return heap::alloc{ &heap, mem, new, align }
 }
@@ -450,7 +450,7 @@ fn breaks_again_after_running_out_of_memory { mut t: Test, mut mem: Mem } -> ! {
     @expect(&t, ui::count_text_lines{ lines } == 3001)
 }
 
-fn refuse_large { mut heap: heap::Heap, mem: std::alloc::Bytes, new: usize, align: usize } -> ?std::alloc::Bytes fresh from mem {
+fn refuse_large { mut heap: heap::Heap, mem: std::alloc::Bytes, new: usize, align: usize } -> ?std::alloc::Bytes {
     if new > 1024 * 12 { return null }
     return heap::alloc{ &heap, mem, new, align }
 }

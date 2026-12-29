@@ -192,10 +192,10 @@ namespace desk {
 
     // A notification's click: the thread its tag names shown, its tab focused and its window
     // brought forward (show_thread). Whether the tag named a thread the server lists.
-    fn take_notice_click { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tag: []u8 } -> bool {
+    fn take_notice_click { mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tag: []u8 } -> bool {
         let thread = read_notice_tag{ app, tag } ifnull { return false }
         if find_thread{ app, thread } == null { return false }
-        show_thread{ &app, &mailbox, &mem, thread }
+        show_thread{ &app, mailbox, &mem, thread }
         return true
     }
 }

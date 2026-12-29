@@ -90,10 +90,11 @@ namespace detached_tests {
         // A client on this machine connects with the local token the server made.
         let mut token: [64]u8
         try client::read_local_token{ &fs, data, into = &token }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = ignore_wake, _ } }
-        try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = sync::when{ &threads, guarded = &mailbox, ready = is_connected{ _ }, run = take_nothing{ _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = ignore_wake, _ } }
+        try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = sync::when{ &threads, guarded = mailbox, ready = is_connected{ _ }, run = take_nothing{ _ }, _ } }
         _ = task::cancel{ &threads, task = &link }
 
         // A second start finds it answering, and starts nothing.
@@ -191,12 +192,13 @@ namespace detached_tests {
             _ = run_server{ &proc, heap = &h, server, args = ["stop", "--data", data, "--port", port], out = &ignored } iferr { 0 }
         }
 
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, link = 0, address, host = "127.0.0.1", data, start = client::launch_server{ &proc, &fs, exe = server, data, address, more = NO_CODEX_ARGS[..], _ }, wake = ignore_wake, _ } }
-        try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = sync::when{ &threads, guarded = &mailbox, ready = is_absent{ _ }, run = take_nothing{ _ }, _ } }
-        client::ask_start{ &mailbox, link = 0, service = false }
-        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = sync::when{ &threads, guarded = &mailbox, ready = is_connected{ _ }, run = take_nothing{ _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, mailbox, link = 0, address, host = "127.0.0.1", data, start = client::launch_server{ &proc, &fs, exe = server, data, address, more = NO_CODEX_ARGS[..], _ }, wake = ignore_wake, _ } }
+        try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = sync::when{ &threads, guarded = mailbox, ready = is_absent{ _ }, run = take_nothing{ _ }, _ } }
+        client::ask_start{ mailbox, link = 0, service = false }
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = sync::when{ &threads, guarded = mailbox, ready = is_connected{ _ }, run = take_nothing{ _ }, _ } }
         _ = task::cancel{ &threads, task = &link }
         @expect(&t, answers{ &net, address })
         let mut out: []u8 = ""

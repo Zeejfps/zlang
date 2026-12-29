@@ -310,7 +310,7 @@ namespace watch_tests {
         defer _ = remove_tree{ &fs, &heap, path = root } iferr {}
         let w = try watch::open{ &fs, path = root, options = everything{} }
         defer watch::close{ &fs, watch = w }
-        let mut begun = sync::atomic(bool){ value = false }
+        let mut begun = sync::atomic(bool){ value = false, .. }
         let mut reader: task::Task(!usize)
         try task::start_concurrent{ &threads, task = &reader, run = read_and_say{ &fs, &begun, watch = w, _ } }
         while not sync::load{ atomic = &begun } { thread::yield_now{ &threads } }
@@ -427,7 +427,7 @@ namespace watch_tests {
         defer _ = remove_tree{ &fs, &heap, path = root } iferr {}
         let names: [_][]u8 = ["a", "b", "c", "d", "e", "f"]
         for name in names { try make_dir{ &fs, &heap, root, name } }
-        let mut ready = sync::atomic(u32){ value = 0 }
+        let mut ready = sync::atomic(u32){ value = 0, .. }
         let mut g = task::Group{ .. }
         for name in names {
             try task::start_concurrent_in{ &threads, group = &g, run = follow_one{ &fs, &mem, root = try join{ &heap, a = root, b = name }, name, &ready, _ } }

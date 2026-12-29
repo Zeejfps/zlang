@@ -7,6 +7,6 @@ namespace inner {
     #shared
     type Again
     fn good {} -> Good
-    fn reset { mut good: Good alone }
+    fn reset { mut good: Good }
     fn peek { mut good: Good }
 }

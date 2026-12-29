@@ -25,7 +25,7 @@
 //   key:CHARS    e (enter) x (escape)
 // After the commands, a visit that has ended prints its result.
 
-use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, mem, slice}
+use std::{Args, Fs, Io, Mem, Threads, alloc, arena, fs, heap, io, mem, slice}
 
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
@@ -34,7 +34,7 @@ struct Options {
     interactive: bool, audio: bool, seconds: f64, first: usize,
 }
 
-fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } -> i32 {
+fn main { mut threads: Threads, mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } -> i32 {
     let mut o = Options{
         game = DEFAULT_GAME, out = "kotor/out/pazaak", width = 800, height = 600, wager = 100, deck = 1, seed = 1,
         tutorial = false, rich = false, interactive = false, audio = false, seconds = 0.0, first = args.len,
@@ -87,7 +87,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
     let scratch = mem::pages{ &mem, size = 134217728 } ifnull { return 1 }
     let mut heap = arena::new{ buf = pages }
     let mut h = heap::new{ &mem }
-    run{ &io, &fs, &sdl, &heap, &h, scratch, o, args } iferr err{ error } {
+    run{ &threads, &io, &fs, &sdl, &heap, &h, scratch, o, args } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("pazaakplay: failed: {}\n", error) }
         match error {
             gpu::shader_failed{ log } => { io::print_fmt{ &io, text = @fmt("{}\n", log) } }
@@ -103,12 +103,12 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
 
 struct World {
     s: pazaak::Session,
-    mixer: ?*mut mix::Mixer,
+    mixer: ?mix::Shared,
     frames: i32,
 }
 
 fn run {
-    mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, mut h: heap::Heap, scratch: alloc::Bytes,
+    mut threads: Threads, mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, mut h: heap::Heap, scratch: alloc::Bytes,
     o: Options, args: Args,
 } -> ! {
     try sdl::init{ &sdl, flags = sdl::INIT_VIDEO | sdl::INIT_EVENTS }
@@ -133,14 +133,14 @@ fn run {
     if o.interactive { _ = sdl::SDL_ShowCursor{ &sdl, toggle = 0 } }
     make_dir{ &fs, path = o.out }
 
-    let mut mixer: ?*mut mix::Mixer = null
+    let mut mixer: ?mix::Shared = null
     let mut adev: ?*mut audio::Device = null
     if o.audio {
-        let m = try mix::make(heap::Heap){ realloc = heap::alloc, heap = &h, rate = 44100, voices_2d = 24, voices_3d = 16 }
+        let m = try mix::make(heap::Heap){ &threads, realloc = heap::alloc, heap = &h, rate = 44100, voices_2d = 24, voices_3d = 16 }
         mixer = m
         gui::set_mixer{ &g, mixer = m }
         if o.interactive {
-            let opened = audio::open{ &sdl, rate = 44100, latency_ms = 80 } iferr { null }
+            let opened = audio::open{ &sdl, &threads, rate = 44100, latency_ms = 80 } iferr { null }
             if opened != null {
                 adev = try alloc::new(audio::Device, heap::Heap){ realloc = heap::alloc, heap = &h, value = opened }
             }
@@ -282,7 +282,7 @@ fn report { mut io: Io, w: World } {
         io::print_fmt{ &io, text = @fmt("not finished: stage {} after {} frames\n", @as(u8, w.s.stage), w.frames) }
     }
     let m = w.mixer
-    if m != null { io::print_fmt{ &io, text = @fmt("mixer errors: {}\n", m.errors) } }
+    if m != null { io::print_fmt{ &io, text = @fmt("mixer errors: {}\n", mix::count_errors{ m = m }) } }
 }
 
 // ---- frames

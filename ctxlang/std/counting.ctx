@@ -35,7 +35,7 @@ namespace std {
         // Has type alloc::Fn(Counting(S)). `mem` must be empty or a block this gave out, at the
         // length it was given out with. Null, with nothing counted, where the allocator below gives
         // null.
-        fn alloc(S) { mut heap: Counting(S), mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes fresh from heap and mem {
+        fn alloc(S) { mut heap: Counting(S), mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes {
             if mem.len > heap.bytes { @panic("counting::alloc: a block that this didn't give out") }
             let realloc = heap.realloc
             let out = realloc{ heap = heap.heap, mem, new, align } ifnull { return null }

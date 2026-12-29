@@ -12,8 +12,7 @@
 // (`T(u8)`); a compiler's type with them (`u8(T)`); arguments on a name before the last
 // (`lib(T)::Used`), malformed; a namespace (`world`); a value a `use` gives (`make`); a type
 // that didn't parse (broken.ctx), not_parsed. Every shape: pointers, optionals, slices and
-// arrays, `mut` or not, fn types (`&thread fn{}`, whose text keeps `thread`, and one with a
-// contract, `into` and `from`), failables with a set and without one, error sets, open and
+// arrays, `mut` or not, fn types (`&thread fn{}`, whose text keeps `thread`), failables with a set and without one, error sets, open and
 // empty. Each kind's own type is apart: a const's `ty`, what a `type` names (`underlying`;
 // `Handle` is Kind::distinct_type), an enum's `base`. strip_aliases follows the outer alias
 // only (`?Ref` stays): `Ref` through `Id` to u32, `Slot(u8)` to `?[]mut u8`, a cycle (`Loop`)
@@ -70,7 +69,7 @@
 //|   f2: &fn{ mut b: T } : function bound { mut b: generic T }
 //|   f3: extern fn{ x: cstr } -> i32 : function external { x: builtin cstr } -> builtin i32
 //|   f4: &thread fn{} : function bound thread { }
-//|   f5: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a : function bound thread { a: generic T, b: builtin u8 into m, mut m: Top[struct] } -> slice (builtin u8) from a
+//|   f5: &thread fn{ a: T, b: u8, mut m: Top } -> []u8 : function bound thread { a: generic T, b: builtin u8, mut m: Top[struct] } -> slice (builtin u8)
 //|   r1: !i32 : failable (set none, elem builtin i32)
 //|   r2: Fails!u8 : failable (set Fails[type], elem builtin u8)
 //|   r3: ! : failable (set none, elem none)
@@ -113,7 +112,7 @@
 //|   stripped f2: function bound { mut b: generic T }
 //|   stripped f3: function external { x: builtin cstr } -> builtin i32
 //|   stripped f4: function bound thread { }
-//|   stripped f5: function bound thread { a: generic T, b: builtin u8 into m, mut m: Top[struct] } -> slice (builtin u8) from a
+//|   stripped f5: function bound thread { a: generic T, b: builtin u8, mut m: Top[struct] } -> slice (builtin u8)
 //|   stripped r1: failable (set none, elem builtin i32)
 //|   stripped r2: failable (set Fails[type], elem builtin u8)
 //|   stripped r3: failable (set none, elem none)
@@ -154,7 +153,7 @@
 //|   slots: []mut Slot(K, V) : slice mut (std::map::Slot[union](generic K, generic V))
 //|   stripped slots: slice mut (std::map::Slot[union](generic K, generic V))
 //|   realloc: alloc::Fn(S) : std::alloc::Fn[type](generic S)
-//|   stripped realloc: function { mut heap: generic S, mem: std::alloc::Bytes[type], new: builtin usize, align: builtin usize } -> optional (std::alloc::Bytes[type]) from heap from mem
+//|   stripped realloc: function { mut heap: generic S, mem: std::alloc::Bytes[type], new: builtin usize, align: builtin usize } -> optional (std::alloc::Bytes[type])
 //# remove {work:.}
 // Run by hand, a build program sees no std: each of std's names is unknown, no_std, `Text`
 // too, whose `use` names nothing found.
@@ -206,7 +205,7 @@
 //|   f2: &fn{ mut b: T } : function bound { mut b: generic T }
 //|   f3: extern fn{ x: cstr } -> i32 : function external { x: builtin cstr } -> builtin i32
 //|   f4: &thread fn{} : function bound thread { }
-//|   f5: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a : function bound thread { a: generic T, b: builtin u8 into m, mut m: Top[struct] } -> slice (builtin u8) from a
+//|   f5: &thread fn{ a: T, b: u8, mut m: Top } -> []u8 : function bound thread { a: generic T, b: builtin u8, mut m: Top[struct] } -> slice (builtin u8)
 //|   r1: !i32 : failable (set none, elem builtin i32)
 //|   r2: Fails!u8 : failable (set Fails[type], elem builtin u8)
 //|   r3: ! : failable (set none, elem none)
@@ -249,7 +248,7 @@
 //|   stripped f2: function bound { mut b: generic T }
 //|   stripped f3: function external { x: builtin cstr } -> builtin i32
 //|   stripped f4: function bound thread { }
-//|   stripped f5: function bound thread { a: generic T, b: builtin u8 into m, mut m: Top[struct] } -> slice (builtin u8) from a
+//|   stripped f5: function bound thread { a: generic T, b: builtin u8, mut m: Top[struct] } -> slice (builtin u8)
 //|   stripped r1: failable (set none, elem builtin i32)
 //|   stripped r2: failable (set Fails[type], elem builtin u8)
 //|   stripped r3: failable (set none, elem none)

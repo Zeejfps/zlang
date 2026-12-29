@@ -15,7 +15,7 @@
 //| {dir}/many.ctx:101:20: error: literal 399 does not fit in u8
 //| {dir}/many.ctx:102:20: error: literal 400 does not fit in u8
 //| {dir}/many.ctx:103:20: error: literal 401 does not fit in u8
-//| check: 102 errors; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code
+//| check: 102 errors; not checked until the program has no other error: the order of a call's fields, consts computed by running code
 //|
 //# stderr lacks:
 //| more than 100

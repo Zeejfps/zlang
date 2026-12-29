@@ -29,7 +29,7 @@ fn main { mut io: Io, mut mem: Mem } {
     let mut s = State::idle
     _ = @atomic_compare_exchange(&s, State::idle, State::done)
     io::println_u64{ &io, n = @as(u64, @as(u8, s)) }
-    // pointers to memory that isn't a local's, which an atomic may store (§14, Escape check)
+    // pointers, to memory that outlives the tasks
     let words = mem::pages{ &mem, size = 16 } ifnull { return }
     let x = @cast(*mut u64, words.ptr)
     let y = x + 1

@@ -83,10 +83,10 @@ fn describe { t: Type } {
         optional{ elem } => { describe{ t = elem.* } }
         slice{ mutable, elem } => { describe{ t = elem.* } }
         array{ len, elem } => { describe{ t = elem.* } }
-        function{ bound, thread, external, params, result, from } => {
+        function{ bound, thread, parallel, external, params, result } => {
             for p in params {
                 let c: ContextField = p
-                if c.mutable and c.into.len > 0 { describe{ t = c.ty } }
+                if c.mutable { describe{ t = c.ty } }
             }
         }
         failable{ set, elem } => {}

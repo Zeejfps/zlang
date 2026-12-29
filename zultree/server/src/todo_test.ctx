@@ -4,7 +4,7 @@
 // file can't be written, a file of the old format migrated, and what a client that follows the
 // list is sent. Its data folders are made beside this file, and removed.
 
-use std::{Fs, Mem, Test, Threads, alloc, arena, fs, heap, json, list, mem, utf8}
+use std::{Fs, Mem, Test, Threads, alloc, arena, fs, heap, json, list, mem, sync, utf8}
 
 namespace todo_tests {
     const TIME: u64 = 1000
@@ -946,7 +946,7 @@ namespace todo_tests {
     // The next message a connection is sent about the todo list: its messages one after another.
     fn take_todo_messages { mut value: hub::Hub, mut mem: Mem, conn: u64 } -> !conn::Took {
         while true {
-            let took = try conn::take_one{ &value, &mem, conn } ifnull { return proto_gone }
+            let took = sync::take{ owned = try conn::take_one{ &value, &mem, conn } ifnull { return proto_gone } }
             let text: []u8 = took.bytes
             if agent_tests::contains{ text, part = "\"type\":\"todo" } { return took }
             conn::free_took{ &mem, took }

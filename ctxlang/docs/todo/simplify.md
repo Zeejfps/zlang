@@ -1,7 +1,7 @@
 # Making ctxlang simpler for agents
 
 What to take out of ctxlang, and what to change, so that an agent makes a change in a large program for less.
-Items 1 and 2 are done, but for what item 2 names. The rest is a proposal: none of it is decided or built.
+Items 1 and 4 are done, and 2, but for what it names. So is `alone` of item 10. The rest is a proposal: none of it is decided or built.
 
 ## What it rests on
 
@@ -33,7 +33,7 @@ Each item says how sure it is:
 | 1 | A core reference of 12,000 characters instead of 46,650 | measured, the largest |
 | 2 | One compiler error for each cause | measured |
 | 3 | No `use` for std, and an unused `use` is no error | measured, the most common error |
-| 4 | Remove contracts: `from`, `into`, `&into`, `fresh`, `captures` | measured |
+| 4 | Remove contracts: `from`, `into`, `&into`, `fresh`, `captures` (done) | measured |
 | 5 | One allocator type, `Heap` | measured |
 | 6 | A field with a default can be left out, with no `..` | measured |
 | 7 | Fields of functions can have defaults too | judgement |
@@ -78,8 +78,7 @@ mistake. 65% of all errors repeated a message of the same build word for word.
 error, or from another error on the line, which this guide first proposed, would have removed 14 more, and could hide a real
 mistake: not done. The errors are about 1,200 characters a change, so this saves little by itself. It shows what is wrong.
 
-*Left.* The allocator's error is still at a use, not at the allocator, and `ctxc check --fix` leaves `fresh` out of the
-contract it writes for one in an `api.ctx`.
+*Left.* The allocator's error is still at a use, not at the allocator.
 
 ### 3. No `use` for std
 
@@ -95,9 +94,13 @@ word.
 
 ## Removing from the language
 
-### 4. Contracts
+### 4. Contracts (done)
 
-*Today.* A signature can say what the function keeps and what its result points into: `-> Script from &heap and source`,
+*Now.* No signature says what a function keeps, and the compiler doesn't work it out ([task-rule.md](task-rule.md)): it
+reports a `return` of a local's address where the function itself shows it, and `--check-memory` finds the rest where
+it runs (spec §14). That goes further than the change below, which kept the working out.
+
+*Before.* A signature could say what the function keeps and what its result points into: `-> Script from &heap and source`,
 `item: T into list`, `mut x: T &into y`, `fresh from heap and mem`, `captures into v`, `v: V into captures`. In an `api.ctx` and in a
 function type it must be exactly right.
 
@@ -214,13 +217,12 @@ of date. A public function's errors are inferred and shown there.
 
 | What | Uses in kotor, engine, ui and serve | Change |
 |---|---|---|
-| `alone`, exclusive access to a shared type | 0 | remove |
 | `intlit`, `floatlit` | 0 | remove |
 | `#comptime` fns | 0; std has 3 | remove: a `const` already runs any pure function while compiling |
 | `#shared` types | 0; std has 9 | for std only, and out of the docs. Programs use `sync::make` and `sync::atomic` |
 
 *What it costs.* A checked literal inside an expression, such as `net::from_literal{ "127.0.0.1:80" }`, has to be a `const` with a
-name. A program can't make shared types of its own. Without `alone`, std has to do with accesses that are all shared.
+name. A program can't make shared types of its own.
 
 ### 11. Text is `[]u8`
 

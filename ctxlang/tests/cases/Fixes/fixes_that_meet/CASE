@@ -7,7 +7,7 @@
 //# stderr:
 //| {dir}/a.ctx:6:15: error: cannot index *usize: a pointer has no length to check against; write `(r + j).*`, which isn't checked
 //| {dir}/a.ctx:6:13: error: cannot index *i32: a pointer has no length to check against; write `(q + r[j]).*`, which isn't checked
-//| check: 2 errors; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code; 2 of them have a fix that `ctxc check --fix` applies
+//| check: 2 errors; not checked until the program has no other error: the order of a call's fields, consts computed by running code; 2 of them have a fix that `ctxc check --fix` applies
 //# $ ctxc check --fix --json {dir}/a.ctx
 //# stderr:
 //| {"type":"fix","applied":true,"message":"write the element without a check","edits":[{"file":"{dir}/a.ctx","line":6,"column":14,"end_line":6,"end_column":18,"text":"(r + j).*"}]}

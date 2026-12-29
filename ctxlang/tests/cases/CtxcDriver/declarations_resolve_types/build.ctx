@@ -109,7 +109,7 @@ fn show { mut io: Io, decls: []Decl, t: Type } {
             show{ &io, decls, t = elem.* }
             io::print_fmt{ &io, text = @fmt(")") }
         }
-        function{ bound, thread, external, params, result, from } => {
+        function{ bound, thread, external, params, result } => {
             io::print_fmt{ &io, text = @fmt("function") }
             if bound { io::print_fmt{ &io, text = @fmt(" bound") } }
             if thread { io::print_fmt{ &io, text = @fmt(" thread") } }
@@ -120,14 +120,12 @@ fn show { mut io: Io, decls: []Decl, t: Type } {
                 let m: []u8 = if p.mutable { "mut " } else { "" }
                 io::print_fmt{ &io, text = @fmt("{}{}{}: ", sep, m, p.name) }
                 show{ &io, decls, t = p.ty }
-                for x in p.into { io::print_fmt{ &io, text = @fmt(" into {}", x) } }
             }
             io::print_fmt{ &io, text = @fmt(" }}") }
             if result is some{ value } {
                 io::print_fmt{ &io, text = @fmt(" -> ") }
                 show{ &io, decls, t = value.* }
             }
-            for x in from { io::print_fmt{ &io, text = @fmt(" from {}", x) } }
         }
         failable{ set, elem } => {
             io::print_fmt{ &io, text = @fmt("failable (set ") }

@@ -20,8 +20,7 @@
 // This file holds the Checker, its types and the phases. Each other topic has a file of its own,
 // in namespace check too: check_attributes.ctx, check_types.ctx, check_modules.ctx,
 // check_bodies.ctx, check_statements.ctx, check_match.ctx, check_places.ctx,
-// check_safety_parts.ctx, check_safety_escape.ctx, check_safety_order.ctx,
-// check_safety_tasks.ctx, check_expressions.ctx, check_braces.ctx, check_builtins.ctx and
+// check_holds.ctx, check_sent.ctx, check_safety_order.ctx, check_expressions.ctx, check_braces.ctx, check_builtins.ctx and
 // check_errors.ctx.
 
 use std::{alloc, arena, list, map, slice, utf8}
@@ -78,7 +77,7 @@ namespace check {
         qual:     []u8,                 // the name with its namespaces, as messages show it
         syn:      syntax::Decl,
         tparams:  []syntax::Name,
-        tsets:    []bool,               // which of a function's tparams are error sets, `E: error` (§9)
+        tkinds:   []syntax::ParamKind,  // the kind of each of a function's tparams, `E: error`, `R: sent` (§9)
         fields:   []types::Field,
         variants: []Variant,
         ret:      Id = types::VOID,
@@ -92,7 +91,6 @@ namespace check {
         task_handle: bool = false,      // a struct with `#loan_holder`: std's task::Task(R) and Group
         shared:   bool = false,         // a struct with `#shared`, or its api.ctx's `#shared type` (§15, Tasks)
         settings: []u32 = [],           // a loan holder's fields with `#setting`, by index: what its literal may give
-        tasky:    bool = false,         // a fn whose body starts tasks or passes handles (task_borrows)
         includes: []u32,                // what a capability includes, directly or not (§15)
         links:    []Link = [],          // a capability's `#c_link`s, in the order they are written
         vars:     []mut CVar,           // a capability's C variables, its own and included ones
@@ -112,12 +110,6 @@ namespace check {
         next:     u32 = NONE,
         api:      u32 = NONE,
         half:     bool = false,
-        // A fn's borrowing contract (§14, Escape check): keeps, what `-> T from a` and
-        // `x: T into y` say, its api.ctx half's for a definition; contract, whether it is held
-        // to one: written, or an extern fn's or a definition's of an api.ctx fn, where nothing
-        // written says it keeps nothing.
-        keeps:    []types::Keep,
-        contract: bool = false,
     }
 
     // A capability's C variable (§15): `extern name: T` reads the C symbol `name`, or the one
@@ -287,11 +279,7 @@ namespace check {
         fmts:      list::List(syntax::Expr, Heap),    // the body's @fmt calls, whose pieces are settled at the end (put_calls)
         eq_uses:   list::List(EqUse, Heap),           // the body's `==`, `@hash` and `<` that need a type to have them, checked at its end
         needs:     list::List(Need, Heap),            // generic parameters that must have `==`, `@hash` or an order
-        moves:     list::List(Moves, Heap),           // generic parameters whose values a body copies or moves (check_shared.ctx)
-        sv_fn:     u32 = NONE,                        // the fn whose body or signature check_shared.ctx walks
-        sv_from:   u32 = NONE,                        // the module the code it walks is in
-        sv_leaves: map::Map(u32, []Leaf, Heap),       // what each type holds by value (shared_leaves)
-        any_shared: bool = false,                     // whether the program declares a shared type
+        sent_binds: list::List(SentBind, Heap),      // binds that became a `&thread fn` or a `&parallel fn` (check_sent.ctx)
         generic_uses: list::List(GenericUse, Heap),   // generic fns named with type arguments, in every body
         vars:      list::List(Var, Heap),             // the locals of every body, by index
         scope:     list::List(Binding, Heap),         // what is in scope, innermost last
@@ -325,7 +313,6 @@ namespace check {
         filled:    map::Map(u64, []u32, Heap),        // the fields a struct literal's `..` takes from their defaults
         site_of:   map::Map(u64, u32, Heap),          // an @fmt's site, by its key
         holds:     map::Map(u64, []Place, Heap),      // the places a bind holds
-        bounds:    map::Map(u32, []syntax::Expr, Heap),  // the values a `&fn` local is given (bounds_of)
         int_cases: map::Map(u64, [][]ir::Range, Heap),  // by arm, a match's (by its scrutinee) or `is`'s integer patterns
         traps:     map::Map(u64, u64, Heap),          // an operation an `ifoverflow` covers: that ifoverflow's key
         // A loop that a jump from an inner loop leaves or repeats has an id (1, 2, ... in each
@@ -398,25 +385,8 @@ namespace check {
         misplaced: bool = false,
         // The builtin that is the statement being checked: where a `@require` may be (§13, Checks).
         stmt: ?u64 = null,
-        // The sets of Var.derived and Var.held.
-        derived:   list::List([]u32, Heap),
-        plain:     list::List([]u32, Heap),           // by derived set: what it holds by any other way than what a task returns
-        // By derived set: the locals whose addresses what its pointees hold, memory no local is,
-        // may hold (§14, Escape check, rule 2): a value read through it holds them. The set holds
-        // them too, so that what it is checked for counts them.
-        deep:      list::List([]u32, Heap),
-        deep_plain: list::List([]u32, Heap),          // by derived set: deep's, by any other way than what a task returns
-        // By derived set, of a local given fresh memory (§14, Escape check, rule 5): the locals
-        // whose memory it points into (points_of), apart from those what it holds holds.
-        fresh_top: map::Map(u32, []u32, Heap),
-        // By local: the locals given a copy of its value, or whose value it was given a copy of,
-        // which share its pointees (copies_of): what is stored where one points, the others'
-        // pointees hold too (add_local_deep).
-        copy_links: map::Map(u32, []u32, Heap),
-        // Whether a value of each type reaches a place that can hold a pointer (reaches_ptr_place),
-        // as found: a local's, when it shares another's pointees (link_copies).
-        reach_memo: map::Map(u32, bool, Heap),
         held:      list::List([]Place, Heap),
+        held_uses: list::List(HeldUse, Heap),          // this body's, checked where it ends
         // Errors (§8, Errors): their declarations, numbered in this order, and each function's
         // set, inferred from what flows into it while its body is checked (infer_sets).
         faults:    list::List(u32, Heap),
@@ -433,104 +403,20 @@ namespace check {
         mut_conv:  bool = false,
         open_sets: map::Map(u32, bool, Heap),         // the inferred sets an open one joined (rule 15)
         pat_errs:  map::Map(u64, u32, Heap),          // the error a pattern names, by its name's key
-        borrow_ready: bool = false,
-        // The keeps reported, one error for one failure (keep_reported); and, while a call
-        // through a function value is checked as its bind's fn's, the value, its type and the
-        // call (via_note).
-        keep_errors: map::Map(u64, bool, Heap),
-        via_value: []u8 = "",
-        via_type: Id = types::ERROR,
-        via_at: source::Span = source::Span{ file = 0, start = 0, end = 0 },
-        borrows: map::Map(u32, Borrow, Heap),
-        // How many times each fn's summary was made anew, and what each direct call last found
-        // (CallMemo), by the call's expr_key.
-        borrow_versions: map::Map(u32, u32, Heap),
-        call_memo: map::Map(u64, CallMemo, Heap),
-        // The parts of fields each fn's summary has, as its last version had them (summary_subs).
-        subs_of: map::Map(u32, SummarySubs, Heap),
-        // The site of each call whose result is fresh memory (fresh_site), by its expr_key, and
-        // where each site's memory is (site_region); sites are numbered down from LOCAL_MOST,
-        // past every local, the lowest site_floor.
-        fresh_at: map::Map(u64, u32, Heap),
-        site_region: map::Map(u32, []u32, Heap),
-        site_floor: u32 = 16777216,
-        borrow_busy: map::Map(u32, bool, Heap),
-        // The cycles of calls among fns, found as their summaries are made (borrow_fn, Tarjan's
-        // way): the fns whose summaries are being made, innermost last; each fn's number in the
-        // order reached and the lowest number it reaches; those reached whose cycle isn't done,
-        // in order, by decl too; and those that call themselves.
-        borrow_stack: list::List(u32, Heap),
-        borrow_index: map::Map(u32, u32, Heap),
-        borrow_low: map::Map(u32, u32, Heap),
-        borrow_open: list::List(u32, Heap),
-        borrow_on: map::Map(u32, bool, Heap),
-        borrow_self: map::Map(u32, bool, Heap),
-        borrow_callers: map::Map(u32, []u32, Heap),     // in a cycle, by fn: those of it that call it
-        borrow_saw: map::Map(u32, bool, Heap),          // the fns given a summary still being made
-        borrow_envs: map::Map(u32, map::Map(u32, []u32, Heap), Heap),  // by fn in a cycle: its locals' origins, made last
-        borrow_results: map::Map(u32, map::Map(u32, BorrowValue, Heap), Heap),  // and what its handles' tasks may return
-        // What the tasks started into a handle may return (§14, Escape check, rule 9), while a
-        // body is checked: by the handle's local or `mut` field, the index of a set of Checker.derived
-        // for their success, the next for their error; and where each local found there came from.
-        task_results: map::Map(u32, u32, Heap),
         // Whether a type can hold a pointer, by its id, once the error sets are inferred and the
-        // answer can't change (contains_ptr): the summaries ask it for each store at each call.
+        // answer can't change (contains_ptr).
         ptr_known: map::Map(u32, bool, Heap),
         ptr_settled: bool = false,
-        // The paths of fields that sub origins name (SubPath), by id, and each path's id by its
-        // parent's and its last field's (sub_key).
-        sub_paths: list::List(SubPath, Heap),
-        sub_ids: map::Map(u64, u32, Heap),
-        // A local's parts, apart (§14, Escape check, rule 2): by the local, each part's path and
-        // its derived set; and the set of what any part holds besides.
-        cparts: map::Map(u32, []CPart, Heap),
-        // The fields of each struct type the escape check tells parts of apart in (part_fields).
+        // The fields of each struct type, its arguments substituted (part_fields).
         part_fields_of: map::Map(u32, []types::Field, Heap),
-        crest: map::Map(u32, u32, Heap),
-        task_found: list::List(TaskFound, Heap),
-        task_sets: map::Map(u32, bool, Heap),         // those sets' indexes
-        tasks_off: bool = false,                      // derives leaves what tasks return out
-        quiet: bool = false,                          // a body's checks are replayed for what they find, not reported
-        borrow_error: bool = false,
-        borrow_success: bool = false,
-        escapes:   list::List(Escape, Heap),          // escape errors that wait on the sets
-        fn_values: list::List(FnValue, Heap),         // fns made values, checked against their types' contracts
-        pieces_as: map::Map(u64, Id, Heap),          // by key, a writer piece of an @fmt: the writer type it is called as (writer_hole)
-        // What a body's check does that waits for the summaries, recorded in order while the
-        // bodies are checked, and done once the summaries are made (replay_bodies). recording:
-        // a fn's body is being checked, and nothing is being replayed.
-        lates:     list::List(Late, Heap),
-        replays:   list::List(Replay, Heap),
-        recording: bool = false,
         sites:     list::List(Site, Heap),            // every @fmt, and each value the compiler writes itself (exit_site, expect_builtin)
         exit_sites: map::Map(u32, u32, Heap),         // by fn: the site that writes the error its `!` result holds (exit_site)
         ptr_faults: bool = false,                     // whether some error's payload holds a pointer
         thread_locals: list::List(CVar, Heap),        // the `#thread_local` statics, by owner and name
         unmarked: list::List(syntax::Name, Heap),     // extern fns with neither a capability nor `#pure`
-        starting:  bool = false,                      // whether the call being checked lends into a loan holder (§15, Tasks)
         in_attr:   bool = false,                      // checking an attribute's literal (§18, Attributes)
-        // Tasks over time (§15, Tasks; task_borrows): the fns to walk, the loans the walk finds,
-        // by the start's key, what the function being walked returns with, its loops, whether
-        // errors are reported, and the fns' summaries.
-        tasky:     list::List(u32, Heap),
-        loans:     list::List(Loan, Heap),
-        loan_at:   map::Map(u64, u32, Heap),
-        trets:     list::List(TState, Heap),
-        tloops:    list::List(TLoop, Heap),
-        tframes:   list::List(source::Span, Heap),     // the blocks the walk is in, outermost first
-        tdefers:   list::List(TDefer, Heap),          // the defers they have reached, in order
-        texit:     ?source::Span = null,               // where the deferred body being walked runs from
-        treport:   bool = false,
-        tsums:     map::Map(u32, TaskSum, Heap),
-        tsum_busy: map::Map(u32, bool, Heap),
-        // A fn's written loan contracts (§15, Tasks): what it lends into its loan holder fields
-        // (`run: &fn{} -> R into task`), and which of them it ends (`mut task: Task(R) ends`).
-        lends:     map::Map(u32, []Lend, Heap),
-        ends_of:   map::Map(u32, []u32, Heap),
-        task_from: map::Map(u32, []TaskFrom, Heap),     // the handle fields whose tasks' results it returns (`-> R from task`)
         scope_ends: map::Map(u32, u32, Heap),          // a loan holder's `#scope_end` fn
         scope_marks: list::List(ScopeMark, Heap),     // the `#scope_end` fns, checked in task_decls
-        tdecl:     u32 = NONE,                         // the fn the task walk is in
         let_is:    u64 = 0,                            // the `is` test a `let` pattern's statement makes (check_if)
         // Argument order (§3, rule 10; order_post): the braces the first walk finds a conflict
         // in, then, walking them again precisely, the fns' summaries of what they read and
@@ -587,50 +473,9 @@ namespace check {
     // list them all.
     struct Pending { at: source::Span, errs: Id, listed: []u32, spans: []source::Span, rest: ?source::Span, rest_word: []u8, test: bool }
 
-    // An escape error (§14) about a value of type t that only a function's error set, unknown
-    // while the bodies are checked, can make real: reported once the sets are inferred if t then
-    // holds a pointer, and if flow errors were reported in its body when it was found.
-    struct Escape { t: Id, at: source::Span, msg: utf8::String, report: bool, notes: []diag::Note }
-
-    // A part of a body's check whose outcome depends on the borrow summaries, which are made
-    // from every body once each is checked (infer_borrows): an escape check (§14) of what a
-    // value is derived from, which a call's summary narrows; what a local is derived from, which
-    // later checks read; a call's keeps and the order of its parts, which read callees'
-    // summaries; and a flow error, which is reported only if the body has no other error since
-    // its start, and so may be reported once an escape check has. Each is recorded where the
-    // check of the body meets it, without summaries, and done again where it was, in order, once
-    // they are known (replay_bodies). d is an index of Checker.derived.
-    union Late {
-        derive{ d: u32, e: syntax::Expr },
-        // Local v is given a copy of e's value, whose pointees it shares (link_copies).
-        copy{ v: u32, e: syntax::Expr },
-        // d is what `!T` e's error holds (error), or its success (derive_part_set).
-        derive_part{ d: u32, e: syntax::Expr, error: bool },
-        // Local v's parts, apart, are what e's value's are (derive_parts).
-        parts{ v: u32, e: syntax::Expr },
-        each{ d: u32, iter: syntax::Expr, by_ref: bool },
-        give{ value: syntax::Expr, at: source::Span },
-        branch{ v: Value, depth: u32 },
-        store{ root: u32, through: bool, rhs: syntax::Expr, at: source::Span, part: u32 },
-        trying{ e: syntax::Expr, x: syntax::Expr, errs: Id },
-        keeps{ e: syntax::Expr, callee: syntax::Expr, items: []syntax::Item, fields: []types::Field, name: utf8::String, bind: bool },
-        lend{ e: syntax::Expr, d: u32, items: []syntax::Item },
-        order{ e: syntax::Expr, callee: syntax::Expr, items: []syntax::Item },
-        flow{ at: source::Span, msg: utf8::String, notes: []diag::Note, fixes: []diag::Fix },
-        // Function-value local v, named at `at` in an arm of a match on `&p`, may hold no place
-        // that overlaps p (held_use): checked again once the body is, when all v may hold is
-        // known, since a loop may bind it after the arm.
-        held_use{ v: u32, forb: Place, via: utf8::String, at: source::Span, scrut: source::Span },
-    }
-
-    // A body's Lates, lates[from..to], and the derived sets its check made, derived[sets..sets_to].
-    struct Replay { d: u32, from: usize, to: usize, sets: usize, sets_to: usize }
-
-    // A function made a value (§14, Escape check), whose type's contract must allow what it
-    // keeps (check_fn_values): fn d named as a value, or a bind, `f{ x = a, _ }`, of fn d or of
-    // a value of function type callee, whose fields bound are given. key: the expression.
-    // typed: whether a function type it is to be gave it its contract.
-    struct FnValue { key: u64, d: u32, at: source::Span, bound: [][]u8, callee: Id, typed: bool }
+    // A bind that became a `&thread fn` or a `&parallel fn` (check_sent.ctx): fn type ft's fields
+    // `given` were given in it.
+    struct SentBind { at: source::Span, ft: Id, given: [][]u8, crossing: syntax::Crossing }
 
     // An array literal that is a view where a slice is expected (§11, Literals): the [N]T array
     // it views, and the hidden local of its block that holds it, or NONE if every element is
@@ -654,11 +499,10 @@ namespace check {
         depth:      u32,
         loop_depth: u32,
         at:         source::Span,
-        // For the safety checks: the locals whose addresses its value may hold (§14) and the
-        // places a `&fn` in it holds (§3.1), as indexes into Checker.derived and .held. As in
-        // ctxi, a narrowed view shares its local's set, the bindings of a pattern share one,
-        // and a set grows in place.
-        derived:    u32,
+        // The local whose address its value surely is, or holds, or NONE (points_at); and the
+        // places a `&fn` in it holds (§3.1), as an index into Checker.held, whose sets a narrowed
+        // view shares with its local, and which grow in place.
+        points:     u32,
         held:       u32,
     }
 
@@ -786,8 +630,8 @@ namespace check {
             tests = list::new(TestFn){ realloc = arena::alloc, &heap },
             eq_uses = list::new(EqUse){ realloc = arena::alloc, &heap },
             needs = list::new(Need){ realloc = arena::alloc, &heap },
-            moves = list::new(Moves){ realloc = arena::alloc, &heap },
             generic_uses = list::new(GenericUse){ realloc = arena::alloc, &heap },
+            sent_binds = list::new(SentBind){ realloc = arena::alloc, &heap },
             vars = list::new(Var){ realloc = arena::alloc, &heap },
             scope = list::new(Binding){ realloc = arena::alloc, &heap },
             marks = list::new(usize){ realloc = arena::alloc, &heap },
@@ -804,8 +648,6 @@ namespace check {
             filled = map::new(u64, []u32){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
             site_of = map::new(u64, u32){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
             holds = map::new(u64, []Place){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
-            bounds = map::new(u32, []syntax::Expr){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            keep_errors = map::new(u64, bool){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
             int_cases = map::new(u64, [][]ir::Range){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
             traps = map::new(u64, u64){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
             loop_ids = map::new(u64, u32){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
@@ -835,10 +677,6 @@ namespace check {
             const_wait = list::new(ConstAs){ realloc = arena::alloc, &heap },
             view_list = list::new(syntax::Expr){ realloc = arena::alloc, &heap },
             view_values = map::new(u64, Val){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
-            derived = list::new([]u32){ realloc = arena::alloc, &heap },
-            plain = list::new([]u32){ realloc = arena::alloc, &heap },
-            deep = list::new([]u32){ realloc = arena::alloc, &heap },
-            deep_plain = list::new([]u32){ realloc = arena::alloc, &heap },
             held = list::new([]Place){ realloc = arena::alloc, &heap },
             faults = ids{ &heap },
             flows = map::new(u32, Flow){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
@@ -847,57 +685,13 @@ namespace check {
             sets = map::new(u32, []u32){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
             pending = list::new(Pending){ realloc = arena::alloc, &heap },
             pat_errs = map::new(u64, u32){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
-            borrows = map::new(u32, Borrow){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            borrow_versions = map::new(u32, u32){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            call_memo = map::new(u64, CallMemo){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
-            subs_of = map::new(u32, SummarySubs){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            fresh_at = map::new(u64, u32){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
-            fresh_top = map::new(u32, []u32){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            copy_links = map::new(u32, []u32){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            reach_memo = map::new(u32, bool){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            site_region = map::new(u32, []u32){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            borrow_busy = map::new(u32, bool){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            borrow_stack = list::new(u32){ realloc = arena::alloc, &heap },
-            borrow_index = map::new(u32, u32){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            borrow_low = map::new(u32, u32){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            borrow_open = list::new(u32){ realloc = arena::alloc, &heap },
-            borrow_on = map::new(u32, bool){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            borrow_self = map::new(u32, bool){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            borrow_callers = map::new(u32, []u32){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            borrow_saw = map::new(u32, bool){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            borrow_envs = map::new(u32, map::Map(u32, []u32, Heap)){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            borrow_results = map::new(u32, map::Map(u32, BorrowValue, Heap)){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            task_results = map::new(u32, u32){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
             ptr_known = map::new(u32, bool){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            sub_paths = list::new(SubPath){ realloc = arena::alloc, &heap },
-            cparts = map::new(u32, []CPart){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
             part_fields_of = map::new(u32, []types::Field){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            crest = map::new(u32, u32){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            sub_ids = map::new(u64, u32){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
-            task_found = list::new(TaskFound){ realloc = arena::alloc, &heap },
-            task_sets = map::new(u32, bool){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            escapes = list::new(Escape){ realloc = arena::alloc, &heap },
-            fn_values = list::new(FnValue){ realloc = arena::alloc, &heap },
-            pieces_as = map::new(u64, Id){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
-            lates = list::new(Late){ realloc = arena::alloc, &heap },
-            replays = list::new(Replay){ realloc = arena::alloc, &heap },
             sites = list::new(Site){ realloc = arena::alloc, &heap },
             exit_sites = map::new(u32, u32){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
             thread_locals = list::new(CVar){ realloc = arena::alloc, &heap },
             unmarked = list::new(syntax::Name){ realloc = arena::alloc, &heap },
-            tasky = ids{ &heap },
-            loans = list::new(Loan){ realloc = arena::alloc, &heap },
-            loan_at = map::new(u64, u32){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
-            trets = list::new(TState){ realloc = arena::alloc, &heap },
-            tloops = list::new(TLoop){ realloc = arena::alloc, &heap },
-            tframes = list::new(source::Span){ realloc = arena::alloc, &heap },
-            tdefers = list::new(TDefer){ realloc = arena::alloc, &heap },
-            tsums = map::new(u32, TaskSum){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            sv_leaves = map::new(u32, []Leaf){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            tsum_busy = map::new(u32, bool){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            lends = map::new(u32, []Lend){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            ends_of = map::new(u32, []u32){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
-            task_from = map::new(u32, []TaskFrom){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
+            held_uses = list::new(HeldUse){ realloc = arena::alloc, &heap },
             scope_ends = map::new(u32, u32){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
             scope_marks = list::new(ScopeMark){ realloc = arena::alloc, &heap },
             ord_cands = list::new(OrdCand){ realloc = arena::alloc, &heap },
@@ -968,24 +762,16 @@ namespace check {
         attributes{ &c }
         export_symbols{ &c }
         entry_site{ &c }
-        // The bodies, then their inferred error sets, then the borrow summaries made from both;
-        // then what the bodies' checks do that waits for the summaries (Late).
+        // The bodies, then their inferred error sets, then what waits for both.
         each{ &c, xs = c.fns, what = Phase::bodies }
         infer_sets{ &c }
         c.ptr_settled = true
         finish_matches{ &c }
-        infer_borrows{ &c }
-        c.borrow_ready = true
-        replay_bodies{ &c }
         check_apis{ &c }
-        check_contracts{ &c }
-        check_fn_values{ &c }
-        shared_bodies{ &c }
-        shared_moves{ &c }
         derived_needs{ &c }
+        sent_binds{ &c }
+        sent_arguments{ &c }
         check_declared{ &c }
-        finish_escapes{ &c }
-        task_borrows{ &c }
         order_post{ &c }
         evaluate{ &c }
         check_main{ &c }
@@ -996,11 +782,9 @@ namespace check {
     }
 
     // The checks that wait for a program without errors, as bits of Checker.waiting: the order
-    // of a call's fields and split borrows (order_post), what tasks borrow (task_borrows), and
-    // the consts and literals computed by running code (evaluate).
+    // of a call's fields and split borrows (order_post), and the consts and literals computed by running code (evaluate).
     const WAIT_ORDER: u8 = 1
-    const WAIT_TASKS: u8 = 2
-    const WAIT_CONSTS: u8 = 4
+    const WAIT_CONSTS: u8 = 2
 
     // The consts folding can't compute (§14), evaluated in order, or earlier where another const
     // needs one, then the calls of `#comptime` fns (spec §18), then the arrays of array literals'
@@ -1046,7 +830,6 @@ namespace check {
         each{ &c, xs = c.externs, what = Phase::sigs }
         compiler_attributes{ &c }
         task_decls{ &c }
-        shared_decls{ &c }
         c.ptr_faults = faults_hold_ptr{ &c, ds = list::items{ list = c.faults } }
     }
 
@@ -1135,20 +918,20 @@ namespace check {
     // nothing.
     fn declare_syntax { mut c: Checker, x: syntax::Decl, file: u32, ns: u32 } -> u32 {
         match x.k {
-            func{ name, tparams, tsets, external, declared } => {
+            func{ name, tparams, tkinds, external, declared } => {
                 // A fn without a body outside an api.ctx, which the parser has reported.
                 if declared and not c.files[file].api { return NONE }
                 let d = declare{ &c, kind = if external { Kind::external } else { Kind::func }, x, file, name, tparams, ns }
-                list::at{ list = c.decls, i = d }.tsets = tsets
+                list::at{ list = c.decls, i = d }.tkinds = tkinds
                 return d
             }
             constant{ name } => { return declare{ &c, kind = Kind::constant, x, file, name, tparams = no_names{}, ns } }
             record{ name, tparams } => { return declare{ &c, kind = Kind::record, x, file, name, tparams, ns } }
             sum{ name, tparams } => { return declare{ &c, kind = Kind::sum, x, file, name, tparams, ns } }
             enumeration{ name } => { return declare{ &c, kind = Kind::enumeration, x, file, name, tparams = no_names{}, ns } }
-            alias{ name, tparams, tsets } => {
+            alias{ name, tparams, tkinds } => {
                 let d = declare{ &c, kind = Kind::alias, x, file, name, tparams, ns }
-                list::at{ list = c.decls, i = d }.tsets = tsets
+                list::at{ list = c.decls, i = d }.tkinds = tkinds
                 return d
             }
             cap{ name } => { return declare{ &c, kind = Kind::cap, x, file, name, tparams = no_names{}, ns } }
@@ -1326,11 +1109,11 @@ namespace check {
     fn declare { mut c: Checker, kind: Kind, x: syntax::Decl, file: u32, name: syntax::Name, tparams: []syntax::Name, ns: u32 } -> u32 {
         let d = @as(u32, c.decls.len)
         let item = Decl{
-            kind, name, ns, qual = qualify{ c, ns, name = name.text }, syn = x, tparams, tsets = slice::empty(bool){},
+            kind, name, ns, qual = qualify{ c, ns, name = name.text }, syn = x, tparams, tkinds = slice::empty(syntax::ParamKind){},
             fields = slice::empty(types::Field){}, variants = slice::empty(Variant){},
             values = slice::empty(i64){},
             includes = slice::empty(u32){}, vars = slice::empty(CVar){},
-            defaults = slice::empty(u32){}, keeps = slice::empty(types::Keep){},
+            defaults = slice::empty(u32){},
             module = c.files[file].module, scope = c.files[file].module, open = c.files[file].module,
             ..
         }
@@ -1463,7 +1246,7 @@ namespace check {
                     errorf{ &c, at = f.span, msg = @fmt("error `{}`'s field `{}` can't hold {}: a payload holds no `!T` or error", name, f.name.text, tstr{ c, t }.bytes) }
                 }
             }
-            push{ xs = &out, n = types::Field{ name = f.name.text, mutable = false, ty = t, .. } }
+            push{ xs = &out, n = types::Field{ name = f.name.text, mutable = false, ty = t } }
             if twice { poison_field{ xs = &out, name = f.name.text } }
         }
         return list::items{ list = out }
@@ -1564,7 +1347,7 @@ namespace check {
                 }
                 let came = cap_member{ out = list::items{ list = out }, from = list::items{ list = from }, vars = list::items{ list = vars }, vfrom = list::items{ list = vfrom }, name = f.name.text }
                 if came != null and f.name.text.len > 0 { cap_clash{ &c, x, name = f.name, at = f.span, came } }
-                push{ xs = &out, n = types::Field{ name = f.name.text, mutable = false, ty = t, .. } }
+                push{ xs = &out, n = types::Field{ name = f.name.text, mutable = false, ty = t } }
                 push{ xs = &from, n = NONE }
                 i = i + 1
             }
@@ -1924,34 +1707,13 @@ namespace check {
     fn resolve_sig { mut c: Checker, d: u32 } {
         let x = get_decl{ c, d }
         let sc = own_scope{ &c, d }
-        if x.syn.k is func{ params, ret, from, external } {
+        if x.syn.k is func{ params, ret, external } {
             let fields = context{ &c, params, sc, lit = marked_comptime{ c, x } }
             let mut r = types::VOID
             if ret != null { r = ret_type{ &c, te = ret, sc, owner = d } }
-            let own = keeps_of{ &c, params, from, fields, decl = not external, captures = slice::empty(syntax::Name){} }
-            let mut keeps = own
-            let mut contract = external or keeps.len > 0
-            // A definition is held to its api.ctx half's contract, whose fields are its own
-            // (compare_half).
-            if x.api != NONE {
-                if get_decl{ c, d = x.api }.syn.k is func{ params = hp, from = hf } {
-                    keeps = keeps_of{ &c, params = hp, from = hf, fields, decl = true, captures = slice::empty(syntax::Name){} }
-                    contract = true
-                }
-            }
-            // A definition that writes a contract writes its api.ctx half's.
-            if x.api != NONE and from.len + written_into{ params } > 0 {
-                let mine = types::sorted_keeps{ s = c.ty, xs = own }
-                let theirs = types::sorted_keeps{ s = c.ty, xs = keeps }
-                if not types::same_keeps{ a = mine, b = theirs } {
-                    errorf{ &c, at = x.name.span, msg = @fmt("`{}` keeps {} by its api.ctx and {} by its definition: write the api's, or nothing, here", x.qual, keeps_text{ c, keeps = theirs }.bytes, keeps_text{ c, keeps = mine }.bytes) }
-                }
-            }
             let at = list::at{ list = c.decls, i = d }
             at.fields = fields
             at.ret = r
-            at.keeps = types::sorted_keeps{ s = c.ty, xs = keeps }
-            at.contract = contract
             if external { extern_sig{ &c, x, params, ret, fields, r } }
         }
     }
@@ -1992,12 +1754,6 @@ namespace check {
         }
     }
 
-    fn written_into { params: []syntax::Param } -> usize {
-        let mut n: usize = 0
-        for p in params { n = n + p.into.len + p.place_into.len }
-        return n
-    }
-
     // Whether declaration x is written with `#comptime`, before the attributes are applied.
     fn marked_comptime { c: Checker, x: Decl } -> bool {
         for a in x.syn.attrs {
@@ -2018,122 +1774,6 @@ namespace check {
         return types::ERROR
     }
 
-    // Whether t is a struct written with `#shared` (§15, Tasks), before the attributes are
-    // applied.
-    fn marked_shared { c: Checker, t: Id } -> bool {
-        let record{ decl } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } else { return false }
-        let x = get_decl{ c, d = decl }
-        for a in x.syn.attrs {
-            if let w = compiler_attr{ c, a, ns = x.ns } { if w == Attribute::shared { return true } }
-        }
-        return false
-    }
-
-    // Whether t is a struct written with `#loan_holder`, before the attributes are applied.
-    fn marked_holder { c: Checker, t: Id } -> bool {
-        let record{ decl } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } else { return false }
-        let x = get_decl{ c, d = decl }
-        for a in x.syn.attrs {
-            if let w = compiler_attr{ c, a, ns = x.ns } { if w == Attribute::loan_holder { return true } }
-        }
-        return false
-    }
-
-    // The contract written on a function or a function type (§14, Escape check): `from` after
-    // its result, and `into` and `&into` after its fields, whose types are fields; a function
-    // type's `captures into` after its result. `from` may name a `mut` field, `a` for what its
-    // place holds or `&a` for the place itself, which the result may point into; a fn's (decl)
-    // may name one of a loan holder type, whose tasks' results it returns (rule 5). `into`
-    // follows any field, what a `mut` one's place holds, and `&into` a `mut` one, its place.
-    fn keeps_of { mut c: Checker, params: []syntax::Param, from: []syntax::From, fields: []types::Field, decl: bool, captures: []syntax::Name } -> []types::Keep {
-        let mut out = list::new(types::Keep){ realloc = arena::alloc, heap = c.heap }
-        for fr in from {
-            if fr.fresh {
-                // A promise taken on its word (§13, Unchecked operations).
-                unchecked{ &c, at = fr.name.span, what = utf8::from_literal{ "`fresh`" }, checked = utf8::from_literal{ "leave a fn's contract unwritten, where its body returns fresh memory" } }
-                try! list::push{ list = &out, item = types::Keep{ arg = "", into = "", fresh = true, .. } }
-                continue
-            }
-            let n = fr.name
-            if n.text.len == 0 { continue }
-            let amp: []u8 = if fr.place { "&" } else { "" }
-            let f = types::find_field{ fields, name = n.text } ifnull {
-                errorf{ &c, at = n.span, msg = @fmt("`from {}{}`: the function has no field `{}`", amp, n.text, n.text) }
-                continue
-            }
-            // The attributes aren't applied yet: a loan holder is a struct written with
-            // `#loan_holder`, which holder_contracts checks again once they are.
-            if f.mutable and marked_holder{ c, t = f.ty } {
-                if fr.place {
-                    errorf{ &c, at = n.span, msg = @fmt("`from &{}`: `{}` is a loan holder, whose place no result points at; a fn's `from {}` says it returns what its tasks return", n.text, n.text, n.text) }
-                    continue
-                }
-                if not decl {
-                    errorf{ &c, at = n.span, msg = @fmt("`from {}`: `{}` is a loan holder, and only a fn's `from` may name one, for what its tasks return, which no function type or extern fn can say", n.text, n.text) }
-                    continue
-                }
-            }
-            if fr.place and not f.mutable {
-                errorf{ &c, at = n.span, msg = @fmt("`from &{}`: `{}` is read-only, and its argument is the function's own copy, which its result can't point at; `from {}` says the result may point where the argument does, or into what it points to", n.text, n.text, n.text) }
-                continue
-            }
-            try! list::push{ list = &out, item = types::Keep{ arg = n.text, into = "", place = fr.place, .. } }
-        }
-        for p in params {
-            if p.name.text.len == 0 { continue }
-            for place in [false, true] {
-                let names = if place { p.place_into } else { p.into }
-                let word: []u8 = if place { "&into" } else { "into" }
-                for n in names {
-                    if n.text.len == 0 { continue }
-                    if place and not p.mutable {
-                        errorf{ &c, at = n.span, msg = @fmt("`{} &into {}`: `{}` is read-only, and its argument is the function's own copy, whose place no function keeps; `{} into {}` says it keeps the argument", p.name.text, n.text, p.name.text, p.name.text, n.text) }
-                        continue
-                    }
-                    // `into captures`: in what a value of the function type captures (§5), unless
-                    // a field is named so.
-                    if slice::eq_bytes{ a = n.text, b = "captures" } and types::find_field{ fields, name = n.text } == null {
-                        if decl {
-                            errorf{ &c, at = n.span, msg = @fmt("`{} {} captures`: only a function type's value captures what a bind gives; a fn keeps a field in another of its fields, `{} {}` that field", p.name.text, word, p.name.text, word) }
-                            continue
-                        }
-                        try! list::push{ list = &out, item = types::Keep{ arg = p.name.text, into = "captures", place, captures = true, .. } }
-                        continue
-                    }
-                    let g = types::find_field{ fields, name = n.text } ifnull {
-                        errorf{ &c, at = n.span, msg = @fmt("`{} {}`: the function has no field `{}`", word, n.text, n.text) }
-                        continue
-                    }
-                    // A `mut` field's place kept in itself is an effect as any (`&into x`); what it
-                    // holds, stored back in it, is no keep.
-                    if not place and slice::eq_bytes{ a = n.text, b = p.name.text } {
-                        errorf{ &c, at = n.span, msg = @fmt("`{} into {}`: a field isn't kept in itself", p.name.text, n.text) }
-                        continue
-                    }
-                    let mut seen = new_set{ c }
-                    if not g.mutable and not reaches_ptr_place{ &c, t = g.ty, &seen } {
-                        errorf{ &c, at = n.span, msg = @fmt("`{} {}`: `{}` is read-only, of type {}, which reaches no `*mut` or `[]mut` that can hold a pointer, so nothing can be kept in it", word, n.text, n.text, tstr{ c, t = g.ty }.bytes) }
-                        continue
-                    }
-                    try! list::push{ list = &out, item = types::Keep{ arg = p.name.text, into = n.text, place, .. } }
-                }
-            }
-        }
-        for n in captures {
-            if n.text.len == 0 { continue }
-            let g = types::find_field{ fields, name = n.text } ifnull {
-                errorf{ &c, at = n.span, msg = @fmt("`captures into {}`: the function type has no field `{}`", n.text, n.text) }
-                continue
-            }
-            if not g.mutable {
-                errorf{ &c, at = n.span, msg = @fmt("`captures into {}`: `{}` is read-only; a value keeps what it captures only in the places of the type's `mut` fields, or where they point: `mut {}: {}`", n.text, n.text, n.text, tstr{ c, t = g.ty }.bytes) }
-                continue
-            }
-            try! list::push{ list = &out, item = types::Keep{ arg = "", into = n.text, captures = true, .. } }
-        }
-        return list::items{ list = out }
-    }
-
     // The fields of a context, `{ mut name: T, ... }`, of a function or a function type.
     // lit: the fields are a `#comptime` fn's, which alone may be an `intlit` or a `floatlit`.
     fn context { mut c: Checker, params: []syntax::Param, sc: Scope, lit: bool } -> []types::Field {
@@ -2150,14 +1790,7 @@ namespace check {
             if lit { c.lit_at = f.ty.span }
             let t = rtype{ &c, te = f.ty, sc, allow_bound = not f.mutable }
             c.lit_at = null
-            // `alone`: an exclusive access to a shared type's place (§15, Tasks). A `mut` field of
-            // a type that holds one is exclusive already.
-            if let at = f.alone {
-                if not f.mutable or not marked_shared{ c, t } {
-                    errorf{ &c, at, msg = @fmt("`alone` applies only to a `mut` field of a shared type, an exclusive access to its place: `mut {}: S alone`, where `S` is a `#shared` struct", f.name.text) }
-                }
-            }
-            push{ xs = &out, n = types::Field{ name = f.name.text, mutable = f.mutable, ty = t, alone = f.alone != null } }
+            push{ xs = &out, n = types::Field{ name = f.name.text, mutable = f.mutable, ty = t } }
         }
         return list::items{ list = out }
     }

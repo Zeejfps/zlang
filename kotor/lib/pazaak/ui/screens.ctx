@@ -56,7 +56,7 @@ namespace pazaak {
         m: Match,
         imgs: [7]gui::Img,
         sounds: [8]alloc::Bytes,
-        mixer: ?*mut mix::Mixer,
+        mixer: ?mix::Shared,
         drawn: u64,                     // a signature of the game panel as last drawn
         done: bool,
         result: Result,
@@ -166,7 +166,7 @@ namespace pazaak {
     // Opens the visit: the side-deck screen, with the wager question over it when there is a
     // stake. `owned` counts the player's cards by id, `side_deck` is the deck chosen last time.
     fn begin {
-        mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, mixer: ?*mut mix::Mixer, params: Params,
+        mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, mixer: ?mix::Shared, params: Params,
         owned: [18]i32, side_deck: [10]i32,
     } -> !Session {
         let none = gui::Img{ .. }

@@ -39,9 +39,10 @@ namespace store_tests {
         let log: []u8 = "{\"n\":1,\"time\":5,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"one\"}}\n{\"n\":2,\"time\":6,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"two\"}}\n{\"n\":3,\"time\":7,\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":1}}\n"
         _ = try std::fs::write_all{ &fs, path = events, bytes = log }
 
-        let mut hub = std::sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
-        defer std::sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        try std::sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data, _ } }
+        let hub = try std::sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer std::sync::free{ guarded = hub }
+        defer std::sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        try std::sync::with{ guarded = hub, run = store::load{ &threads, &fs, &mem, data, _ } }
         let text = try std::fs::read_all{ &fs, heap = &h, realloc = std::heap::alloc, path = events }
         @expect(&t, agent_tests::contains{ text, part = "{\"n\":4,\"time\":7,\"agent\":1,\"event\":{\"type\":\"turn_ended\",\"turn\":1,\"end\":\"interrupted\"" })
         @expect(&t, agent_tests::contains{ text, part = "{\"n\":5,\"time\":7,\"agent\":1,\"event\":{\"type\":\"message_removed\",\"message\":2}}" })
@@ -80,17 +81,18 @@ namespace store_tests {
         let mut jb = std::utf8::builder{ realloc = std::heap::alloc, heap = &h }
         try std::utf8::push_fmt{ b = &jb, text = @fmt("{{\"projects\":[{{\"id\":1,\"repo\":\"/r\",\"slot\":\"{}\"}},{{\"id\":2,\"repo\":\"/s\",\"slot\":\"{}\"}},{{\"id\":3,\"repo\":\"/t\",\"slots\":[{{\"n\":1,\"path\":\"{}\",\"thread\":4}},{{\"n\":2,\"path\":\"/t-pool/2\",\"thread\":9}}]}}]}}\n", one, other, third) }
         _ = try std::fs::write_all{ &fs, path = std::utf8::view{ b = sb }.bytes, bytes = std::utf8::view{ b = jb }.bytes }
-        let mut hub = std::sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
-        defer std::sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        try std::sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data, _ } }
-        @expect(&t, std::sync::with{ guarded = &hub, run = slot_tests::slot_state{ project = 1, n = 1, _ } } == proto::SlotState::busy)
-        @expect(&t, std::sync::with{ guarded = &hub, run = holder_of{ project = 1, n = 1, _ } } == 2)
-        @expect(&t, std::sync::with{ guarded = &hub, run = slot_tests::is_archived{ thread = 1, _ } })
-        @expect(&t, not std::sync::with{ guarded = &hub, run = slot_tests::is_archived{ thread = 2, _ } })
-        @expect(&t, std::sync::with{ guarded = &hub, run = slot_tests::slot_state{ project = 2, n = 1, _ } } == null)
-        @expect(&t, std::sync::with{ guarded = &hub, run = slot_tests::slot_state{ project = 3, n = 1, _ } } == proto::SlotState::free)
-        @expect(&t, std::sync::with{ guarded = &hub, run = slot_tests::slot_state{ project = 3, n = 2, _ } } == proto::SlotState::free)
-        @expect(&t, std::sync::with{ guarded = &hub, run = hub::take_id{ _ } } == 10)
+        let hub = try std::sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer std::sync::free{ guarded = hub }
+        defer std::sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        try std::sync::with{ guarded = hub, run = store::load{ &threads, &fs, &mem, data, _ } }
+        @expect(&t, std::sync::with{ guarded = hub, run = slot_tests::slot_state{ project = 1, n = 1, _ } } == proto::SlotState::busy)
+        @expect(&t, std::sync::with{ guarded = hub, run = holder_of{ project = 1, n = 1, _ } } == 2)
+        @expect(&t, std::sync::with{ guarded = hub, run = slot_tests::is_archived{ thread = 1, _ } })
+        @expect(&t, not std::sync::with{ guarded = hub, run = slot_tests::is_archived{ thread = 2, _ } })
+        @expect(&t, std::sync::with{ guarded = hub, run = slot_tests::slot_state{ project = 2, n = 1, _ } } == null)
+        @expect(&t, std::sync::with{ guarded = hub, run = slot_tests::slot_state{ project = 3, n = 1, _ } } == proto::SlotState::free)
+        @expect(&t, std::sync::with{ guarded = hub, run = slot_tests::slot_state{ project = 3, n = 2, _ } } == proto::SlotState::free)
+        @expect(&t, std::sync::with{ guarded = hub, run = hub::take_id{ _ } } == 10)
     }
 
     fn holder_of { mut value: hub::Hub, project: u32, n: u32 } -> u64 {

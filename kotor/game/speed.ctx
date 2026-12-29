@@ -42,7 +42,7 @@ namespace speed {
     // them (a paused group renders nothing and stops at once). Voice-overs still play: conversations wait
     // for them. Not the default: with another voice mixing, a voice-over ends up to two ticks later than
     // alone (the mixer's MP3 voices seem to disturb each other), so a muted run's timings differ.
-    fn mute_unheard { mixer: *mut mix::Mixer, opts: options::Options } {
+    fn mute_unheard { mixer: mix::Shared, opts: options::Options } {
         if not opts.mute { return }
         mix::set_group_paused{ m = mixer, group = mix::Group::music, paused = true }
         mix::set_group_paused{ m = mixer, group = mix::Group::sfx, paused = true }
@@ -50,7 +50,7 @@ namespace speed {
     }
 
     // The mixer renders `seconds` of sound into the scratch buffer (no device: the sounds still run on).
-    fn mix_seconds { mixer: *mut mix::Mixer, silent: []mut i16, rate: u32, seconds: f32 } {
+    fn mix_seconds { mixer: mix::Shared, silent: []mut i16, rate: u32, seconds: f32 } {
         let mut left = @as(f32, rate) * seconds
         while left >= 1.0 {
             let frames = math::min{ a = left, b = 22050.0 }

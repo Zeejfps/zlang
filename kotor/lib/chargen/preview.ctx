@@ -119,7 +119,7 @@ namespace preview3d {
     }
 
     // The preview, in a block of heap's of its own, where it is built and stays: the creature's
-    // parts keep the address of its arena, a field of it (spec §14, Escape check, rule 4).
+    // parts keep the address of its arena, a field of it (spec §14, Addresses of locals).
     fn place { mut dev: gpu::Device, scene: Preview, heap: *mut heap::Heap } -> !*mut Preview {
         let p = alloc::new(Preview, heap::Heap){ realloc = heap::alloc, heap, value = scene } iferr err{ error } {
             let mut lost = scene

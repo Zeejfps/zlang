@@ -219,7 +219,7 @@ enum Mode: u8 { decls, ir, build, interp, units, check, where, api, fix }
 fn declarations { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, args: Args, mode: Mode } -> i32 {
     let first: usize = if mode == Mode::build { 2 } else { 1 }
     // The lists of what the arguments name are on pages, not the stack: the program's files
-    // and modules keep their paths (spec §14, Escape check, `into`).
+    // and modules keep their paths.
     let listed = mem::reserve{ &mem, size = 1048576 } ifnull {
         io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
         return 1
@@ -337,10 +337,8 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         return 1
     }
     try! list::push{ list = &found.regions, item = pages }
-    // The arena's state, and diags, in pages rather than locals: the Checker holds both, and
-    // what lower::program and report::resolve return may hold what it holds (spec §14, Escape
-    // check, rule 2: their summaries don't tell its parts apart), which as locals' addresses
-    // would hold the program and the entries to this frame (drive::arena_in).
+    // The arena's state, and diags, in pages rather than locals: the entries that this fn gives
+    // its caller hold both (drive::arena_in).
     let heap = drive::arena_in{ pages } ifnull {
         io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
         return 1
@@ -474,7 +472,10 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         }
         if diags.errors == 0 and mode == Mode::units {
             let p = lower::program{ &c }
-            made = emit::units{ heap, p, size, copy }
+            // A program compiled with std's checking half is checked (drive.ctx, CHECKED_ON).
+            let mut checked = false
+            for path in paths { if drive::ends_with{ s = path, suffix = drive::CHECKED_ON } { checked = true } }
+            made = emit::units{ heap, p, size, copy, checked }
             links = p.links
             return 0
         }
@@ -684,27 +685,23 @@ fn parse_files { mut mem: Mem, mut proc: Proc, mut threads: Threads, mut heap: a
         at = end
     }
     let cs = list::items{ list = chunks }
-    let mut group: task::Group
-    for i in 0..cs.len {
-        task::start_in{ &threads, group = &group, run = parse_chunk{ &mem, chunk = &cs[i], _ } }
-    }
-    task::wait_all{ &threads, group = &group } iferr { return null }
+    task::each{ &threads, items = cs, run = parse_chunk{ &mem, _ } } iferr { return null }
     return done
 }
 
 // A chunk's files, one after another, in an arena of the chunk's own.
-fn parse_chunk { mut mem: Mem, chunk: *mut Chunk } -> ! {
-    let pages = mem::reserve{ &mem, size = 16777216 + chunk.size * 256 } ifnull { return alloc::out_of_memory }
-    chunk.heap = arena::new{ buf = pages }
+fn parse_chunk { mut mem: Mem, mut item: Chunk } -> ! {
+    let pages = mem::reserve{ &mem, size = 16777216 + item.size * 256 } ifnull { return alloc::out_of_memory }
+    item.heap = arena::new{ buf = pages }
     let mut i: usize = 0
-    while i < chunk.texts.len {
-        let text = chunk.texts[i]
-        let file = chunk.first + @as(u32, i)
-        let mut diags = diag::new{ heap = &chunk.heap }
-        let lexed = lexer::lex{ text, file, heap = &chunk.heap, &diags }
-        let tree = parser::parse{ text, file, tokens = lexed.tokens, api = parser::is_api{ path = chunk.names[i] }, heap = &chunk.heap, &diags }
-        let lines = source::line_starts{ text, heap = &chunk.heap }
-        chunk.done[i] = Parsed{ tree, lines, diags = diag::items{ diags } }
+    while i < item.texts.len {
+        let text = item.texts[i]
+        let file = item.first + @as(u32, i)
+        let mut diags = diag::new{ heap = &item.heap }
+        let lexed = lexer::lex{ text, file, heap = &item.heap, &diags }
+        let tree = parser::parse{ text, file, tokens = lexed.tokens, api = parser::is_api{ path = item.names[i] }, heap = &item.heap, &diags }
+        let lines = source::line_starts{ text, heap = &item.heap }
+        item.done[i] = Parsed{ tree, lines, diags = diag::items{ diags } }
         i = i + 1
     }
 }

@@ -214,7 +214,7 @@ namespace mcp {
 
     // The oldest call not taken, copied into `heap`, the app's from then on (free_call); null
     // where there is none.
-    fn take_call { mut value: Hub, mut heap: heap::Heap } -> !?Call {
+    fn take_call { mut value: Hub, mut heap: heap::Heap } -> !?sync::Owned(Call) {
         for &w in list::items{ list = value.waiting } {
             if w.taken { continue }
             let tool = try copy_into{ &heap, text = w.tool }
@@ -223,7 +223,7 @@ namespace mcp {
                 return error
             }
             w.taken = true
-            return Call{ id = w.id, caller = w.caller, tool, arguments }
+            return sync::own{ value = Call{ id = w.id, caller = w.caller, tool, arguments } }
         }
         return null
     }
@@ -254,19 +254,19 @@ namespace mcp {
     // Takes every call waiting and answers each with `handle`, run outside the lock: its text
     // into `text`, and whether it failed. A `handle` that fails is the call's failure, its text
     // the error's name. How many calls it answered.
-    fn answer_calls { mut hub: sync::Guarded(Hub), mut mem: Mem, handle: &fn{ caller: u64, tool: []u8, arguments: []u8, mut text: utf8::Builder(heap::Heap) } -> !bool } -> usize {
+    fn answer_calls { hub: sync::Guarded(Hub), mut mem: Mem, handle: &fn{ caller: u64, tool: []u8, arguments: []u8, mut text: utf8::Builder(heap::Heap) } -> !bool } -> usize {
         let mut h = heap::new{ &mem }
         let mut n: usize = 0
         while true {
-            let took = sync::with{ guarded = &hub, run = take_call{ heap = &h, _ } } iferr { break }
-            let call = took ifnull { break }
+            let took = sync::with{ guarded = hub, run = take_call{ heap = &h, _ } } iferr { break }
+            let call = sync::take{ owned = took ifnull { break } }
             let mut text = utf8::builder{ realloc = heap::alloc, heap = &h }
             let failed = handle{ caller = call.caller, tool = call.tool, arguments = call.arguments, &text } iferr err{ error } {
                 utf8::clear{ b = &text }
                 utf8::push_fmt{ b = &text, text = @fmt("the tool couldn't run: {}", error) } iferr {}
                 true
             }
-            _ = sync::with{ guarded = &hub, run = answer{ id = call.id, text = utf8::view{ b = text }.bytes, failed, _ } }
+            _ = sync::with{ guarded = hub, run = answer{ id = call.id, text = utf8::view{ b = text }.bytes, failed, _ } }
             utf8::free{ b = &text }
             free_call{ &mem, call }
             n = n + 1
@@ -300,16 +300,16 @@ namespace mcp {
 
     // Call `id`'s answer, its text copied into `heap`, the caller's; a call that is gone, a
     // failure.
-    fn take_answer { mut value: Hub, id: u64, mut heap: heap::Heap } -> !Answer {
+    fn take_answer { mut value: Hub, id: u64, mut heap: heap::Heap } -> !sync::Owned(Answer) {
         for w in list::items{ list = value.waiting } {
-            if w.id == id { return Answer{ failed = w.failed, text = try copy_into{ &heap, text = w.text } } }
+            if w.id == id { return sync::own{ value = Answer{ failed = w.failed, text = try copy_into{ &heap, text = w.text } } } }
         }
-        return Answer{ failed = true, text = slice::empty(u8){} }
+        return sync::own{ value = Answer{ failed = true, text = slice::empty(u8){} } }
     }
 
     // Waits for call `id`'s answer: take_answer's.
-    fn wait_answer { mut threads: Threads, mut hub: sync::Guarded(Hub), id: u64, mut heap: heap::Heap } -> !Answer {
-        return try sync::when{ &threads, guarded = &hub, ready = is_answered{ id, _ }, run = take_answer{ id, &heap, _ } }
+    fn wait_answer { mut threads: Threads, hub: sync::Guarded(Hub), id: u64, mut heap: heap::Heap } -> !Answer {
+        return sync::take{ owned = try sync::when{ &threads, guarded = hub, ready = is_answered{ id, _ }, run = take_answer{ id, &heap, _ } } }
     }
 
     // Call `id` is gone from the Hub, with what it still holds.
@@ -464,7 +464,7 @@ namespace mcp {
 
     // Takes `listener`'s connections until cancelled, which cancels them and closes the
     // listener. `wake` is called when a call waits for the app.
-    fn serve { mut net: Net, mut threads: Threads, mut mem: Mem, mut hub: sync::Guarded(Hub), listener: net::Listener, options: Options, wake: &thread fn{} } -> ! {
+    fn serve { mut net: Net, mut threads: Threads, mut mem: Mem, hub: sync::Guarded(Hub), listener: net::Listener, options: Options, wake: &thread fn{} } -> ! {
         defer net::close_listener{ &net, listener }
         let mut conns = task::Group{ failures = task::Failures::keep, .. }
         defer task::cancel_all{ &threads, group = &conns }
@@ -478,33 +478,33 @@ namespace mcp {
                 }
                 return error
             }
-            if not sync::with{ guarded = &hub, run = begin_connection{ most = options.connections_most, _ } } {
+            if not sync::with{ guarded = hub, run = begin_connection{ most = options.connections_most, _ } } {
                 net::close{ &net, socket }
                 continue
             }
-            task::start_concurrent_in{ &threads, group = &conns, run = connection{ &net, &threads, &mem, &hub, socket, options, wake, _ } } iferr {
-                sync::with{ guarded = &hub, run = end_connection{ _ } }
+            task::start_concurrent_in{ &threads, group = &conns, run = connection{ &net, &threads, &mem, hub, socket, options, wake, _ } } iferr {
+                sync::with{ guarded = hub, run = end_connection{ _ } }
                 net::close{ &net, socket }
             }
         }
     }
 
-    fn connection { mut net: Net, mut threads: Threads, mut mem: Mem, mut hub: sync::Guarded(Hub), socket: net::Socket, options: Options, wake: &thread fn{} } -> ! {
+    fn connection { mut net: Net, mut threads: Threads, mut mem: Mem, hub: sync::Guarded(Hub), socket: net::Socket, options: Options, wake: &thread fn{} } -> ! {
         defer net::close{ &net, socket }
-        defer sync::with{ guarded = &hub, run = end_connection{ _ } }
+        defer sync::with{ guarded = hub, run = end_connection{ _ } }
         let mut buffer: [16384]u8
         let mut fields: [100]http::Header
         let mut headers = fields[..]
         let mut conn = http::open{ stream = http::Stream::plain{ socket }, buffer = buffer[..] }
-        _ = try http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = route{ &threads, &mem, &hub, options, wake, _ } }
+        _ = try http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = route{ &threads, &mem, hub, options, wake, _ } }
     }
 
     // A request: to PATH, the tools'; anything else 404, and the connection closes.
-    fn route { mut threads: Threads, mut mem: Mem, mut hub: sync::Guarded(Hub), options: Options, wake: &thread fn{}, mut net: Net, exchange: http::Exchange } -> ! {
+    fn route { mut threads: Threads, mut mem: Mem, hub: sync::Guarded(Hub), options: Options, wake: &thread fn{}, mut net: Net, exchange: http::Exchange } -> ! {
         if not is_path{ target = exchange.request.target } {
             return http::send_response{ &net, conn = exchange.conn, status = 404, headers = [], body = http::Body::bytes{ bytes = "zultree: the tools are at /mcp\n" }, close = true }
         }
-        return try respond{ &threads, &mem, &hub, options, wake, &net, exchange }
+        return try respond{ &threads, &mem, hub, options, wake, &net, exchange }
     }
 
     // Whether a request's target is the MCP server's.
@@ -559,7 +559,7 @@ namespace mcp {
     }
 
     // Answers a request to PATH, as the header says.
-    fn respond { mut threads: Threads, mut mem: Mem, mut hub: sync::Guarded(Hub), options: Options, wake: &thread fn{}, mut net: Net, exchange: http::Exchange } -> ! {
+    fn respond { mut threads: Threads, mut mem: Mem, hub: sync::Guarded(Hub), options: Options, wake: &thread fn{}, mut net: Net, exchange: http::Exchange } -> ! {
         let request = exchange.request
         // A Host this server isn't (DNS rebinding's), refused.
         let host = http::find_header{ headers = request.headers, name = "host" } ifnull ""
@@ -570,7 +570,7 @@ namespace mcp {
         let auth = http::find_header{ headers = request.headers, name = "authorization" } ifnull ""
         let prefix: []u8 = "Bearer "
         let token: []u8 = if auth.len > prefix.len and is_bearer{ auth } { auth[prefix.len..] } else { "" }
-        let found = sync::with{ guarded = &hub, run = find_caller{ token, _ } }
+        let found = sync::with{ guarded = hub, run = find_caller{ token, _ } }
         let caller = found ifnull {
             thread::sleep{ &threads, nanoseconds = options.wrong_token_ns }
             return refuse_error{ &net, exchange, status = 401, code = INVALID_REQUEST, message = "a token of zultree's is needed: Authorization: Bearer TOKEN" }
@@ -578,7 +578,7 @@ namespace mcp {
         let session = http::find_header{ headers = request.headers, name = "mcp-session-id" }
         if request.method == "DELETE" {
             let id = session ifnull { return respond_error{ &net, exchange, status = 400, id = null, code = NO_SESSION, message = "no Mcp-Session-Id" } }
-            if not sync::with{ guarded = &hub, run = end_session{ id, caller, _ } } { return respond_error{ &net, exchange, status = 404, id = null, code = NO_SESSION, message = "no such session" } }
+            if not sync::with{ guarded = hub, run = end_session{ id, caller, _ } } { return respond_error{ &net, exchange, status = 404, id = null, code = NO_SESSION, message = "no such session" } }
             return http::respond{ &net, exchange, status = 200, headers = [], body = "" }
         }
         if request.method != "POST" {
@@ -586,10 +586,10 @@ namespace mcp {
             return http::respond{ &net, exchange, status = 405, headers = allow[..], body = "" }
         }
         // At most CALLS_MOST of a caller's requests at once.
-        if not sync::with{ guarded = &hub, run = begin_call{ caller, _ } } {
+        if not sync::with{ guarded = hub, run = begin_call{ caller, _ } } {
             return respond_error{ &net, exchange, status = 429, id = null, code = INVALID_REQUEST, message = "too many requests of yours at once" }
         }
-        defer sync::with{ guarded = &hub, run = end_call{ caller, _ } }
+        defer sync::with{ guarded = hub, run = end_call{ caller, _ } }
         // The body, as long as it says it is (at most BODY_MOST), read within BODY_NS.
         if request.framing is length{ n } {
             if n > BODY_MOST { return respond_error{ &net, exchange, status = 413, id = null, code = INVALID_REQUEST, message = "the request is too long" } }
@@ -602,7 +602,7 @@ namespace mcp {
         }
         if not read { return respond_error{ &net, exchange, status = 413, id = null, code = INVALID_REQUEST, message = "the request is too long" } }
         let version = http::find_header{ headers = request.headers, name = "mcp-protocol-version" }
-        return try post{ &threads, &mem, &hub, options, wake, &net, exchange, caller, session, version, text = list::items{ list = body } }
+        return try post{ &threads, &mem, hub, options, wake, &net, exchange, caller, session, version, text = list::items{ list = body } }
     }
 
     // A request's body into `body`: whether it was at most BODY_MOST bytes (else it stops there).
@@ -691,7 +691,7 @@ namespace mcp {
     }
 
     // A POST's JSON-RPC message, `text`, from `caller`, as the header says.
-    fn post { mut threads: Threads, mut mem: Mem, mut hub: sync::Guarded(Hub), options: Options, wake: &thread fn{}, mut net: Net, exchange: http::Exchange, caller: u64, session: ?[]u8, version: ?[]u8, text: []u8 } -> ! {
+    fn post { mut threads: Threads, mut mem: Mem, hub: sync::Guarded(Hub), options: Options, wake: &thread fn{}, mut net: Net, exchange: http::Exchange, caller: u64, session: ?[]u8, version: ?[]u8, text: []u8 } -> ! {
         let pages = mem::reserve{ &mem, size = BODY_MOST * 4 } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages }
         let mut scratch = arena::new{ buf = pages }
@@ -722,12 +722,12 @@ namespace mcp {
         }
         if not is_good_id{ id } { return respond_error{ &net, exchange, status = 400, id = null, code = INVALID_REQUEST, message = "an id is a string or an integer" } }
         if method == "initialize" {
-            return try initialize{ &hub, &mem, &net, exchange, caller, id, params = message.params, &scratch }
+            return try initialize{ hub, &mem, &net, exchange, caller, id, params = message.params, &scratch }
         }
         let known = method == "ping" or method == "tools/list" or method == "tools/call"
         if not known { return respond_error{ &net, exchange, status = 200, id, code = NO_METHOD, message = "no such method" } }
         let given = session ifnull { return respond_error{ &net, exchange, status = 400, id, code = NO_SESSION, message = "no Mcp-Session-Id: initialize first" } }
-        let s = sync::with{ guarded = &hub, run = find_session{ id = given, caller, _ } } ifnull {
+        let s = sync::with{ guarded = hub, run = find_session{ id = given, caller, _ } } ifnull {
             return respond_error{ &net, exchange, status = 404, id, code = NO_SESSION, message = "no such session: initialize again" }
         }
         if let v = version {
@@ -742,18 +742,18 @@ namespace mcp {
             try json::end_object{ &writer }
         } else if method == "tools/list" {
             try begin_result{ &writer, id }
-            try sync::with{ guarded = &hub, run = write_tools{ &writer, _ } }
+            try sync::with{ guarded = hub, run = write_tools{ &writer, _ } }
         } else {
             let raw = message.params ifnull { return respond_error{ &net, exchange, status = 200, id, code = INVALID_PARAMS, message = "tools/call takes params" } }
             let mut pr = json::Reader{ input = raw.text, .. }
             let params = read_call_params{ reader = &pr, heap = &scratch, realloc = arena::alloc } iferr {
                 return respond_error{ &net, exchange, status = 200, id, code = INVALID_PARAMS, message = "tools/call's params are a tool's name and its arguments" }
             }
-            if not sync::with{ guarded = &hub, run = has_tool{ name = params.name, _ } } {
+            if not sync::with{ guarded = hub, run = has_tool{ name = params.name, _ } } {
                 return respond_error{ &net, exchange, status = 200, id, code = INVALID_PARAMS, message = "no such tool" }
             }
             let arguments: []u8 = if let a = params.arguments { a.text } else { "{}" }
-            let got = call_app{ &threads, &hub, options, wake, caller, tool = params.name, arguments, heap = &h } iferr err{ error } {
+            let got = call_app{ &threads, hub, options, wake, caller, tool = params.name, arguments, heap = &h } iferr err{ error } {
                 if error is task::deadline_passed { return respond_error{ &net, exchange, status = 200, id, code = INTERNAL_ERROR, message = "zultree didn't answer in time" } }
                 return error
             }
@@ -805,16 +805,16 @@ namespace mcp {
     // Puts the call in the Hub, wakes the app, and waits for its answer within
     // Options.answer_ns (task::deadline_passed past it), its text copied into `heap`. The call is gone from the Hub after,
     // whatever came.
-    fn call_app { mut threads: Threads, mut hub: sync::Guarded(Hub), options: Options, wake: &thread fn{}, caller: u64, tool: []u8, arguments: []u8, mut heap: heap::Heap } -> !Answer {
-        let call = try sync::with{ guarded = &hub, run = add_waiting{ caller, tool, arguments, _ } }
-        defer sync::with{ guarded = &hub, run = drop_waiting{ id = call, _ } }
+    fn call_app { mut threads: Threads, hub: sync::Guarded(Hub), options: Options, wake: &thread fn{}, caller: u64, tool: []u8, arguments: []u8, mut heap: heap::Heap } -> !Answer {
+        let call = try sync::with{ guarded = hub, run = add_waiting{ caller, tool, arguments, _ } }
+        defer sync::with{ guarded = hub, run = drop_waiting{ id = call, _ } }
         wake{}
-        return try task::run_within{ cancel = &threads, nanoseconds = options.answer_ns, run = wait_answer{ &threads, &hub, id = call, &heap, _ } }
+        return try task::run_within{ cancel = &threads, nanoseconds = options.answer_ns, run = wait_answer{ &threads, hub, id = call, &heap, _ } }
     }
 
     // `initialize`: a new session, at the client's protocol version where the server speaks it,
     // else its newest.
-    fn initialize { mut hub: sync::Guarded(Hub), mut mem: Mem, mut net: Net, exchange: http::Exchange, caller: u64, id: json::Raw, params: ?json::Raw, mut scratch: arena::Arena } -> ! {
+    fn initialize { hub: sync::Guarded(Hub), mut mem: Mem, mut net: Net, exchange: http::Exchange, caller: u64, id: json::Raw, params: ?json::Raw, mut scratch: arena::Arena } -> ! {
         // Its params name the client's protocol version, or it is refused.
         let raw = params ifnull { return respond_error{ &net, exchange, status = 200, id, code = INVALID_PARAMS, message = "initialize takes params with a protocolVersion" } }
         let mut pr = json::Reader{ input = raw.text, .. }
@@ -824,12 +824,12 @@ namespace mcp {
         let asked = read.protocolVersion
         let mut version: []u8 = VERSIONS[0]
         for v in VERSIONS { if v == asked { version = v } }
-        let session = try sync::with{ guarded = &hub, run = add_session{ caller, version, _ } }
+        let session = try sync::with{ guarded = hub, run = add_session{ caller, version, _ } }
         let mut h = heap::new{ &mem }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
         try begin_result{ &writer, id }
-        try sync::with{ guarded = &hub, run = write_initialized{ &writer, version, _ } }
+        try sync::with{ guarded = hub, run = write_initialized{ &writer, version, _ } }
         try json::end_object{ &writer }
         let headers: [2]http::Header = [http::Header{ name = "Content-Type", value = "application/json" }, http::Header{ name = "Mcp-Session-Id", value = session[..] }]
         try http::respond{ &net, exchange, status = 200, headers = headers[..], body = json::view{ writer } }

@@ -784,40 +784,34 @@ namespace eval {
             dcall{ callee, args, pos } => { return try dcall{ &m, t = x.ty, callee = callee.*, args, pos } }
             bind{ callee, args } => {
                 let c = code{ &m, key = Key{ kind = 2, a = callee, b = @addr(args.ptr) }, c = Code::bound{ callee, args } }
-                return try record_of{ &m, t = x.ty, c, inner = 0, start = 8, args, sized = false }
+                return try record_of{ &m, t = x.ty, c, inner = 0, start = 8, args }
             }
-            tbind{ callee, args, name } => {
-                let c = code{ &m, key = Key{ kind = 2, a = callee, b = @addr(args.ptr) }, c = Code::tbound{ callee, args } }
-                let r = try record_of{ &m, t = x.ty, c, inner = 0, start = 32, args, sized = true }
-                // its task fn's name, a []u8 of static bytes, after the size
-                let rec = try load{ &m, a = r, n = 8 }
-                try store{ &m, a = rec + 16, n = 8, v = try literal{ &m, bytes = name } }
-                try store{ &m, a = rec + 24, n = 8, v = name.len }
-                return r
-            }
-            rsize{ e } => {
-                let rec = try scalar{ &m, x = e.* }
+            // Records are never freed here (record_of), so a copy is an adapter of the same type:
+            // its code, then the function value.
+            rsize => {
                 let r = try temp{ &m, t = x.ty }
-                try store{ &m, a = r, n = 8, v = try load{ &m, a = rec + 8, n = 8 } }
+                try store{ &m, a = r, n = 8, v = 16 }
                 return r
             }
             rcopy{ e, into } => {
-                let rec = try scalar{ &m, x = e.* }
+                let v = try scalar{ &m, x = e.* }
                 let s = try value{ &m, x = into.* }
-                let p = try load{ &m, a = s, n = 8 }
-                let len = try load{ &m, a = s + 8, n = 8 }
-                let n = try load{ &m, a = rec + 8, n = 8 }
-                if len < n {
+                if try load{ &m, a = s + 8, n = 8 } < 16 {
                     fail{ &m, msg = "@record_copy into fewer bytes than the record has" }
                     return halt
                 }
-                try copy{ &m, dst = p, src = rec, n }
+                let p = try load{ &m, a = s, n = 8 }
+                try store{ &m, a = p, n = 8, v = code{ &m, key = Key{ kind = 4, a = @as(u64, e.ty), b = 0 }, c = Code::adapter{ from = e.ty } } }
+                try store{ &m, a = p + 8, n = 8, v }
                 return try temp{ &m, t = x.ty }
             }
+            sent{ e } => { return try value{ &m, x = e.* } }
+            // One thread runs everything here, and what a task reads outlives it: nothing is copied.
+            carry => { return try temp{ &m, t = x.ty } }
             dbind{ callee, args } => {
                 let c = code{ &m, key = Key{ kind = 3, a = callee.ty, b = @addr(args.ptr) }, c = Code::dbound{ inner = callee.ty, args } }
                 let inner = try scalar{ &m, x = callee.* }
-                return try record_of{ &m, t = x.ty, c, inner, start = 16, args, sized = false }
+                return try record_of{ &m, t = x.ty, c, inner, start = 16, args }
             }
             fnref{ callee } => {
                 let r = try temp{ &m, t = x.ty }
@@ -1433,7 +1427,7 @@ namespace eval {
 
     // A bind's record, on the heap: its code, the inner function value if start is 16, then
     // the captured args, evaluated in order. Returns a temporary holding its address.
-    fn record_of { mut m: M, t: ir::TypeId, c: Addr, inner: Addr, start: u64, args: []ir::Arg, sized: bool } -> !Addr {
+    fn record_of { mut m: M, t: ir::TypeId, c: Addr, inner: Addr, start: u64, args: []ir::Arg } -> !Addr {
         let base = m.argv.len
         let mut end = start
         let mut i: usize = 0
@@ -1446,7 +1440,7 @@ namespace eval {
         }
         let rec = try heap_bytes{ &m, n = end }
         try store{ &m, a = rec, n = 8, v = c }
-        if sized { try store{ &m, a = rec + 8, n = 8, v = end } } else if start == 16 { try store{ &m, a = rec + 8, n = 8, v = inner } }
+        if start == 16 { try store{ &m, a = rec + 8, n = 8, v = inner } }
         let mut off = start
         for i in 0..args.len {
             let at_t = args[i].value.ty

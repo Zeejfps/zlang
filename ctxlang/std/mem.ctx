@@ -70,6 +70,7 @@ namespace std {
             if pages.len == 0 { return }
             if @addr(pages.ptr) % PAGE != 0 { @panic("mem::release: the memory doesn't start at a page, as a region from mem::pages or mem::reserve does") }
             if pages.len % PAGE != 0 { @panic("mem::release: the memory's length isn't a multiple of mem::PAGE, as a region's from mem::pages or mem::reserve is") }
+            if checked::ON { checked::end_arenas{ p = pages.ptr, size = pages.len } }
             if not os::release_pages{ &mem, p = pages.ptr, size = pages.len } {
                 @panic("mem::release: the system refused: the memory isn't a region from mem::pages or mem::reserve")
             }

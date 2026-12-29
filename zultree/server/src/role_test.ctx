@@ -355,7 +355,7 @@ namespace role_tests {
     // The next message about roles the connection is sent: its messages one after another.
     fn take_roles { mut value: hub::Hub, mut mem: Mem, conn: u64 } -> ![]u8 {
         while true {
-            let took = try conn::take_one{ &value, &mem, conn } ifnull { return roles_gone }
+            let took = sync::take{ owned = try conn::take_one{ &value, &mem, conn } ifnull { return roles_gone } }
             let text: []u8 = took.bytes
             if contains{ text, part = "\"type\":\"roles\"" } { return text }
             if text.len == 0 { return roles_gone }
@@ -368,7 +368,7 @@ namespace role_tests {
     // Every message the connection has waiting, taken.
     fn take_rest { mut value: hub::Hub, mut mem: Mem, conn: u64 } -> ! {
         while conn::has_work{ value, conn } {
-            let took = try conn::take_one{ &value, &mem, conn } ifnull { return }
+            let took = sync::take{ owned = try conn::take_one{ &value, &mem, conn } ifnull { return } }
             if took.bytes.len == 0 { return }
         }
     }
@@ -393,12 +393,12 @@ namespace role_tests {
     const BRIEF: []u8 = "Check READMEs for clarity.\n100% sure & <ok> | \"quoted\" ^caret !bang\nLast line."
 
     // A project (a git repo of its own, `repo`, its own slot) with a Claude thread 1 in it.
-    fn add_repo_thread { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), repo: []u8, data: []u8, id: u64, kind: proto::Agent, role: hub::RoleChoice } -> ! {
+    fn add_repo_thread { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), repo: []u8, data: []u8, id: u64, kind: proto::Agent, role: hub::RoleChoice } -> ! {
         let mut h = heap::new{ &mem }
         let dir = try slot_tests::join{ heap = &h, a = data, b = if id == 1 { "t1" } else if id == 2 { "t2" } else { "t3" } }
         try client::make_dirs{ &fs, dir }
-        try sync::with{ guarded = &hub, run = hub::add_new_thread{ &fs, &mem, id, project = 1, kind, mode = proto::Mode::full, model = "", effort = "", name = "", role, dir, cwd = repo, time = 0, parent = 0, host = 0, _ } }
-        sync::with{ guarded = &hub, run = set_next{ id, _ } }
+        try sync::with{ guarded = hub, run = hub::add_new_thread{ &fs, &mem, id, project = 1, kind, mode = proto::Mode::full, model = "", effort = "", name = "", role, dir, cwd = repo, time = 0, parent = 0, host = 0, _ } }
+        sync::with{ guarded = hub, run = set_next{ id, _ } }
     }
 
     fn set_next { mut value: hub::Hub, id: u64 } { value.next_id = @max(value.next_id, id + 1) }
@@ -464,32 +464,33 @@ namespace role_tests {
         let codex = try idle_tests::write_recording{ &t, &fs, b = &xb, &mem, name = "role_brief_codex", parts = [idle_tests::CODEX_OPENING, idle_tests::CODEX_STARTED, agents_tests::CODEX_TALK] }
         defer _ = fs::remove{ &fs, path = codex } iferr {}
 
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        _ = try sync::with{ guarded = &hub, run = hub::add_project{ repo, _ } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        _ = try sync::with{ guarded = hub, run = hub::add_project{ repo, _ } }
         let reviewer = role::Content{ name = "README reviewer", brief = BRIEF, agent = proto::Agent::codex, model = "haiku", effort = "", mode = proto::Mode::plan }
-        _ = try sync::with{ guarded = &hub, run = role::save{ &threads, &fs, &mem, data, project = 1, role = null, c = reviewer, by = proto::By::you, time = TIME, _ } }
+        _ = try sync::with{ guarded = hub, run = role::save{ &threads, &fs, &mem, data, project = 1, role = null, c = reviewer, by = proto::By::you, time = TIME, _ } }
         let coder = role::Content{ name = "Coder", brief = "Write the code.\nTwo lines.", agent = proto::Agent::codex, model = "", effort = "", mode = null }
-        _ = try sync::with{ guarded = &hub, run = role::save{ &threads, &fs, &mem, data, project = 1, role = null, c = coder, by = proto::By::you, time = TIME, _ } }
-        try add_repo_thread{ &t, &threads, &proc, &fs, &mem, &hub, repo, data, id = 1, kind = proto::Agent::claude, role = hub::RoleChoice{ .. } }
-        let coding = try sync::with{ guarded = &hub, run = pick_role{ pick = role::Pick::saved{ id = 2 }, _ } }
-        try add_repo_thread{ &t, &threads, &proc, &fs, &mem, &hub, repo, data, id = 2, kind = proto::Agent::codex, role = coding }
+        _ = try sync::with{ guarded = hub, run = role::save{ &threads, &fs, &mem, data, project = 1, role = null, c = coder, by = proto::By::you, time = TIME, _ } }
+        try add_repo_thread{ &t, &threads, &proc, &fs, &mem, hub, repo, data, id = 1, kind = proto::Agent::claude, role = hub::RoleChoice{ .. } }
+        let coding = try sync::with{ guarded = hub, run = pick_role{ pick = role::Pick::saved{ id = 2 }, _ } }
+        try add_repo_thread{ &t, &threads, &proc, &fs, &mem, hub, repo, data, id = 2, kind = proto::Agent::codex, role = coding }
         // Claude named by the request, the role's model and mode.
-        let two = try sync::with{ guarded = &hub, run = role::add_agent{ &fs, &mem, thread = 1, kind = proto::Agent::claude, mode = null, model = null, effort = null, name = "", pick = role::Pick::saved{ id = 1 }, time = 0, _ } }
+        let two = try sync::with{ guarded = hub, run = role::add_agent{ &fs, &mem, thread = 1, kind = proto::Agent::claude, mode = null, model = null, effort = null, name = "", pick = role::Pick::saved{ id = 1 }, time = 0, _ } }
         @require(&t, two == 2)
-        @expect(&t, sync::with{ guarded = &hub, run = is_agent{ thread = 1, agent = 2, kind = proto::Agent::claude, model = "haiku", mode = proto::Mode::plan, role = "README reviewer", id = 1, version = 1, _ } })
+        @expect(&t, sync::with{ guarded = hub, run = is_agent{ thread = 1, agent = 2, kind = proto::Agent::claude, model = "haiku", mode = proto::Mode::plan, role = "README reviewer", id = 1, version = 1, _ } })
         // A deleted role, or one that isn't there, or neither a program nor a role: refused.
-        @expect(&t, sync::with{ guarded = &hub, run = role::add_agent{ &fs, &mem, thread = 1, kind = null, mode = null, model = null, effort = null, name = "", pick = role::Pick::saved{ id = 9 }, time = 0, _ } } is role::no_role)
-        @expect(&t, sync::with{ guarded = &hub, run = role::add_agent{ &fs, &mem, thread = 1, kind = null, mode = null, model = null, effort = null, name = "", pick = role::Pick::none, time = 0, _ } } is role::no_program)
+        @expect(&t, sync::with{ guarded = hub, run = role::add_agent{ &fs, &mem, thread = 1, kind = null, mode = null, model = null, effort = null, name = "", pick = role::Pick::saved{ id = 9 }, time = 0, _ } } is role::no_role)
+        @expect(&t, sync::with{ guarded = hub, run = role::add_agent{ &fs, &mem, thread = 1, kind = null, mode = null, model = null, effort = null, name = "", pick = role::Pick::none, time = 0, _ } } is role::no_program)
 
         let claude_command: [2][]u8 = [program, claude]
         let codex_command: [2][]u8 = [program, codex]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = agents_tests::make_programs{ claude = claude_command[..], codex = codex_command[..], idle_ns = 600 * SECOND }, _ } }
-        try agents_tests::send_to{ &hub, &fs, &mem, thread = 1, agent = 2, text = "Look at README.md." }
-        try agents_tests::send_to{ &hub, &fs, &mem, thread = 2, agent = 1, text = "Write it." }
-        try agents_tests::wait_turns{ &threads, &hub, thread = 1, n = 1 }
-        try agents_tests::wait_turns{ &threads, &hub, thread = 2, n = 1 }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = agents_tests::make_programs{ claude = claude_command[..], codex = codex_command[..], idle_ns = 600 * SECOND }, _ } }
+        try agents_tests::send_to{ hub, &fs, &mem, thread = 1, agent = 2, text = "Look at README.md." }
+        try agents_tests::send_to{ hub, &fs, &mem, thread = 2, agent = 1, text = "Write it." }
+        try agents_tests::wait_turns{ &threads, hub, thread = 1, n = 1 }
+        try agents_tests::wait_turns{ &threads, hub, thread = 2, n = 1 }
         _ = task::cancel{ &threads, task = &agents }
 
         let t1 = try slot_tests::join{ heap = &h, a = data, b = "t1" }
@@ -507,27 +508,27 @@ namespace role_tests {
         let codex_err: []u8 = try idle_tests::read_file{ &fs, &mem, dir = t2, name = "stderr.log" }
         @expect(&t, contains{ text = idle_tests::line_of{ text = codex_err, part = "thread/start", k = 0 }, part = "\"developerInstructions\":\"Write the code.\\nTwo lines.\"" })
         // The log says which role and version.
-        let log: []u8 = try sync::with{ guarded = &hub, run = agent_tests::read_log{ &mem, thread = 1, _ } }
+        let log: []u8 = try sync::with{ guarded = hub, run = agent_tests::read_log{ &mem, thread = 1, _ } }
         @expect(&t, contains{ text = log, part = "\"type\":\"agent_added\",\"agent\":\"claude\",\"model\":\"haiku\",\"effort\":\"\",\"mode\":\"plan\",\"name\":\"\",\"role\":\"README reviewer\",\"role_id\":1,\"role_version\":1}" })
 
         // A new version: the agent keeps its own; switched to Codex, it takes the latest.
-        _ = try sync::with{ guarded = &hub, run = role::save{ &threads, &fs, &mem, data, project = 1, role = 1, c = role::Content{ name = "README reviewer", brief = "v2", agent = null, model = "", effort = "", mode = null }, by = proto::By::you, time = TIME, _ } }
-        @expect(&t, sync::with{ guarded = &hub, run = version_of{ thread = 1, agent = 2, _ } } == 1)
-        try sync::with{ guarded = &hub, run = hub::change_agent{ &fs, &mem, thread = 1, agent = 2, kind = proto::Agent::codex, model = null, effort = null, name = null, time = 0, _ } }
-        @expect(&t, sync::with{ guarded = &hub, run = version_of{ thread = 1, agent = 2, _ } } == 2)
-        let after: []u8 = try sync::with{ guarded = &hub, run = agent_tests::read_log{ &mem, thread = 1, _ } }
+        _ = try sync::with{ guarded = hub, run = role::save{ &threads, &fs, &mem, data, project = 1, role = 1, c = role::Content{ name = "README reviewer", brief = "v2", agent = null, model = "", effort = "", mode = null }, by = proto::By::you, time = TIME, _ } }
+        @expect(&t, sync::with{ guarded = hub, run = version_of{ thread = 1, agent = 2, _ } } == 1)
+        try sync::with{ guarded = hub, run = hub::change_agent{ &fs, &mem, thread = 1, agent = 2, kind = proto::Agent::codex, model = null, effort = null, name = null, time = 0, _ } }
+        @expect(&t, sync::with{ guarded = hub, run = version_of{ thread = 1, agent = 2, _ } } == 2)
+        let after: []u8 = try sync::with{ guarded = hub, run = agent_tests::read_log{ &mem, thread = 1, _ } }
         // In the switch's own event: the switch and the version go together, or neither.
         @expect(&t, contains{ text = after, part = "\"type\":\"agent_changed\",\"agent\":\"codex\",\"model\":\"\",\"effort\":\"\",\"name\":\"\",\"fresh\":true,\"role\":\"README reviewer\",\"role_id\":1,\"role_version\":2}" })
         @expect(&t, not contains{ text = after, part = "role_taken" })
         // Its process starts with the version it has.
-        let start = try sync::with{ guarded = &hub, run = agent::read_start{ &mem, thread = 1, agent = 2, url = "", _ } }
-        @expect(&t, (start.brief ifnull "") == "v2" and not start.role_lost)
-        agent::free_start{ heap = &h, start }
+        let held = sync::take{ owned = try sync::with{ guarded = hub, run = agent::read_start{ &mem, thread = 1, agent = 2, url = "", _ } } }
+        @expect(&t, (held.start.brief ifnull "") == "v2" and not held.start.role_lost)
+        agent::free_start{ heap = &h, held }
         // A version that isn't there (a damaged roles.json): none, and it says so.
-        sync::with{ guarded = &hub, run = set_version{ thread = 1, agent = 2, version = 99, _ } }
-        let lost = try sync::with{ guarded = &hub, run = agent::read_start{ &mem, thread = 1, agent = 2, url = "", _ } }
-        @expect(&t, lost.brief == null and lost.role_lost)
-        agent::free_start{ heap = &h, start = lost }
+        sync::with{ guarded = hub, run = set_version{ thread = 1, agent = 2, version = 99, _ } }
+        let lost = sync::take{ owned = try sync::with{ guarded = hub, run = agent::read_start{ &mem, thread = 1, agent = 2, url = "", _ } } }
+        @expect(&t, lost.start.brief == null and lost.start.role_lost)
+        agent::free_start{ heap = &h, held = lost }
     }
 
     fn set_version { mut value: hub::Hub, thread: u64, agent: u32, version: u64 } {
@@ -563,36 +564,37 @@ namespace role_tests {
         let claude = try idle_tests::write_recording{ &t, &fs, b = &cb, &mem, name = "role_new_claude", parts = [BRIEF_CLAUDE] }
         defer _ = fs::remove{ &fs, path = claude } iferr {}
 
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        _ = try sync::with{ guarded = &hub, run = hub::add_project{ repo, _ } }
-        let fresh = try sync::with{ guarded = &hub, run = pick_role{ pick = role::Pick::new{ text = "a reviewer who checks README files for clarity" }, _ } }
-        try add_repo_thread{ &t, &threads, &proc, &fs, &mem, &hub, repo, data, id = 1, kind = proto::Agent::claude, role = fresh }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        _ = try sync::with{ guarded = hub, run = hub::add_project{ repo, _ } }
+        let fresh = try sync::with{ guarded = hub, run = pick_role{ pick = role::Pick::new{ text = "a reviewer who checks README files for clarity" }, _ } }
+        try add_repo_thread{ &t, &threads, &proc, &fs, &mem, hub, repo, data, id = 1, kind = proto::Agent::claude, role = fresh }
         // A description with a line break, or none: refused.
-        @expect(&t, sync::with{ guarded = &hub, run = pick_role{ pick = role::Pick::new{ text = "two\nlines" }, _ } } is role::bad_role)
-        @expect(&t, sync::with{ guarded = &hub, run = pick_role{ pick = role::Pick::new{ text = "" }, _ } } is role::bad_role)
+        @expect(&t, sync::with{ guarded = hub, run = pick_role{ pick = role::Pick::new{ text = "two\nlines" }, _ } } is role::bad_role)
+        @expect(&t, sync::with{ guarded = hub, run = pick_role{ pick = role::Pick::new{ text = "" }, _ } } is role::bad_role)
 
         // A brief an earlier process had: a Claude without a brief has none.
         let stale = try slot_tests::join{ heap = &h, a = data, b = "t1/brief.md" }
         _ = try fs::write_all{ &fs, path = stale, bytes = "old instructions" }
         let command: [2][]u8 = [program, claude]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = agents_tests::make_programs{ claude = command[..], codex = command[..], idle_ns = 600 * SECOND }, _ } }
-        try agents_tests::send_to{ &hub, &fs, &mem, thread = 1, agent = 1, text = "Review README.md." }
-        try agents_tests::wait_turns{ &threads, &hub, thread = 1, n = 1 }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = agents_tests::make_programs{ claude = command[..], codex = command[..], idle_ns = 600 * SECOND }, _ } }
+        try agents_tests::send_to{ hub, &fs, &mem, thread = 1, agent = 1, text = "Review README.md." }
+        try agents_tests::wait_turns{ &threads, hub, thread = 1, n = 1 }
         // It saves its role with the tools: it has it now.
         let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
         defer utf8::free{ &b }
-        let saved = try mcp_tests::use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = proto::By::agent{ thread = 1, agent = 1 }, name = "save_role", arguments = "{\"name\":\"README reviewer\",\"brief\":\"Read it as a newcomer.\",\"agent\":\"claude\",\"model\":\"haiku\"}", &b }
+        let saved = try mcp_tests::use_tool{ &threads, &proc, &fs, &mem, &clock, hub, data, caller = proto::By::agent{ thread = 1, agent = 1 }, name = "save_role", arguments = "{\"name\":\"README reviewer\",\"brief\":\"Read it as a newcomer.\",\"agent\":\"claude\",\"model\":\"haiku\"}", &b }
         @expect(&t, not saved.failed and saved.text == "Saved role \"README reviewer\" (role 1), version 1. It is your role now: work from its brief.")
-        @expect(&t, sync::with{ guarded = &hub, run = is_agent{ thread = 1, agent = 1, kind = proto::Agent::claude, model = "", mode = proto::Mode::full, role = "README reviewer", id = 1, version = 1, _ } })
-        @expect(&t, not sync::with{ guarded = &hub, run = is_researching{ thread = 1, agent = 1, _ } })
+        @expect(&t, sync::with{ guarded = hub, run = is_agent{ thread = 1, agent = 1, kind = proto::Agent::claude, model = "", mode = proto::Mode::full, role = "README reviewer", id = 1, version = 1, _ } })
+        @expect(&t, not sync::with{ guarded = hub, run = is_researching{ thread = 1, agent = 1, _ } })
         @expect(&t, fs::size{ &fs, path = stale } is fs::not_found)
         // A second version: it keeps the first, and is told so.
-        let again = try mcp_tests::use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = proto::By::agent{ thread = 1, agent = 1 }, name = "save_role", arguments = "{\"name\":\"README reviewer\",\"brief\":\"Read it twice.\"}", &b }
+        let again = try mcp_tests::use_tool{ &threads, &proc, &fs, &mem, &clock, hub, data, caller = proto::By::agent{ thread = 1, agent = 1 }, name = "save_role", arguments = "{\"name\":\"README reviewer\",\"brief\":\"Read it twice.\"}", &b }
         @expect(&t, not again.failed and again.text == "Saved role \"README reviewer\" (role 1), version 2. Your role is its version 1, which you keep until your program changes; agents given the role from now get version 2.")
-        try agents_tests::send_to{ &hub, &fs, &mem, thread = 1, agent = 1, text = "And CONTRIBUTING.md." }
-        try agents_tests::wait_turns{ &threads, &hub, thread = 1, n = 2 }
+        try agents_tests::send_to{ hub, &fs, &mem, thread = 1, agent = 1, text = "And CONTRIBUTING.md." }
+        try agents_tests::wait_turns{ &threads, hub, thread = 1, n = 2 }
         _ = task::cancel{ &threads, task = &agents }
 
         let t1 = try slot_tests::join{ heap = &h, a = data, b = "t1" }
@@ -603,7 +605,7 @@ namespace role_tests {
         @expect(&t, agents_tests::count_of{ text = err, part = "you were added to this thread with a new role" } == 1)
         // Its first process had no role; a later one is given the brief it saved.
         @expect(&t, contains{ text = err, part = "file_of --append-system-prompt-file: none" })
-        let log: []u8 = try sync::with{ guarded = &hub, run = agent_tests::read_log{ &mem, thread = 1, _ } }
+        let log: []u8 = try sync::with{ guarded = hub, run = agent_tests::read_log{ &mem, thread = 1, _ } }
         @expect(&t, contains{ text = log, part = "\"role\":\"\",\"new_role\":\"a reviewer who checks README files for clarity\"}" })
         @expect(&t, contains{ text = log, part = "{\"type\":\"role_taken\",\"role\":\"README reviewer\",\"id\":1,\"version\":1}" })
     }
@@ -705,16 +707,17 @@ namespace role_tests {
         defer slot_tests::remove_tree{ &fs, &mem, dir = data }
         try client::make_dirs{ &fs, dir = data }
         let d1 = try slot_tests::join{ heap = &h, a = data, b = "1" }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        _ = try sync::with{ guarded = &hub, run = hub::add_project{ repo = data, _ } }
-        try sync::with{ guarded = &hub, run = mcp_tests::add_thread{ &fs, &mem, id = 1, project = 1, dir = d1, cwd = data, kind = proto::Agent::claude, mode = proto::Mode::plan, _ } }
-        sync::with{ guarded = &hub, run = mcp_tests::give_token{ thread = 1, agent = 1, token = mcp_tests::AGENT, _ } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        _ = try sync::with{ guarded = hub, run = hub::add_project{ repo = data, _ } }
+        try sync::with{ guarded = hub, run = mcp_tests::add_thread{ &fs, &mem, id = 1, project = 1, dir = d1, cwd = data, kind = proto::Agent::claude, mode = proto::Mode::plan, _ } }
+        sync::with{ guarded = hub, run = mcp_tests::give_token{ thread = 1, agent = 1, token = mcp_tests::AGENT, _ } }
         let calling = hub::Calling{ by = proto::By::agent{ thread = 1, agent = 1 }, token = mcp_tests::AGENT, local = mcp_tests::LOCAL }
-        let freer = pool::start_guest{ &threads, &fs, &mem, &hub, data, host = 1, agent = proto::Agent::claude, mode = proto::Mode::full, model = "", effort = "", name = "", role = hub::RoleChoice{ .. }, time = 0, parent = 1, first = "x", by = calling.by, calling }
+        let freer = pool::start_guest{ &threads, &fs, &mem, hub, data, host = 1, agent = proto::Agent::claude, mode = proto::Mode::full, model = "", effort = "", name = "", role = hub::RoleChoice{ .. }, time = 0, parent = 1, first = "x", by = calling.by, calling }
         @expect(&t, freer is tools::freer_mode)
-        @expect(&t, not sync::with{ guarded = &hub, run = mcp_tests::has_thread{ id = 2, _ } })
-        let held = pool::start_guest{ &threads, &fs, &mem, &hub, data, host = 1, agent = proto::Agent::claude, mode = proto::Mode::plan, model = "", effort = "", name = "", role = hub::RoleChoice{ .. }, time = 0, parent = 1, first = "x", by = calling.by, calling }
+        @expect(&t, not sync::with{ guarded = hub, run = mcp_tests::has_thread{ id = 2, _ } })
+        let held = pool::start_guest{ &threads, &fs, &mem, hub, data, host = 1, agent = proto::Agent::claude, mode = proto::Mode::plan, model = "", effort = "", name = "", role = hub::RoleChoice{ .. }, time = 0, parent = 1, first = "x", by = calling.by, calling }
         @expect(&t, held is ok)
     }
 }

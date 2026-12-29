@@ -12,7 +12,7 @@
 // shared state is reached by pointer. The queue is scanned in a function of its own
 // (take_view_job_locked: world_streaming.md 2).
 
-use std::{Clock, Mem, Threads, alloc, clock, condition, heap, mutex, slice, task}
+use std::{Clock, Mem, Threads, alloc, clock, heap, slice, sync, task}
 
 namespace view {
     const JOB_NODE_MESH: u8 = 1
@@ -65,120 +65,113 @@ namespace view {
         ns: u64 = 0,
     }
 
-    // What the builder thread and the frame thread share: every field after `lock` under it.
+    // What the builder threads and the frame thread share, under a lock (std's sync), the jobs'
+    // states with it. A job is the thread's that runs it, until it is done.
     struct ViewBuilder {
-        lock: mutex::Mutex,
-        wake: condition::Condition,
         queue: [16]?*mut ViewJob,
         stop: bool,
         workers: u32,
         ran: u64,
     }
 
-    fn new_view_builder { heap: *mut heap::Heap } -> !*mut ViewBuilder {
-        return try alloc::new(ViewBuilder, heap::Heap){ realloc = heap::alloc, heap, value = ViewBuilder{
-            lock = mutex::make{}, wake = condition::make{}, queue = [null; 16], stop = false, workers = 0, ran = 0,
-        } }
-    }
-
-    fn free_view_builder { heap: *mut heap::Heap, builder: *mut ViewBuilder } {
-        alloc::free(ViewBuilder, heap::Heap){ realloc = heap::alloc, heap, p = builder }
+    fn new_view_builder { mut threads: Threads } -> !sync::Guarded(ViewBuilder) {
+        return sync::make(ViewBuilder){ &threads, value = ViewBuilder{ queue = [null; 16], stop = false, workers = 0, ran = 0 } }
     }
 
     // Starts the builder thread. Without one (it failed to start) the jobs run on the frame thread.
-    fn start_view_builder { mut mem: Mem, mut threads: Threads, mut clock: Clock, builder: *mut ViewBuilder, mut task: task::Task(!) } -> ! {
-        let s = builder
-        mutex::lock{ mutex = &s.lock }
-        s.stop = false
-        s.workers = s.workers + 1
-        mutex::unlock{ mutex = &s.lock }
-        task::start_concurrent{ &threads, &task, run = run_view_builder{ &mem, &threads, &clock, shared = s, _ } } iferr err{ error } {
-            mutex::lock{ mutex = &s.lock }
-            s.workers = s.workers - 1
-            mutex::unlock{ mutex = &s.lock }
+    fn start_view_builder { mut mem: Mem, mut threads: Threads, mut clock: Clock, builder: sync::Guarded(ViewBuilder), mut task: task::Task(!) } -> ! {
+        sync::with{ guarded = builder, run = add_view_worker{ _ } }
+        task::start_concurrent{ &threads, &task, run = run_view_builder{ &mem, &threads, &clock, builder, _ } } iferr err{ error } {
+            sync::with{ guarded = builder, run = drop_view_worker{ _ } }
             return error
         }
     }
 
-    fn stop_view_builder { mut threads: Threads, builder: *mut ViewBuilder, mut task: task::Task(!) } {
-        let s = builder
-        mutex::lock{ mutex = &s.lock }
-        s.stop = true
-        condition::broadcast{ condition = &s.wake }
-        mutex::unlock{ mutex = &s.lock }
+    fn stop_view_builder { mut threads: Threads, builder: sync::Guarded(ViewBuilder), mut task: task::Task(!) } {
+        sync::with{ guarded = builder, run = ask_view_stop{ _ } }
         _ = task::wait{ &threads, &task }
     }
 
-    fn run_view_builder { mut mem: Mem, mut threads: Threads, mut clock: Clock, shared: *mut ViewBuilder } -> ! {
+    fn run_view_builder { mut mem: Mem, mut threads: Threads, mut clock: Clock, builder: sync::Guarded(ViewBuilder) } -> ! {
         let mut heap = heap::new{ &mem }
-        let s = shared
-        mutex::lock{ mutex = &s.lock }
-        defer {
-            s.workers = s.workers - 1
-            mutex::unlock{ mutex = &s.lock }
-        }
+        defer sync::with{ guarded = builder, run = drop_view_worker{ _ } }
         while true {
-            if s.stop { return }
-            if task::check_cancelled{ &threads } is err { return }
-            let job = take_view_job_locked{ s } ifnull {
-                _ = condition::wait_for{ &threads, condition = &s.wake, mutex = &s.lock, nanoseconds = 20000000 }
-                continue
-            }
-            mutex::unlock{ mutex = &s.lock }
+            let next = sync::take(?*mut ViewJob){ owned = sync::when{ &threads, guarded = builder, ready = has_view_job{ _ }, run = take_view_job{ _ } } iferr { return } }
+            let job = next ifnull { return }
             run_view_job{ &heap, &clock, job }
-            mutex::lock{ mutex = &s.lock }
-            job.state = JOB_DONE
-            s.ran = s.ran + 1
+            sync::with{ guarded = builder, run = end_view_job{ job, _ } }
         }
-    }
-
-    // The oldest queued job, now running (under the lock).
-    fn take_view_job_locked { s: *mut ViewBuilder } -> ?*mut ViewJob {
-        for k in 0..s.queue.len {
-            if s.queue[k] is some{ value = j } {
-                if j.state == JOB_QUEUED {
-                    j.state = JOB_RUNNING
-                    return j
-                }
-            }
-        }
-        return null
     }
 
     // Hands a job to the builder thread: false when its queue is full (the caller tries later).
-    fn queue_view_job { builder: *mut ViewBuilder, job: *mut ViewJob } -> bool {
-        let s = builder
-        mutex::lock{ mutex = &s.lock }
-        defer mutex::unlock{ mutex = &s.lock }
-        if s.workers == 0 { return false }
-        for k in 0..s.queue.len {
-            if s.queue[k] == null {
+    fn queue_view_job { builder: sync::Guarded(ViewBuilder), job: *mut ViewJob } -> bool {
+        return sync::with{ guarded = builder, run = put_view_job{ job, _ } }
+    }
+
+    // Whether the job is done; a done job leaves the queue.
+    fn take_view_job_done { builder: sync::Guarded(ViewBuilder), job: *mut ViewJob } -> bool {
+        return sync::with{ guarded = builder, run = drop_done_view_job{ job, _ } }
+    }
+
+    fn has_view_worker { builder: sync::Guarded(ViewBuilder) } -> bool {
+        return sync::with{ guarded = builder, run = has_worker{ _ } }
+    }
+
+    // ---- the queue, under its lock
+
+    fn add_view_worker { mut value: ViewBuilder } {
+        value.stop = false
+        value.workers = value.workers + 1
+    }
+
+    fn drop_view_worker { mut value: ViewBuilder } { value.workers = value.workers - 1 }
+    fn ask_view_stop { mut value: ViewBuilder } { value.stop = true }
+    fn has_worker { mut value: ViewBuilder } -> bool { return value.workers > 0 }
+
+    fn has_view_job { value: ViewBuilder } -> bool {
+        if value.stop { return true }
+        for q in value.queue { if q is some{ value = j } { if j.state == JOB_QUEUED { return true } } }
+        return false
+    }
+
+    // The oldest queued job, now running; null once the builder is to stop.
+    fn take_view_job { mut value: ViewBuilder } -> !sync::Owned(?*mut ViewJob) {
+        if not value.stop {
+            for q in value.queue {
+                if q is some{ value = j } {
+                    if j.state == JOB_QUEUED {
+                        j.state = JOB_RUNNING
+                        return sync::own(?*mut ViewJob){ value = j }
+                    }
+                }
+            }
+        }
+        return sync::own(?*mut ViewJob){ value = null }
+    }
+
+    fn end_view_job { mut value: ViewBuilder, job: *mut ViewJob } {
+        job.state = JOB_DONE
+        value.ran = value.ran + 1
+    }
+
+    fn put_view_job { mut value: ViewBuilder, job: *mut ViewJob } -> bool {
+        if value.workers == 0 { return false }
+        for k in 0..value.queue.len {
+            if value.queue[k] == null {
                 job.state = JOB_QUEUED
-                s.queue[k] = job
-                condition::broadcast{ condition = &s.wake }
+                value.queue[k] = job
                 return true
             }
         }
         return false
     }
 
-    // Whether the job is done; a done job leaves the queue.
-    fn take_view_job_done { builder: *mut ViewBuilder, job: *mut ViewJob } -> bool {
-        let s = builder
-        mutex::lock{ mutex = &s.lock }
-        defer mutex::unlock{ mutex = &s.lock }
+    fn drop_done_view_job { mut value: ViewBuilder, job: *mut ViewJob } -> bool {
         if job.state != JOB_DONE { return false }
-        for k in 0..s.queue.len {
-            if s.queue[k] is some{ value = j } { if j == job { s.queue[k] = null } }
+        for k in 0..value.queue.len {
+            if value.queue[k] is some{ value = j } { if j == job { value.queue[k] = null } }
         }
         return true
-    }
-
-    fn has_view_worker { builder: *mut ViewBuilder } -> bool {
-        let s = builder
-        mutex::lock{ mutex = &s.lock }
-        defer mutex::unlock{ mutex = &s.lock }
-        return s.workers > 0
     }
 
     // ---- the jobs (pure: only the job's own memory)

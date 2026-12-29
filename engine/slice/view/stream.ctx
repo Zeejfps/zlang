@@ -201,7 +201,7 @@ namespace view {
     struct ViewStream {
         heap: *mut heap::Heap,
         reader: *mut stream::Reader,
-        builder: *mut ViewBuilder,
+        builder: std::sync::Guarded(ViewBuilder),
         m: stream::Manager,
         config: ViewConfig,
         tree: render::TerrainTree,
@@ -263,7 +263,7 @@ namespace view {
     // from the cell manifests (`manifests`) and the index's terrain_node records (`set`), the
     // static entities taken from `assets` (their cells' groups), the kept levels asked for.
     fn open_view_stream {
-        heap: *mut heap::Heap, reader: *mut stream::Reader, builder: *mut ViewBuilder, set: data::RecordSet, manifests: data::RecordSet,
+        heap: *mut heap::Heap, reader: *mut stream::Reader, builder: std::sync::Guarded(ViewBuilder), set: data::RecordSet, manifests: data::RecordSet,
         land: terrain::Loaded, statics: []render::Instance, entities: []data::Id, config: ViewConfig,
     } -> !*mut ViewStream {
         let idx = land.index

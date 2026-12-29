@@ -18,14 +18,14 @@
 //# stderr:
 //| {dir}/a.ctx:4:19: error: unknown type or namespace `Io`: std's is `std::Io`, which `use std::Io` names `Io` in this file
 //| {dir}/a.ctx:5:5: error: unknown type or namespace `io`: std's is `std::io`, which `use std::io` names `io` in this file
-//| check: 2 errors; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code; 2 of them have a fix that `ctxc check --fix` applies
+//| check: 2 errors; not checked until the program has no other error: the order of a call's fields, consts computed by running code; 2 of them have a fix that `ctxc check --fix` applies
 // Each error has the same fix, one edit.
 //# $ ctxc check --json {dir}/a.ctx
 //# exit: 1
 //# stderr:
 //| {"type":"diagnostic","severity":"error","file":"{dir}/a.ctx","line":4,"column":19,"end_line":4,"end_column":21,"message":"unknown type or namespace `Io`: std's is `std::Io`, which `use std::Io` names `Io` in this file","notes":[],"fixes":[{"safe":true,"message":"give the file a `use` of what it names of std's: Io, io","edits":[{"file":"{dir}/a.ctx","line":3,"column":1,"end_line":3,"end_column":1,"text":"use std::{Io, io}\n\n"}]}]}
 //| {"type":"diagnostic","severity":"error","file":"{dir}/a.ctx","line":5,"column":5,"end_line":5,"end_column":7,"message":"unknown type or namespace `io`: std's is `std::io`, which `use std::io` names `io` in this file","notes":[],"fixes":[{"safe":true,"message":"give the file a `use` of what it names of std's: Io, io","edits":[{"file":"{dir}/a.ctx","line":3,"column":1,"end_line":3,"end_column":1,"text":"use std::{Io, io}\n\n"}]}]}
-//| {"type":"summary","errors":2,"more":false,"waiting":["order","tasks","consts"]}
+//| {"type":"summary","errors":2,"more":false,"waiting":["order","consts"]}
 //# $ ctxc check --fix {dir}/a.ctx
 //# stderr escaped:
 //| {dir}/a.ctx:3:1: fixed: give the file a `use` of what it names of std's: Io, io
@@ -133,4 +133,4 @@
 //# exit: 1
 //# stderr:
 //| {dir}/f.ctx:4:14: error: unknown type or namespace `utf8`: std's is `std::utf8`, which this file names in full: a namespace it declares into has a `utf8` of its own
-//| check: 1 error; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code
+//| check: 1 error; not checked until the program has no other error: the order of a call's fields, consts computed by running code

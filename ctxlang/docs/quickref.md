@@ -8,12 +8,12 @@ fix, and `ctxc check --fix DIR` makes many of them. Open a page below only when 
 | [calls](quickref/calls.md) | passing a function with some arguments filled in, two arguments that touch one place |
 | [types](quickref/types.md) | number conversions, overflow, rounding, equality and hashing, pointers |
 | [control](quickref/control.md) | loops, `match`, errors in full; tables of functions |
-| [memory](quickref/memory.md) | another allocator or one of your own, freeing all at once, "keeps" and "may point into" errors |
+| [memory](quickref/memory.md) | another allocator or one of your own, freeing all at once, finding memory used after it is gone |
 | [text](quickref/text.md) | format specs, builders, Unicode text, literals |
 | [modules](quickref/modules.md) | a folder with an `api.ctx` |
 | [build](quickref/build.md) | build programs, `ctxc check` in full, optimizing, call paths of panics |
 | [tests](quickref/tests.md) | writing `#test` functions |
-| [tasks](quickref/tasks.md) | threads, shared values, atomics |
+| [tasks](quickref/tasks.md) | threads, what a task may be given, shared values, atomics |
 | [capabilities](quickref/capabilities.md) | effects, C functions and libraries |
 | [watch](quickref/watch.md) | being told of what changes in a folder |
 | [pty](quickref/pty.md) | running a program on a terminal, as a shell's window does |
@@ -111,10 +111,10 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {   // what 
 - **`data: []mut u8` lets a function write the elements.** `mut data: []mut u8` is for replacing the slice itself.
 - **Text is `[]u8`.** A literal is one: `let s: []u8 = "hi"`. `==` compares contents. Print with `@fmt`, as above: `{}` takes numbers, bools,
   text and errors, `{:?}` anything.
-- **`from`, `into` and `fresh`** in a signature say what the function keeps of its arguments. Never write them on a fn
-  with a body: the compiler infers them. Only an `api.ctx` (`--fix` writes them there) and a function type
-  (`&fn{ name: []u8 } -> ?*Model from ...`, where an error says what to write) need them.
-- **A local's address can't leave its function.** Allocate what lives on.
+- **A local's address must not outlive its function.** `return` of one is an error; storing one isn't checked. Allocate
+  what lives on. `ctxc test --check-memory PATH` stops where memory is used after it is gone ([memory](quickref/memory.md)).
+- **A task gets copies:** give it values, `[]u8` and handles (`sync::Guarded(T)`), never a pointer, a `[]mut` or a `mut`
+  field ([tasks](quickref/tasks.md)).
 - Keywords can't be names: `kind`, not `type`; `found`, not `match`.
 - A folder with an `api.ctx` shows the rest of the program only what that file declares. A function you add or change
   there changes in both places, and its errors are written out: `-> error(bad_magic)!Gff`.

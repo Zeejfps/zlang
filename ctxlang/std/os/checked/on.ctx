@@ -1,0 +1,43 @@
+// std: checked, for a program built with `--check-memory` (spec §14, Checked memory), in place of
+// std/checked.ctx: over ctxc/rt/ctxcheck.c, which says how the memory is kept.
+
+namespace std {
+    namespace checked {
+        const ON: bool = true
+
+        // A block of the heap: `size` bytes, zeroed, on pages that no other block has or will have.
+        #c_symbol{ name = "ctx_check_allocate" }
+        extern fn allocate { mut mem: Mem, size: usize, align: usize } -> ?*mut u8
+        // Block p, of `old` bytes, always moved, so that what still points to it is found.
+        #c_symbol{ name = "ctx_check_resize" }
+        extern fn resize { mut mem: Mem, p: *mut u8, old: usize, size: usize, align: usize } -> ?*mut u8
+        #c_symbol{ name = "ctx_check_free" }
+        extern fn free { mut mem: Mem, p: *mut u8, size: usize }
+        #c_symbol{ name = "ctx_check_live" }
+        extern fn count_live { mem: Mem } -> usize
+
+        // Where the bytes from..from + size of the arena over `buf` are: zeroed, and at no address an
+        // arena had before. It changes nothing a program sees, but where a stale pointer leads.
+        #c_symbol{ name = "ctx_check_arena_take" }
+        #pure
+        extern fn take_arena { buf: *u8, from: usize, size: usize } -> ?*mut u8
+        // The arena over `buf` freed what it handed out from offset `to` on.
+        #c_symbol{ name = "ctx_check_arena_cut" }
+        #pure
+        extern fn cut_arena { buf: *u8, to: usize }
+        // The `size` bytes at p were given back, and the arenas over them end.
+        #c_symbol{ name = "ctx_check_released" }
+        #pure
+        extern fn end_arenas { p: *u8, size: usize }
+
+        // An address in the calling thread's stack, at the top of what it uses now.
+        #c_symbol{ name = "ctx_check_stack" }
+        #pure
+        extern fn find_stack {} -> usize
+
+        // The heap blocks that were never freed, as text for a person; empty if there are none.
+        #c_symbol{ name = "ctx_check_left" }
+        #pure
+        extern fn list_left {} -> []u8
+    }
+}

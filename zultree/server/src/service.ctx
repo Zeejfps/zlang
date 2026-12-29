@@ -295,7 +295,7 @@ namespace service {
     struct Ran { code: i32, out: []u8, err: []u8 }
 
     // Runs a command, what it said in memory from `heap` (run_command, or a test's).
-    type Run = &fn{ argv: [][]u8, mut heap: heap::Heap } -> !Ran from &heap
+    type Run = &fn{ argv: [][]u8, mut heap: heap::Heap } -> !Ran
 
     // Runs program argv[0] with argv[1..] and waits for it: its output (at most OUTPUT_MOST bytes
     // of it) and errors, from `heap`.

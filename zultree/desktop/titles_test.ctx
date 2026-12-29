@@ -13,15 +13,15 @@ namespace long_title_tests {
 
     // The app of the notification tests (threads 8 and 9 of project 1), each of threads 1 to 4
     // more, and every title LONG; thread `shown`'s tab opened.
-    fn make_long_app { heap: *mut heap::Heap, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tabs: u64 } -> !desk::App {
+    fn make_long_app { heap: *mut heap::Heap, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tabs: u64 } -> !desk::App {
         let mut app = try make_notice_app{ heap }
         for id in 1..5 { try add_thread{ c = desk::find_client{ app = &app, server = 0 }, id = @as(u64, id), project = 1 } }
         desk::find_client{ app = &app, server = 0 }.listings = 1
-        for &th in list::items{ list = desk::get_client{ app = app, server = 0 }.threads } {
+        for &th in list::items{ list = desk::get_client{ app, server = 0 }.threads } {
             list::clear{ list = &th.title }
             try client::add_text{ text = &th.title, bytes = LONG }
         }
-        for id in 0..tabs { desk::show_thread{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 9 - id, .. } } }
+        for id in 0..tabs { desk::show_thread{ &app, mailbox, &mem, thread = desk::ThreadRef{ id = 9 - id, .. } } }
         return app
     }
 
@@ -77,12 +77,13 @@ namespace long_title_tests {
     #test
     fn cuts_a_long_title_in_its_tab_and_the_header { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-        let mut app = try make_long_app{ heap = &h, &mailbox, &mem, tabs = 1 }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
+        let mut app = try make_long_app{ heap = &h, mailbox, &mem, tabs = 1 }
         let mut ui = try make_transcript_ui{ heap = &h }
         let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 1200, height = 700, scale = 1.0, dt = 0.125, clipboard = 4096 }
         let mut windows = ui::DockWindows{ .. }
-        step_window{ &ui, &d, &app, &mailbox, &mem, &windows, root = 0, count = 4 }
+        step_window{ &ui, &d, &app, mailbox, &mem, &windows, root = 0, count = 4 }
         let most = ui::to_pixels{ ui, length = ui::DOCK_TAB_MOST }
         let tabs = measure_tabs{ ui }
         let drawn = count_drawn{ ui }
@@ -97,7 +98,7 @@ namespace long_title_tests {
         let at = ui_test::find_center{ ui, path = path[..1 + digits.len] } ifnull ui::Point{ x = -1, .. }
         @require(&t, at.x >= 0)
         _ = ui_test::move_pointer{ &ui, x = at.x, y = at.y }
-        step_window{ &ui, &d, &app, &mailbox, &mem, &windows, root = 0, count = 8 }
+        step_window{ &ui, &d, &app, mailbox, &mem, &windows, root = 0, count = 8 }
         // its tooltip: the whole title
         @expect(&t, find_long_node{ ui, role = ui::Role::tooltip } != null)
         @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
@@ -108,17 +109,18 @@ namespace long_title_tests {
     #test
     fn cuts_a_long_title_in_the_follow_lines { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-        let mut app = try make_long_app{ heap = &h, &mailbox, &mem, tabs = 1 }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
+        let mut app = try make_long_app{ heap = &h, mailbox, &mem, tabs = 1 }
         let mut ui = try make_transcript_ui{ heap = &h }
         let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 1200, height = 700, scale = 1.0, dt = 0.125, clipboard = 4096 }
         let mut windows = ui::DockWindows{ .. }
-        step_window{ &ui, &d, &app, &mailbox, &mem, &windows, root = 0, count = 4 }
+        step_window{ &ui, &d, &app, mailbox, &mem, &windows, root = 0, count = 4 }
         desk::focus_panel{ &app, tab = desk::TAB_CHANGES }
-        step_window{ &ui, &d, &app, &mailbox, &mem, &windows, root = 0, count = 4 }
+        step_window{ &ui, &d, &app, mailbox, &mem, &windows, root = 0, count = 4 }
         let changes = count_drawn{ ui }
         desk::focus_panel{ &app, tab = desk::TAB_TODOS }
-        step_window{ &ui, &d, &app, &mailbox, &mem, &windows, root = 0, count = 4 }
+        step_window{ &ui, &d, &app, mailbox, &mem, &windows, root = 0, count = 4 }
         let todos = count_drawn{ ui }
         // Changes: the title cut in the tab and the header, nowhere whole
         @expect(&t, changes.cut >= 2 and changes.whole == 0 and changes.other == 0)
@@ -132,12 +134,13 @@ namespace long_title_tests {
     #test
     fn lists_long_titles_no_wider_than_the_lists_most { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-        let mut app = try make_long_app{ heap = &h, &mailbox, &mem, tabs = 4 }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
+        let mut app = try make_long_app{ heap = &h, mailbox, &mem, tabs = 4 }
         let mut ui = try make_transcript_ui{ heap = &h }
         let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 1200, height = 700, scale = 1.0, dt = 0.125, clipboard = 4096 }
         let mut windows = ui::DockWindows{ .. }
-        let show = desk::show_window{ &app, &mailbox, &mem, root = 0, windows = &windows, active = true, _ }
+        let show = desk::show_window{ &app, mailbox, &mem, root = 0, windows = &windows, active = true, _ }
         ui_test::step_frames{ &d, &ui, show, count = 4 }
         let most = ui::to_pixels{ ui, length = ui::DOCK_TAB_MOST }
         let list = find_labeled{ ui, label = ".list" } ifnull ui::Node{ .. }
@@ -165,12 +168,13 @@ namespace long_title_tests {
     #test
     fn cuts_a_long_title_in_the_windows_titles { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-        let mut app = try make_long_app{ heap = &h, &mailbox, &mem, tabs = 2 }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
+        let mut app = try make_long_app{ heap = &h, mailbox, &mem, tabs = 2 }
         let mut ui = try make_transcript_ui{ heap = &h }
         let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 1200, height = 700, scale = 1.0, dt = 0.125, clipboard = 4096 }
         let mut windows = ui::DockWindows{ .. }
-        step_window{ &ui, &d, &app, &mailbox, &mem, &windows, root = 0, count = 4 }
+        step_window{ &ui, &d, &app, mailbox, &mem, &windows, root = 0, count = 4 }
         let main = desk::write_window_title{ &ui, app, root = 0 }
         let tab = desk::find_thread_tab{ tabs = app.tabs, thread = desk::ThreadRef{ id = 8, .. } } ifnull { return }
         let root = ui::float_dock_tab{ layout = &app.layouts.layout, tab, place = ui::Placement{ width = 300.0, height = 200.0, .. } } ifnull { return }

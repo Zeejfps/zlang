@@ -245,7 +245,7 @@ namespace pty_tests {
         let mut heard = hear{ heap = &heap, pty }
         while heard.text.len < 100000 { try read_more{ &proc, &heard } }
         @expect(&t, try pty::wait_for{ &proc, pty, nanoseconds = 0 } == null)
-        let mut count = sync::atomic(u64){ value = 0 }
+        let mut count = sync::atomic(u64){ value = 0, .. }
         let mut reading: task::Task(!)
         try task::start_concurrent{ &threads, task = &reading, run = read_for_ever{ &proc, pty, &count, _ } }
         while sync::load(u64){ atomic = &count } < 1000000 { thread::yield_now{ &threads } }
@@ -385,7 +385,7 @@ namespace pty_tests {
         let mut heap = heap::new{ &mem }
         let mut ids: [3]u32 = [0; 3]
         let mut running: task::Task(!)
-        let mut ready = sync::atomic(bool){ value = false }
+        let mut ready = sync::atomic(bool){ value = false, .. }
         try task::start_concurrent{ &threads, task = &running, run = run_deaf{ &proc, &heap, child = find_child{ &proc }, ids = ids[..], &ready, _ } }
         while not sync::load(bool){ atomic = &ready } and not task::wait_for{ &threads, task = &running, nanoseconds = 1000000 } {}
         @expect(&t, task::cancel{ &threads, task = &running } is task::cancelled)

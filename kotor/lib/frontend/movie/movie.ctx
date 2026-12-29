@@ -48,7 +48,7 @@ namespace movie {
         y: render::Texture,             // grey8 planes: Y at the picture's size, U and V at half
         u: render::Texture,
         v: render::Texture,
-        mixer: ?*mut mix::Mixer,
+        mixer: ?mix::Shared,
         feed: mix::Handle,              // the movie's sound in the mixer (has_audio)
         has_audio: bool,                // the feed was made and is not yet stopped
         feed_ended: bool,               // end_feed was called: no more sound comes
@@ -78,7 +78,7 @@ namespace movie {
     // starts a feed in the `movie` group; without either the movie plays silent. Fails if the file
     // can't be read as a Bink movie or a texture can't be made.
     fn open(S) { mut fs: Fs, mut dev: gpu::Device, realloc: alloc::Fn(S), mut heap: S, tables: *bink_tables::Tables,
-                 mixer: ?*mut mix::Mixer, game: []u8, name: []u8 } -> !Player {
+                 mixer: ?mix::Shared, game: []u8, name: []u8 } -> !Player {
         let file = try movie_path{ &fs, realloc, &heap, game, name }
         defer _ = alloc::resize(u8, S){ realloc, &heap, mem = file, count = 0 }
         let mut m = try bink::open{ &fs, realloc, &heap, path = file, tables }
@@ -204,7 +204,7 @@ namespace movie {
 
     // How far the sound has been heard, or null if the movie has none playing (the feed ended and
     // its voice finished: the clock goes on by `dt` from where it was).
-    fn sound_time { mut sdl: sdl::Sdl, output: ?*audio::Device, m: ?*mut mix::Mixer, h: mix::Handle } -> ?f64 {
+    fn sound_time { mut sdl: sdl::Sdl, output: ?*audio::Device, m: ?mix::Shared, h: mix::Handle } -> ?f64 {
         let mx = m ifnull { return null }
         let d = output ifnull { return mix::played{ m = mx, h } }
         return audio::heard{ &sdl, dev = d.*, m = mx, h }
@@ -349,7 +349,7 @@ namespace movie {
 
     // The movie's sound as a feed in the mixer, at its own rate (the mixer resamples), or null if
     // there is no mixer, no sound or no voice: the movie then plays silent.
-    fn start_feed { mixer: ?*mut mix::Mixer, rate: u32, channels: u32 } -> ?mix::Handle {
+    fn start_feed { mixer: ?mix::Shared, rate: u32, channels: u32 } -> ?mix::Handle {
         let mx = mixer ifnull { return null }
         if rate == 0 { return null }
         let mut prm = mix::sound_2d{ group = mix::Group::movie, volume = 1.0 }

@@ -63,10 +63,10 @@ namespace desk {
 
     // A thread's menu item: Archive… for a live thread, Unarchive for an archived one (its tab
     // brought forward, where its box says how the unarchive goes).
-    fn add_archive_item { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, server: u32, th: client::Thread } {
+    fn add_archive_item { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, server: u32, th: client::Thread } {
         let lang = ui.lang
         if th.archived {
-            if ui::add_menu_item{ &ui, label = tr::thread_menu_unarchive{ lang }, opts = ui::Opts{ id = "unarchive item", icon = ui::lucide::archive_restore, enabled = not is_unarchiving{ app, thread = ThreadRef{ server, id = th.id } }, .. } } { ask_unarchive_shown{ &app, &mailbox, &mem, thread = ThreadRef{ server, id = th.id } } }
+            if ui::add_menu_item{ &ui, label = tr::thread_menu_unarchive{ lang }, opts = ui::Opts{ id = "unarchive item", icon = ui::lucide::archive_restore, enabled = not is_unarchiving{ app, thread = ThreadRef{ server, id = th.id } }, .. } } { ask_unarchive_shown{ &app, mailbox, &mem, thread = ThreadRef{ server, id = th.id } } }
         } else {
             if ui::add_menu_item{ &ui, label = tr::thread_menu_archive{ lang }, opts = ui::Opts{ id = "archive item", icon = ui::lucide::archive, .. } } { open_archive{ &app, thread = ThreadRef{ server, id = th.id } } }
         }
@@ -105,8 +105,8 @@ namespace desk {
 
     // Unarchives `thread`; its box says how it goes. Kept by the thread and its request, apart
     // from any other thread's.
-    fn ask_unarchive { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef } {
-        client::ask_unarchive{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id } iferr { return }
+    fn ask_unarchive { mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef } {
+        client::ask_unarchive{ client = find_client{ &app, server = thread.server }, mailbox, &mem, thread = thread.id } iferr { return }
         let request = client::get_answer{ client = get_client{ app, server = thread.server }, asked = client::Asked::unarchive }.request
         drop_unarchive{ &app, thread }
         list::push{ list = &app.unarchives, item = Unarchive{ thread, request, .. } } iferr {}
@@ -154,9 +154,9 @@ namespace desk {
 
     // As ask_unarchive, from Threads (a row's Unarchive, a menu's): the thread's tab is brought
     // forward too, so its box shows the unarchive's steps and asks its question.
-    fn ask_unarchive_shown { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef } {
-        ask_unarchive{ &app, &mailbox, &mem, thread }
-        show_thread{ &app, &mailbox, &mem, thread }
+    fn ask_unarchive_shown { mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef } {
+        ask_unarchive{ &app, mailbox, &mem, thread }
+        show_thread{ &app, mailbox, &mem, thread }
     }
 
     // Whether `thread`'s unarchive was asked and its result hasn't come (a question it asked
@@ -215,7 +215,7 @@ namespace desk {
     // the transcript; the status line (where the uncommitted work goes; an agent working, which
     // Stop turn stops; Archiving…; why it failed); Cancel and Archive (Enter), or Stop turn
     // (outlined in the danger's colour) while an agent works. One size in every state.
-    fn show_archive_dialog { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn show_archive_dialog { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         if not app.archiving { return }
         let t = ui.theme
         let lang = ui.lang
@@ -248,7 +248,7 @@ namespace desk {
             // Each agent that works and the turn it runs, from the thread's transcript, which is
             // followed while the dialog is open (a Stop names its turn: never the agent's next).
             if working and client::find_transcript{ client = get_client{ app, server = thread.server }, thread = thread.id } == null {
-                client::follow{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id } iferr {}
+                client::follow{ client = find_client{ &app, server = thread.server }, mailbox, &mem, thread = thread.id } iferr {}
             }
             follow_archive_stops{ &app }
             let mut targets: [8]StopTarget = [StopTarget{ .. }; 8]
@@ -316,14 +316,14 @@ namespace desk {
                     list::clear{ list = &app.archive_stop_why }
                     for k in 0..count {
                         let c = find_client{ &app, server = thread.server }
-                        let request = client::ask_stop_turn{ client = c, &mailbox, &mem, thread = th.id, agent = targets[k].agent, turn = targets[k].turn } iferr { 0 }
+                        let request = client::ask_stop_turn{ client = c, mailbox, &mem, thread = th.id, agent = targets[k].agent, turn = targets[k].turn } iferr { 0 }
                         if request != 0 { list::push{ list = &app.archive_stops, item = ArchiveStop{ thread, agent = targets[k].agent, turn = targets[k].turn, request } } iferr {} }
                     }
                 }
                 ui::end{ &ui, scope = room }
             } else if add_go_button{ &ui, label = if busy { go_labels[1] } else { go_labels[0] }, id = "go", width, enabled = linked and not busy } {
                 let last = answer.request
-                client::ask_archive{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = th.id } iferr {}
+                client::ask_archive{ client = find_client{ &app, server = thread.server }, mailbox, &mem, thread = th.id } iferr {}
                 let request = client::get_answer{ client = get_client{ app, server = thread.server }, asked = client::Asked::archive }.request
                 if request != last {
                     app.archive_asked = true
@@ -443,7 +443,7 @@ namespace desk {
     // line (when it was archived, its branch, the files kept and where, the slot it takes again;
     // Unarchiving… with its steps; a full pool's question; why it was refused) and its buttons:
     // Unarchive (the main action), or Not now and Make a slot.
-    fn show_archived_box { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef } {
+    fn show_archived_box { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef } {
         let t = ui.theme
         let lang = ui.lang
         let th = find_thread{ app, thread } ifnull { return }
@@ -482,15 +482,15 @@ namespace desk {
         let width = measure_form_button{ &ui, labels = go_labels[..] }
         if asking {
             if ui::add_button{ &ui, label = no_labels[0], opts = ui::Opts{ id = "not now", box = ui::Box{ width = ui::fix{ size = measure_form_button{ &ui, labels = no_labels[..] } }, .. }, .. } } {
-                client::answer_request_question{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, request = q.pending.request, yes = false } iferr {}
+                client::answer_request_question{ client = find_client{ &app, server = thread.server }, mailbox, &mem, request = q.pending.request, yes = false } iferr {}
                 note_unarchive_answer{ &app, server = thread.server, q, yes = false }
             }
             if ui::add_primary_button{ &ui, label = go_labels[2], opts = ui::Opts{ id = "make slot", enabled = linked, box = ui::Box{ width = ui::fix{ size = width }, .. }, .. } } {
-                client::answer_request_question{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, request = q.pending.request, yes = true } iferr {}
+                client::answer_request_question{ client = find_client{ &app, server = thread.server }, mailbox, &mem, request = q.pending.request, yes = true } iferr {}
                 note_unarchive_answer{ &app, server = thread.server, q, yes = true }
             }
         } else if ui::add_primary_button{ &ui, label = if busy { go_labels[1] } else { go_labels[0] }, opts = ui::Opts{ id = "unarchive", enabled = not busy and linked and is_thread_listed{ app, thread }, box = ui::Box{ width = ui::fix{ size = width }, .. }, .. } } {
-            ask_unarchive{ &app, &mailbox, &mem, thread }
+            ask_unarchive{ &app, mailbox, &mem, thread }
         }
         ui::end{ &ui, scope = buttons }
         ui::end{ &ui, scope = foot }
@@ -615,7 +615,7 @@ namespace desk {
 
     // The question a reply asked (above), until it is answered; closed, its answer is no. Of the
     // first server that asks one.
-    fn show_question { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn show_question { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         // The question shown stays the one it was, of its server, until it is answered: another
         // server's (or another of its own) waits its turn, in a dialog of its own.
         let mut server = app.question.server
@@ -655,7 +655,7 @@ namespace desk {
         if not open and answered == null { answered = false }
         if let yes = answered {
             if yes and is_cut_off{ app, server } { return }
-            client::answer_request_question{ client = find_client{ &app, server }, &mailbox, &mem, request = q.pending.request, yes } iferr {}
+            client::answer_request_question{ client = find_client{ &app, server }, mailbox, &mem, request = q.pending.request, yes } iferr {}
             note_new_tab_answer{ &app, server, q, yes }
             note_unarchive_answer{ &app, server, q, yes }
         }
@@ -664,8 +664,8 @@ namespace desk {
     // ---- project settings
 
     // Opens a project's settings, asked of the server.
-    fn open_project_settings { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef } {
-        client::ask_settings{ client = find_client{ &app, server = project.server }, &mailbox, &mem, project = project.id } iferr { return }
+    fn open_project_settings { mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef } {
+        client::ask_settings{ client = find_client{ &app, server = project.server }, mailbox, &mem, project = project.id } iferr { return }
         app.setting = project
         app.configuring_project = true
         app.fields.loaded = false
@@ -866,7 +866,7 @@ namespace desk {
     // size), Scripts (made, removed, handed out), Agent programs (claude, codex) and Environment
     // variables (a line each). The status line says how many settings are changed, or what is
     // wrong; Cancel and Save (Enter, from a field). One size in every state.
-    fn show_project_settings { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn show_project_settings { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         if not app.configuring_project { return }
         let t = ui.theme
         let lang = ui.lang
@@ -912,7 +912,7 @@ namespace desk {
                     entered = add_setting_field{ &ui, label = tr::project_settings_most{ lang }, id = "most", field = &app.fields.most, hint = "4", most = 4, width = ui::take{ part = 0.25 }, enabled } or entered
                     ui::end{ &ui, scope = row }
                 }
-                show_slot_table{ &ui, &app, &mailbox, &mem, p }
+                show_slot_table{ &ui, &app, mailbox, &mem, p }
                 // New threads: the branch they start from, the mode, the catch-up size.
                 add_setting_heading{ &ui, text = tr::project_settings_new_threads{ lang } }
                 {
@@ -1009,7 +1009,7 @@ namespace desk {
             ui::end{ &ui, scope = buttons }
             if (save or entered) and can {
                 if let value = settings {
-                    client::ask_set_settings{ client = find_client{ &app, server = app.setting.server }, &mailbox, &mem, project = app.setting.id, settings = value } iferr {}
+                    client::ask_set_settings{ client = find_client{ &app, server = app.setting.server }, mailbox, &mem, project = app.setting.id, settings = value } iferr {}
                     app.fields.saving = true
                 }
             }
@@ -1039,7 +1039,7 @@ namespace desk {
     // The pool's slots as a table: each its number, its state (a dot of its colour and its word),
     // the thread it is busy with, that thread's branch, and Remove… for a free or a broken one
     // (asked in its row: Remove, in the danger's colour, and Keep); a broken one's why under it.
-    fn show_slot_table { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, p: client::Project } {
+    fn show_slot_table { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, p: client::Project } {
         let t = ui.theme
         let lang = ui.lang
         let slots = list::items{ list = p.slots }
@@ -1074,7 +1074,7 @@ namespace desk {
             let can = (s.state == proto::SlotState::free or broken) and has_link{ app, server = app.setting.server } and not removing
             if app.fields.confirm == s.n {
                 if add_danger_button{ &ui, label = tr::slot_remove_yes{ lang }, id = "remove yes", enabled = can, icon = ui::lucide::trash_2, filled = true, width = DangerWidth::fit } {
-                    client::ask_remove_slot{ client = find_client{ &app, server = app.setting.server }, &mailbox, &mem, project = p.id, n = s.n } iferr {}
+                    client::ask_remove_slot{ client = find_client{ &app, server = app.setting.server }, mailbox, &mem, project = p.id, n = s.n } iferr {}
                     app.fields.removing = true
                     app.fields.removing_slot = s.n
                     app.fields.confirm = 0

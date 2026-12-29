@@ -58,9 +58,7 @@ The generated code calls std's `json` (std/json.ctx): its reader, its writer and
 ## Smaller gaps in `declarations`
 
 - Not in the model: a capability's inclusions (`..Base`), whether its field is a C variable or a
-  static, which generic parameters are error sets (`E: error`), a fn's own contract, `from` and
-  its fields' `into` and `ends` (§14, Escape check; a fn type's are in its `build::Type`), and
-  a fn's body.
+  static, which generic parameters are error sets (`E: error`) or `sent`, and a fn's body.
 - **Values are text.** Only types are resolved: a field's default, a const's value, an
   attribute's value and an array's length are their tokens as written, and a name in them means
   what it means in their file, through its `use`s. A generator that copies one into its own

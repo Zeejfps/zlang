@@ -2,7 +2,7 @@
 // each takes, checks, fills, resizes and frees thousands of blocks, and keeps some, which
 // another thread then checks and frees through its own Heap.
 
-use std::{Io, Mem, Threads, alloc, heap, slice, thread, io}
+use std::{Io, Mem, Threads, alloc, heap, io, slice, sync, thread}
 
 const KEPT: usize = 100
 
@@ -15,7 +15,8 @@ fn check_bytes { bytes: []u8, v: u8 } -> bool {
 
 // Takes and frees blocks of sizes and alignments from `seed`, and keeps KEPT of them in
 // `slot`, filled with slot.fill. Returns how many blocks weren't as the heap promises.
-fn churn { mut mem: Mem, slot: *mut Slot, seed: u64 } -> u64 {
+fn churn { mut mem: Mem, slot: sync::Owned(*mut Slot), seed: u64 } -> u64 {
+    let slot = sync::take{ owned = slot }
     let mut h = heap::new{ &mem }
     let aligns: [4]usize = [1, 8, 16, 64]
     let mut x = seed
@@ -40,7 +41,8 @@ fn churn { mut mem: Mem, slot: *mut Slot, seed: u64 } -> u64 {
 }
 
 // Checks and frees the blocks another thread kept, through this thread's own Heap.
-fn release { mut mem: Mem, slot: *mut Slot } -> u64 {
+fn release { mut mem: Mem, slot: sync::Owned(*mut Slot) } -> u64 {
+    let slot = sync::take{ owned = slot }
     let mut h = heap::new{ &mem }
     let mut bad: u64 = 0
     for i in 0..KEPT {
@@ -54,11 +56,11 @@ fn main { mut io: Io, mut threads: Threads } -> ! {
     let mut slots: [8]Slot
     for i in 0..8 { slots[i].fill = @trunc(u8, i + 1) }
     let mut hs: [8]thread::Handle(u64)
-    for i in 0..8 { try thread::spawn{ &threads, handle = &hs[i], run = churn{ mem = &threads, slot = &slots[i], seed = @as(u64, i) * 7919 + 1, _ } } }
+    for i in 0..8 { try thread::spawn{ &threads, handle = &hs[i], run = churn{ mem = &threads, slot = sync::own{ value = &slots[i] }, seed = @as(u64, i) * 7919 + 1, _ } } }
     let mut bad: u64 = 0
     for i in 0..8 { bad = bad + thread::join{ &threads, handle = &hs[i] } }
     io::print_fmt{ &io, text = @fmt("churned: {} bad\n", bad) }
-    for i in 0..8 { try thread::spawn{ &threads, handle = &hs[i], run = release{ mem = &threads, slot = &slots[(i + 1) % 8], _ } } }
+    for i in 0..8 { try thread::spawn{ &threads, handle = &hs[i], run = release{ mem = &threads, slot = sync::own{ value = &slots[(i + 1) % 8] }, _ } } }
     bad = 0
     for i in 0..8 { bad = bad + thread::join{ &threads, handle = &hs[i] } }
     io::print_fmt{ &io, text = @fmt("released: {} bad\n", bad) }

@@ -44,7 +44,7 @@
 //| namespace txt {
 //|     // A line of text.
 //|     struct Line { s: u8s::String, n: u32 }
-//|     fn make { mut mem: Mem, s: []u8 } -> Line from s
+//|     fn make { mut mem: Mem, s: []u8 } -> Line
 //|     fn width { l: Line, a: alloc::Fn(arena::Arena) } -> usize
 //| }
 //# $ ctxc run .

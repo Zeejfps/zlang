@@ -65,9 +65,9 @@
 //
 // The parsers take `mut headers: []mut Header`, a slice local of the caller's, as in
 // `let mut headers = fields[..]` and `parse_request_head{ buffer, &headers }`. The fields they
-// store there are slices of `buffer`, and the escape check (spec §14) can tell that a buffer
-// outlives the fields only for a place given to a `mut` field: through a read-only slice it
-// can't see where the fields go, and would refuse every buffer that is a local.
+// store there, which the head they give has as its `headers`, are slices of `buffer`: they are
+// good as long as it is, and as long as what it holds isn't overwritten, as by the next read
+// into it.
 //
 // Connections and the server (Connections, Serving) take `mut net: Net`. A Connection is a
 // stream, a socket, and a buffer of the caller's, which holds a head and what arrived past it;

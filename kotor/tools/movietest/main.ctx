@@ -16,7 +16,7 @@
 //
 // NAME is a file in GAME/movies (`legal`, `01a`). Exit status 1 if it can't be opened.
 
-use std::{Args, Fs, Io, Mem, alloc, arena, counting, fs, heap, io, mem, slice, utf8}
+use std::{Args, Fs, Io, Mem, Threads, alloc, arena, counting, fs, heap, io, mem, slice, utf8}
 
 const WIDTH: i32 = 800
 const HEIGHT: i32 = 600
@@ -34,7 +34,7 @@ struct Options {
     wall_clock: bool,
 }
 
-fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } -> i32 {
+fn main { mut threads: Threads, mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } -> i32 {
     let o = parse_args{ &io, args } ifnull { return 2 }
     let pages = mem::pages{ &mem, size = 268435456 } ifnull {
         io::eprintln{ &io, s = utf8::from_literal{ "movietest: out of memory" } }
@@ -42,7 +42,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
     }
     let mut heap = arena::new{ buf = pages }
     let mut h = heap::new{ &mem }
-    run{ &io, &fs, &sdl, &heap, &h, o } iferr err{ error } {
+    run{ &threads, &io, &fs, &sdl, &heap, &h, o } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("movietest: failed: {}\n", error) }
         match error {
             gpu::shader_failed{ log } => { io::print_fmt{ &io, text = @fmt("{}\n", log) } }
@@ -56,7 +56,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
     return 0
 }
 
-fn run { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, mut h: heap::Heap, o: Options } -> ! {
+fn run { mut threads: Threads, mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, mut h: heap::Heap, o: Options } -> ! {
     try sdl::init{ &sdl, flags = sdl::INIT_VIDEO | sdl::INIT_EVENTS }
     defer sdl::quit{ &sdl }
     let config = render::make_config{ title = "movietest", width = WIDTH, height = HEIGHT, hidden = not o.show }
@@ -70,25 +70,25 @@ fn run { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, mut 
     let pixels = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = @as(usize, size.width) * @as(usize, size.height) * 4 }
 
     if o.show {
-        let opened = audio::open{ &sdl, rate = 44100, latency_ms = 60 } iferr err{ error } {
+        let opened = audio::open{ &sdl, &threads, rate = 44100, latency_ms = 60 } iferr err{ error } {
             io::print_fmt{ &io, text = @fmt("no sound device ({}): playing silent\n", error) }
             null
         }
         if opened != null {
             let adev = try alloc::new(audio::Device, arena::Arena){ realloc = arena::alloc, &heap, value = opened }
             defer audio::close{ &sdl, dev = adev }
-            let m = try mix::make{ realloc = arena::alloc, &heap, rate = adev.rate, voices_2d = 24, voices_3d = 16 }
+            let m = try mix::make{ &threads, realloc = arena::alloc, &heap, rate = adev.rate, voices_2d = 24, voices_3d = 16 }
             return try play{ &io, &fs, &sdl, &dev, &frame, heap = &h, &tables, mixer = m, adev, rate = adev.rate, pixels, o }
         }
         return try play{ &io, &fs, &sdl, &dev, &frame, heap = &h, &tables, mixer = null, adev = null, rate = 44100, pixels, o }
     }
-    let m = try mix::make{ realloc = arena::alloc, &heap, rate = 44100, voices_2d = 24, voices_3d = 16 }
+    let m = try mix::make{ &threads, realloc = arena::alloc, &heap, rate = 44100, voices_2d = 24, voices_3d = 16 }
     try play{ &io, &fs, &sdl, &dev, &frame, heap = &h, &tables, mixer = m, adev = null, rate = 44100, pixels, o }
 }
 
 // Opens the movie, runs it to its end (or a skip), and prints what happened.
 fn play { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut dev: gpu::Device, mut frame: render::Frame, mut heap: heap::Heap,
-          mut tables: bink_tables::Tables, mixer: ?*mut mix::Mixer, adev: ?*mut audio::Device, rate: u32, pixels: []mut u8, o: Options } -> ! {
+          mut tables: bink_tables::Tables, mixer: ?mix::Shared, adev: ?*mut audio::Device, rate: u32, pixels: []mut u8, o: Options } -> ! {
     let mut counted = counting::new{ realloc = heap::alloc, &heap }
     let mut p = try movie::open{ &fs, &dev, realloc = counting::alloc(heap::Heap), heap = &counted, tables = &tables, mixer, game = o.game, name = o.name }
     let head = p.movie.header
@@ -170,7 +170,7 @@ fn play { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut dev: gpu::Device, mut f
 
 // Keeps the sound going: the device's queue topped up (--show), or, headless, the mixer rendered
 // for the `seconds` that passed (a whole number of frames, the rest carried in `owed`) and thrown away.
-fn pump_sound { mut sdl: sdl::Sdl, mixer: ?*mut mix::Mixer, adev: ?*mut audio::Device, show: bool, seconds: f64, rate: u32, mut owed: f64, scratch: []mut i16 } -> ! {
+fn pump_sound { mut sdl: sdl::Sdl, mixer: ?mix::Shared, adev: ?*mut audio::Device, show: bool, seconds: f64, rate: u32, mut owed: f64, scratch: []mut i16 } -> ! {
     let m = mixer ifnull { return }
     if show {
         if adev != null { try audio::update{ &sdl, dev = adev, m } }

@@ -8,8 +8,6 @@ namespace gate {
         return Gate{ n = 1 }
     }
 
-    // Inside its module, a constructor forwards another's call, `try` included, or returns a
-    // literal of its calls.
     fn pair { n: u32 } -> error(closed)!Pair {
         if n == 0 { return closed }
         return Pair{ left = try open{ fail = false }, right = Gate{ n } }

@@ -15,7 +15,7 @@
 // connects again. Latencies are kept for the first SAMPLES requests of the flood, spread over
 // the clients; the counts take every request.
 
-use std::{Args, Clock, Io, Mem, Net, Threads, alloc, arena, clock, http, io, mem, net, slice, task, thread, utf8}
+use std::{Args, Clock, Io, Mem, Net, Threads, alloc, arena, clock, http, io, mem, net, slice, sync, task, thread, utf8}
 
 const USAGE: []u8 = "usage: load ADDRESS [--idle N] [--clients C] [--seconds S] [--target PATH] [--hold S]\n"
 
@@ -134,7 +134,7 @@ fn main { mut io: Io, mut mem: Mem, mut net: Net, mut threads: Threads, mut cloc
         let mut group: task::Group
         for i in 0..o.clients {
             clients[i] = Client{ requests = 0, errors = 0, kept = 0 }
-            task::start_concurrent_in{ &threads, &group, run = run_client{ &net, &clock, address = o.address, request = request[..request_size], until, samples = samples[i * per..(i + 1) * per], client = &clients[i], _ } } iferr {
+            task::start_concurrent_in{ &threads, &group, run = run_client{ &net, &clock, address = o.address, request = request[..request_size], until, samples = sync::own{ value = samples[i * per..(i + 1) * per] }, client = sync::own{ value = &clients[i] }, _ } } iferr {
                 io::eprint_fmt{ &io, text = @fmt("load: no thread for client {}\n", i) }
                 return 1
             }
@@ -222,11 +222,13 @@ fn ask { mut net: Net, socket: net::Socket, request: []u8, buffer: []mut u8 } ->
 
 // A client of the flood: asks again and again on one kept-alive connection until `until`,
 // connecting again after an error. Its results are its Client's.
-fn run_client { mut net: Net, mut clock: Clock, address: net::Address, request: []u8, until: u64, samples: []mut u64, client: *mut Client } -> ! {
+fn run_client { mut net: Net, mut clock: Clock, address: net::Address, request: []u8, until: u64, samples: sync::Owned([]mut u64), client: sync::Owned(*mut Client) } -> ! {
+    let taken = sync::take{ owned = samples }
+    let mine = sync::take{ owned = client }
     let mut buffer: [65536]u8
     while clock::read_monotonic{ &clock } < until {
         let socket = net::connect{ &net, address } iferr {
-            client.errors = client.errors + 1
+            mine.errors = mine.errors + 1
             continue
         }
         defer net::close{ &net, socket }
@@ -234,15 +236,15 @@ fn run_client { mut net: Net, mut clock: Clock, address: net::Address, request: 
             let t0 = clock::read_monotonic{ &clock }
             if t0 >= until { break }
             let status = ask{ &net, socket, request, buffer = buffer[..] } iferr {
-                client.errors = client.errors + 1
+                mine.errors = mine.errors + 1
                 break
             }
             let t1 = clock::read_monotonic{ &clock }
-            client.requests = client.requests + 1
-            if status != 200 { client.errors = client.errors + 1 }
-            if client.kept < samples.len {
-                samples[client.kept] = t1 - t0
-                client.kept = client.kept + 1
+            mine.requests = mine.requests + 1
+            if status != 200 { mine.errors = mine.errors + 1 }
+            if mine.kept < taken.len {
+                taken[mine.kept] = t1 - t0
+                mine.kept = mine.kept + 1
             }
         }
     }

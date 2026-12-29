@@ -25,4 +25,4 @@ fn main { mut threads: Threads } -> i32 {
 //# path:
 //|   at nth (in_a_task.ctx:5:50)
 //|   at sum (in_a_task.ctx:9:15)
-//|   started at begin (in_a_task.ctx:14:27)
+//|   started at begin (in_a_task.ctx:14:59)

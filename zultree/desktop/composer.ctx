@@ -70,7 +70,7 @@ namespace desk {
     // warning colour where it isn't connected; else the draft's pictures as chips, a note of what
     // went wrong, how many messages wait (a menu of them, each taken out by its item), that a
     // change applies from the agent's next turn, or that Enter queues; Send or Queue on the right.
-    fn show_composer { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef } {
+    fn show_composer { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef } {
         let t = ui.theme
         let lang = ui.lang
         // Files over the window: the composer shows it takes them (where the host can tell).
@@ -115,20 +115,20 @@ namespace desk {
                 ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.info, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::Size{ max = fit.running_most, .. }, .. } }
                 ui::write_fmt{ &ui, text = tr::composer_stop_tip{ lang, who, _ } }
                 let tip = ui::take_text{ &ui }
-                if add_stop_button{ &ui, name = "stop", label = tr::composer_stop{ lang }, tip } { client::ask_stop{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = number } iferr {} }
+                if add_stop_button{ &ui, name = "stop", label = tr::composer_stop{ lang }, tip } { client::ask_stop{ client = find_client{ &app, server = thread.server }, mailbox, &mem, thread = thread.id, agent = number } iferr {} }
             }
             // The agent's mode as the thread list gives it; a thread listed without its agents
             // (from before several agents) has its first agent's.
             let known = picked != null or th != null
             let codex = (if let a = picked { a.agent } else { kind }) == proto::Agent::codex
             if fit.collapse {
-                show_settings_menu{ &ui, &app, &mailbox, &mem, thread, picked, number, mode, known, running, codex }
+                show_settings_menu{ &ui, &app, mailbox, &mem, thread, picked, number, mode, known, running, codex }
             } else {
                 if let a = picked {
-                    show_model_picker{ &ui, &app, &mailbox, &mem, thread, a }
-                    show_effort_picker{ &ui, &app, &mailbox, &mem, thread, a }
+                    show_model_picker{ &ui, &app, mailbox, &mem, thread, a }
+                    show_effort_picker{ &ui, &app, mailbox, &mem, thread, a }
                 }
-                show_mode_picker{ &ui, &app, &mailbox, &mem, thread, number, mode, known, running, codex }
+                show_mode_picker{ &ui, &app, mailbox, &mem, thread, number, mode, known, running, codex }
             }
             ui::end{ &ui, scope = row }
         }
@@ -179,7 +179,7 @@ namespace desk {
                 draft.lit = 0
                 let f = get_client{ app, server = thread.server }.files
                 if f.thread != thread.id or (not f.have and not f.failed and f.request == 0) or app.now >= app.files_at + FILES_FRESH_MS {
-                    client::ask_list_files{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id } iferr {}
+                    client::ask_list_files{ client = find_client{ &app, server = thread.server }, mailbox, &mem, thread = thread.id } iferr {}
                     app.files_at = app.now
                 }
             }
@@ -204,7 +204,7 @@ namespace desk {
             if not linked { show_link_trouble{ &ui, app, server = thread.server } }
             let said = show_attachment_chips{ &ui, &app, draft }
             let notes = show_draft_notes{ &ui, draft = draft.* }
-            let queued = show_queued{ &ui, &app, &mailbox, &mem, thread, kind, several }
+            let queued = show_queued{ &ui, &app, mailbox, &mem, thread, kind, several }
             let applying = find_applies{ app, thread }
             let applies = applying != null
             if let x = applying {
@@ -222,7 +222,7 @@ namespace desk {
             let label = if running { tr::composer_queue{ lang } } else { tr::composer_send{ lang } }
             let send = ui::add_button{ &ui, label, opts = ui::Opts{ id = "send", icon = if running { ui::lucide::list_plus } else { ui::lucide::send_horizontal }, enabled = not empty, tip = if running { queue_tip } else { "" }, .. } }
             ui::end{ &ui, scope = row }
-            if (e.submitted or send) and not empty and is_thread_listed{ app, thread } { send_draft{ &ui, &app, &mailbox, &mem, draft, thread, agent = number } }
+            if (e.submitted or send) and not empty and is_thread_listed{ app, thread } { send_draft{ &ui, &app, mailbox, &mem, draft, thread, agent = number } }
         }
         ui::end{ &ui, scope = frame }
         show_attachment_view{ &ui, &app, draft }
@@ -296,7 +296,7 @@ namespace desk {
     // The settings menu, where the top row is short (fit_top_row): an icon button whose menu holds
     // the model, the effort and the mode, each a submenu named with what it is now. A failed turn's
     // Pick a model opens it.
-    fn show_settings_menu { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, picked: ?client::Agent, number: u32, mode: proto::Mode, known: bool, running: bool, codex: bool } {
+    fn show_settings_menu { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, picked: ?client::Agent, number: u32, mode: proto::Mode, known: bool, running: bool, codex: bool } {
         let t = ui.theme
         let lang = ui.lang
         let id = ui::make_id{ ui, name = "settings" }
@@ -320,19 +320,19 @@ namespace desk {
                 ui::write_fmt{ &ui, text = tr::composer_model_menu{ lang, model = if model.len > 0 { model } else { tr::composer_model_own{ lang } }, _ } }
                 let model_label = ui::take_text{ &ui }
                 let m = ui::begin_menu{ &ui, label = model_label, opts = ui::Opts{ id = "model menu", icon = ui::lucide::cpu, .. } }
-                if m.open { add_model_items{ &ui, &app, &mailbox, &mem, thread, a } }
+                if m.open { add_model_items{ &ui, &app, mailbox, &mem, thread, a } }
                 ui::end{ &ui, scope = m }
                 let effort: []u8 = list::items{ list = a.effort }
                 ui::write_fmt{ &ui, text = tr::composer_effort_menu{ lang, effort = if effort.len > 0 { effort } else { tr::composer_effort_own{ lang } }, _ } }
                 let effort_label = ui::take_text{ &ui }
                 let e = ui::begin_menu{ &ui, label = effort_label, opts = ui::Opts{ id = "effort menu", icon = ui::lucide::gauge, .. } }
-                if e.open { add_effort_items{ &ui, &app, &mailbox, &mem, thread, a } }
+                if e.open { add_effort_items{ &ui, &app, mailbox, &mem, thread, a } }
                 ui::end{ &ui, scope = e }
             }
             ui::write_fmt{ &ui, text = tr::composer_mode_menu{ lang, mode = get_mode_name{ &ui, mode }, _ } }
             let mode_label = ui::take_text{ &ui }
             let md = ui::begin_menu{ &ui, label = mode_label, opts = ui::Opts{ id = "mode menu", icon = ui::lucide::shield, enabled = known, .. } }
-            if md.open { take_mode_item{ &ui, &app, &mailbox, &mem, thread, number, mode, running, codex } }
+            if md.open { take_mode_item{ &ui, &app, mailbox, &mem, thread, number, mode, running, codex } }
             ui::end{ &ui, scope = md }
         }
         ui::end{ &ui, scope = menu }
@@ -453,7 +453,7 @@ namespace desk {
     // Once on its way the text and the pictures leave the draft (Ctrl+Z brings the text back),
     // kept until the server answers (Sending, follow_sends). One that can't be asked (too long)
     // stays, and says why.
-    fn send_draft { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, mut draft: Draft, thread: ThreadRef, agent: u32 } {
+    fn send_draft { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, mut draft: Draft, thread: ThreadRef, agent: u32 } {
         let lang = ui.lang
         let mut pictures = list::new(client::SendPicture){ realloc = heap::alloc, heap = app.heap }
         defer list::free{ list = &pictures }
@@ -467,7 +467,7 @@ namespace desk {
             list::free{ list = &held.text }
             return
         }
-        let request = client::ask_send_pictures{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent, text, pictures = list::items{ list = pictures } } iferr err{ error } {
+        let request = client::ask_send_pictures{ client = find_client{ &app, server = thread.server }, mailbox, &mem, thread = thread.id, agent, text, pictures = list::items{ list = pictures } } iferr err{ error } {
             list::free{ list = &held.text }
             draft.notes.len = 0
             add_draft_note{ &draft, note = AttachNote::not_sent, name = if error is client::too_long { client::SEND_TOO_LONG } else { tr::composer_not_sent_memory{ lang } } }
@@ -564,7 +564,7 @@ namespace desk {
     // (list_queued, made again only when the transcript changed); the menu closes when they change
     // while it is open, so a key never picks a message by a place another one had. Whether any
     // waits.
-    fn show_queued { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, kind: proto::Agent, several: bool } -> bool {
+    fn show_queued { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, kind: proto::Agent, several: bool } -> bool {
         let t = ui.theme
         let lang = ui.lang
         let tr = client::find_transcript{ client = get_client{ app, server = thread.server }, thread = thread.id } ifnull { return false }
@@ -609,7 +609,7 @@ namespace desk {
             }
         }
         ui::end{ &ui, scope = menu }
-        if let m = removed { client::ask_remove_message{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, message = m } iferr {} }
+        if let m = removed { client::ask_remove_message{ client = find_client{ &app, server = thread.server }, mailbox, &mem, thread = thread.id, message = m } iferr {} }
         return true
     }
 
@@ -784,7 +784,7 @@ namespace desk {
     // The picked agent's model: a menu of the model picker's items (the one it has checked) and
     // Other…; opened by a failed turn's Pick a model too (`app.model_menu`). A
     // change applies from its next turn.
-    fn show_model_picker { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, a: client::Agent } {
+    fn show_model_picker { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, a: client::Agent } {
         let lang = ui.lang
         let model: []u8 = list::items{ list = a.model }
         let label = if model.len > 0 { model } else { tr::composer_model_own{ lang } }
@@ -796,7 +796,7 @@ namespace desk {
         ui::write_fmt{ &ui, text = @fmt("model {} {} {}", thread.server, thread.id, a.number) }
         let popup = ui::take_text{ &ui }
         let menu = ui::begin_button_menu{ &ui, id = popup, anchor = ui::make_id{ ui, name = "model" }, open, opts = ui::Opts{ .. } }
-        if menu.open { add_model_items{ &ui, &app, &mailbox, &mem, thread, a } }
+        if menu.open { add_model_items{ &ui, &app, mailbox, &mem, thread, a } }
         ui::end{ &ui, scope = menu }
     }
 
@@ -804,7 +804,7 @@ namespace desk {
     // picker's (model_picker.ctx: Default, the program's models, the agent's model where it isn't
     // listed), the one it has checked, and Other…, the Other model dialog. A change applies from
     // its next turn.
-    fn add_model_items { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, a: client::Agent } {
+    fn add_model_items { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, a: client::Agent } {
         let lang = ui.lang
         let model: []u8 = list::items{ list = a.model }
         let mut items = make_model_items{ heap = app.heap }
@@ -827,7 +827,7 @@ namespace desk {
         if ui::add_menu_item{ &ui, label = tr::model_other{ lang }, opts = ui::Opts{ id = "other model", icon = ui::lucide::pencil, .. } } { open_model_dialog{ &app, thread, agent = a.number, model } }
         if let m = chosen {
             if m != model {
-                client::ask_change_agent{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = a.number, kind = null, model = m, effort = null, name = null } iferr {}
+                client::ask_change_agent{ client = find_client{ &app, server = thread.server }, mailbox, &mem, thread = thread.id, agent = a.number, kind = null, model = m, effort = null, name = null } iferr {}
                 note_change{ &app, thread, agent = a.number, running = a.running }
             }
         }
@@ -835,7 +835,7 @@ namespace desk {
 
     // The picked agent's effort: the program's own, then those its model takes. A change applies
     // from its next turn.
-    fn show_effort_picker { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, a: client::Agent } {
+    fn show_effort_picker { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, a: client::Agent } {
         let lang = ui.lang
         let effort: []u8 = list::items{ list = a.effort }
         let label = if effort.len > 0 { effort } else { tr::composer_effort_own{ lang } }
@@ -843,13 +843,13 @@ namespace desk {
         ui::write_fmt{ &ui, text = @fmt("effort {} {} {}", thread.server, thread.id, a.number) }
         let popup = ui::take_text{ &ui }
         let menu = ui::begin_button_menu{ &ui, id = popup, anchor = ui::make_id{ ui, name = "effort" }, open, opts = ui::Opts{ .. } }
-        if menu.open { add_effort_items{ &ui, &app, &mailbox, &mem, thread, a } }
+        if menu.open { add_effort_items{ &ui, &app, mailbox, &mem, thread, a } }
         ui::end{ &ui, scope = menu }
     }
 
     // The effort menu's items (its picker's, and the settings menu's Effort submenu): the
     // program's own, then those its model takes. A change applies from its next turn.
-    fn add_effort_items { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, a: client::Agent } {
+    fn add_effort_items { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, a: client::Agent } {
         let lang = ui.lang
         let effort: []u8 = list::items{ list = a.effort }
         let mut efforts = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
@@ -864,7 +864,7 @@ namespace desk {
         }
         if let x = chosen {
             if x != effort {
-                client::ask_change_agent{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = a.number, kind = null, model = null, effort = x, name = null } iferr {}
+                client::ask_change_agent{ client = find_client{ &app, server = thread.server }, mailbox, &mem, thread = thread.id, agent = a.number, kind = null, model = null, effort = x, name = null } iferr {}
                 note_change{ &app, thread, agent = a.number, running = a.running }
             }
         }
@@ -873,23 +873,23 @@ namespace desk {
     // The picker of the picked agent's mode (DESIGN.md §4.9): the mode as the server lists it; one
     // picked is asked for, and applies at once, but for Codex (`codex`) made stricter while its
     // turn runs (`running`), which takes it from its next turn.
-    fn show_mode_picker { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, number: u32, mode: proto::Mode, known: bool, running: bool, codex: bool } {
+    fn show_mode_picker { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, number: u32, mode: proto::Mode, known: bool, running: bool, codex: bool } {
         let lang = ui.lang
         let open = add_menu_button{ &ui, name = "mode", label = get_mode_name{ &ui, mode }, icon = ui::lucide::shield, tip = tr::composer_mode_tooltip{ lang }, enabled = known, most = 120.0 }
         ui::write_fmt{ &ui, text = @fmt("mode {} {}", thread.server, thread.id) }
         let popup = ui::take_text{ &ui }
         let menu = ui::begin_button_menu{ &ui, id = popup, anchor = ui::make_id{ ui, name = "mode" }, open, opts = ui::Opts{ .. } }
-        if menu.open { take_mode_item{ &ui, &app, &mailbox, &mem, thread, number, mode, running, codex } }
+        if menu.open { take_mode_item{ &ui, &app, mailbox, &mem, thread, number, mode, running, codex } }
         ui::end{ &ui, scope = menu }
     }
 
     // The mode menu's items (its picker's, and the settings menu's Mode submenu), the one picked
     // asked for. It applies next turn only where Codex (`codex`) is made stricter while its turn
     // runs: Codex keeps the policy a turn started with.
-    fn take_mode_item { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, number: u32, mode: proto::Mode, running: bool, codex: bool } {
+    fn take_mode_item { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, number: u32, mode: proto::Mode, running: bool, codex: bool } {
         if let m = add_mode_items{ &ui, now = mode } {
             if m != mode {
-                client::ask_set_mode{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = number, mode = m } iferr {}
+                client::ask_set_mode{ client = find_client{ &app, server = thread.server }, mailbox, &mem, thread = thread.id, agent = number, mode = m } iferr {}
                 if codex { note_mode{ &app, thread, agent = number, running, from = mode, to = m } }
             }
         }
@@ -926,7 +926,7 @@ namespace desk {
 
     // A model by its name, any the server takes: a field, a fixed line that says what is wrong
     // with it, Cancel and Set (an empty name is the program's own).
-    fn show_model_dialog { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn show_model_dialog { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let t = ui.theme
         let lang = ui.lang
         let d = ui::begin_dialog{ &ui, title = tr::model_title{ lang }, open = &app.naming_model.open, opts = ui::Opts{ box = get_dialog_box{ width = 420.0 }, .. } }
@@ -951,7 +951,7 @@ namespace desk {
                 m.open = false
                 set_new_model{ &app, tab, model = kept[..k] }
             } else if (set or entered) and good {
-                client::ask_change_agent{ client = find_client{ &app, server = m.thread.server }, &mailbox, &mem, thread = m.thread.id, agent = m.agent, kind = null, model = name, effort = null, name = null } iferr {}
+                client::ask_change_agent{ client = find_client{ &app, server = m.thread.server }, mailbox, &mem, thread = m.thread.id, agent = m.agent, kind = null, model = name, effort = null, name = null } iferr {}
                 m.open = false
                 let running = if let a = find_agent{ agents = list::items{ list = get_client{ app, server = m.thread.server }.agents }, thread = m.thread.id, number = m.agent } { a.running } else { false }
                 note_change{ &app, thread = m.thread, agent = m.agent, running }
@@ -1171,12 +1171,12 @@ namespace desk {
 
     // The pictures `show_sent_pictures` showed that the client hasn't asked the server for:
     // asked for, once each.
-    fn ask_sent_pictures { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn ask_sent_pictures { mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         for s in list::items{ list = app.shown } {
             if s.have or s.failed { continue }
             let name: []u8 = s.name[..s.name_len]
             if client::find_fetched{ client = get_client{ app, server = s.thread.server }, thread = s.thread.id, name } != null { continue }
-            client::ask_picture{ client = find_client{ &app, server = s.thread.server }, &mailbox, &mem, thread = s.thread.id, name } iferr {}
+            client::ask_picture{ client = find_client{ &app, server = s.thread.server }, mailbox, &mem, thread = s.thread.id, name } iferr {}
         }
     }
 

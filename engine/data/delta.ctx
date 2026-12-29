@@ -25,7 +25,7 @@ use std::{Fs, arena, fs, list, slice, utf8}
 namespace data {
     struct Codec(T) {
         kind: []u8,
-        read: fn{ rec: Record } -> !T from rec,     // the row (or its error) may point into the record
+        read: fn{ rec: Record } -> !T,     // the row (or its error) may point into the record
         write: fn{ row: T, mut b: Builder } -> !,
     }
 

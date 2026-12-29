@@ -9,19 +9,19 @@
 // Options: --game DIR, --size WxH, --scale S (0 auto), --no-movies, --no-audio, --seconds N.
 // New Game, Load Game and Quit print what the engine would do and, for Quit, leave.
 
-use std::{Args, Fs, Io, Mem, alloc, arena, heap, io, mem, slice, utf8}
+use std::{Args, Fs, Io, Mem, Threads, alloc, arena, heap, io, mem, slice, utf8}
 
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
 struct Options { game: []u8, width: i32, height: i32, scale: f32, movies: bool, audio: bool, seconds: f64 }
 
-fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } -> i32 {
+fn main { mut threads: Threads, mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } -> i32 {
     let o = parse_args{ &io, args } ifnull { return 2 }
     let pages = mem::pages{ &mem, size = 536870912 } ifnull { return 1 }
     let scratch = mem::pages{ &mem, size = 134217728 } ifnull { return 1 }
     let mut heap = arena::new{ buf = pages }
     let mut h = heap::new{ &mem }
-    run{ &io, &fs, &sdl, &heap, &h, scratch, o } iferr err{ error } {
+    run{ &threads, &io, &fs, &sdl, &heap, &h, scratch, o } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("menurun: failed: {}\n", error) }
         match error {
             gpu::shader_failed{ log } => { io::print_fmt{ &io, text = @fmt("{}\n", log) } }
@@ -36,7 +36,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
 }
 
 fn run {
-    mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, mut h: heap::Heap, scratch: alloc::Bytes, o: Options,
+    mut threads: Threads, mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, mut h: heap::Heap, scratch: alloc::Bytes, o: Options,
 } -> ! {
     try sdl::init{ &sdl, flags = sdl::INIT_VIDEO | sdl::INIT_EVENTS }
     defer sdl::quit{ &sdl }
@@ -60,14 +60,14 @@ fn run {
     _ = sdl::SDL_ShowCursor{ &sdl, toggle = 0 }
 
     // Sound: a device the mixer is topped up on every frame.
-    let mut mixer: ?*mut mix::Mixer = null
+    let mut mixer: ?mix::Shared = null
     let mut adev: ?*mut audio::Device = null
     if o.audio {
-        let opened = audio::open{ &sdl, rate = 44100, latency_ms = 80 } iferr { null }
+        let opened = audio::open{ &sdl, &threads, rate = 44100, latency_ms = 80 } iferr { null }
         if opened != null {
             let slot = try alloc::new(audio::Device, heap::Heap){ realloc = heap::alloc, heap = &h, value = opened }
             adev = slot
-            let m = try mix::make(heap::Heap){ realloc = heap::alloc, heap = &h, rate = slot.rate, voices_2d = 24, voices_3d = 16 }
+            let m = try mix::make(heap::Heap){ &threads, realloc = heap::alloc, heap = &h, rate = slot.rate, voices_2d = 24, voices_3d = 16 }
             mixer = m
             gui::set_mixer{ &g, mixer = m }
         }
@@ -122,9 +122,9 @@ fn run {
         gpu::present{ &dev, &sdl }
     }
     let a = adev
-    if a != null { io::print_fmt{ &io, text = @fmt("audio underruns: {}\n", a.underruns) } }
+    if a != null { io::print_fmt{ &io, text = @fmt("audio underruns: {}\n", audio::underruns{ dev = a }) } }
     let m = mixer
-    if m != null { io::print_fmt{ &io, text = @fmt("mixer errors: {}\n", m.errors) } }
+    if m != null { io::print_fmt{ &io, text = @fmt("mixer errors: {}\n", mix::count_errors{ m = m }) } }
     frontend::leave{ &fe, &g, &dev, mixer }
     if a != null { audio::close{ &sdl, dev = a } }
 }

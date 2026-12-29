@@ -238,11 +238,25 @@ extern void (*ctx_frames_put)(ctx_frame *f);
 // function it is in.
 
 static inline void ctx_frame_back(ctx_frame *f) { CTX_FRAMES_SET(f->up); }
+#ifdef CTX_CHECK
+// Built with `--check-memory` (ctxcheck.c), every function has a frame and notes it as it
+// begins, as before a call of C, so that a fault, which any instruction may be, has a path. A
+// local whose address is taken lives in memory of its own until the function returns.
+typedef struct { const ctx_where *in; char *live, *from, *part; } ctx_locals;
+void ctx_locals_begin(ctx_locals *m, const ctx_where *in);
+void *ctx_local(uint64_t size);
+void ctx_locals_end(ctx_locals *m);
+#define CTX_LOCALS(where) ctx_locals _locals __attribute__((cleanup(ctx_locals_end))); ctx_locals_begin(&_locals, (where))
+#endif
 #ifndef CTX_NO_PATH
 #define CTX_UP ctx_frame *_up,
 #define CTX_UP0 ctx_frame *_up
 #define CTX_UPV _up
+#ifdef CTX_CHECK
+#define CTX_FRAME(where) ctx_frame _ctx_frame __attribute__((cleanup(ctx_frame_back))) = { _up, (where), 0 }; CTX_FRAMES_SET(&_ctx_frame)
+#else
 #define CTX_FRAME(where) ctx_frame _ctx_frame; _ctx_frame.up = _up; _ctx_frame.in = (where)
+#endif
 // One store for each call: a second one cost the script VM of a game 13% of its time, and this 4%.
 #define CTX_AT(l, c) (_ctx_frame.at = (uint32_t)(l) | (uint32_t)(c) << 20)
 #define CTX_ME &_ctx_frame,
@@ -275,6 +289,9 @@ static inline void ctx_frame_back(ctx_frame *f) { CTX_FRAMES_SET(f->up); }
 #define CTX_BACK() ((void)0)
 #endif
 
+// The name of the file a ctx_where names, for ctxcheck.c.
+const char *ctx_file_name(uint32_t file);
+
 // What a callback's frame is in: C code, which called it.
 extern const ctx_where ctx_c_code;
 
@@ -304,7 +321,11 @@ ctx_path_entry ctx_path_frame(uint64_t index);
 // earlier record of the same bind can still be called when it runs again (ctxc/emit_c.ctx,
 // Records); otherwise it is borrowed from a stack that the function restores on return.
 
-typedef struct ctx_fn { void (*code)(void); } ctx_fn;
+//
+// `kind` says how a task's copy of the record is made (below): null for one that lasts as long
+// as the program, which is shared, and for a `&fn`'s, which is never copied.
+struct ctx_fn_kind;
+typedef struct ctx_fn { void (*code)(void); const struct ctx_fn_kind *kind; } ctx_fn;
 typedef struct { ctx_fn base; ctx_fn *inner; } ctx_adapter;
 
 // Where the runtime takes memory for records from once its own is used up (64 KiB for
@@ -337,14 +358,31 @@ void *ctx_alloc(size_t n);                 // permanent storage, not zeroed
 // The adapter of `fn` value `inner` with `code`: the same record for the same pair.
 ctx_fn *ctx_adapt(ctx_fn *inner, void (*code)(void));
 
-// A task's record (spec §15, Tasks): a bind written as a start's `run`, whose record holds its
-// size after its code, so that the task's backend can copy it (@record_size, @record_copy).
-// After them, where it was started: the function, and the start's position in it.
-typedef struct { ctx_fn base; uint64_t size; ctx_slice name; const ctx_where *in; uint32_t line, col; } ctx_task_rec;
 // The name of the task fn whose record rec is, or a copy of one.
 ctx_slice ctx_task_name(void *rec);
-// Copies record `rec` into `into`, which holds at least `len` bytes: a panic if they're fewer.
+// Copies record `rec` and all that it reads (below) into `into`, which holds at least `len`
+// bytes: a panic if they're fewer. ctx_rec_size is how many it needs.
+uint64_t ctx_rec_size(ctx_fn *rec);
 void ctx_rec_copy(void *into, uint64_t len, ctx_fn *rec);
+
+// What a `&thread fn` holds is copied with it (spec Â§15, Tasks): the bytes of its read-only
+// slices and C strings, and the records of the function values among its fields, one after another
+// in the memory its own record goes in. A carrier goes over them twice: with `into` null, to
+// count in `at` the bytes they take, changing nothing; then to copy them, after which what it is
+// given points into the copy. A record's `carry` goes over the fields of one.
+typedef struct { char *into; uint64_t at, len; } ctx_carrier;
+// It says as well the name of the fn it is a bind of, and where the bind is, in which function:
+// a task's, for a panic's report.
+typedef struct ctx_fn_kind { uint64_t size; void (*carry)(ctx_fn *rec, ctx_carrier *k); const char *name; uint64_t name_len; const ctx_where *in; uint32_t line, col; } ctx_fn_kind;
+extern const ctx_fn_kind ctx_adapter_kind;
+// The slice at `p`, of elements of `size` bytes: gives its elements, the copies if it copied.
+void *ctx_carry_slice(void *k, void *p, uint64_t size, uint64_t align);
+void *ctx_carry_text(void *k, void *p);         // the C string at `p`, with its NUL
+void *ctx_carry_fn(void *k, void *p);           // the function value at `p`
+// The text of an error that a task fails with, which may be in the task's copy: the `[]u8` or
+// the C string at `p` becomes one that lasts as long as the program, the same for the same text.
+void *ctx_carry_kept(void *k, void *p);
+void *ctx_carry_kept_text(void *k, void *p);
 
 // ---- integer arithmetic
 

@@ -9,25 +9,25 @@ use std::{Fs, Mem, Net, Random, Test, Threads, fs, heap, net, sync, task, test, 
 namespace start_tests {
     struct Frame { ui: ui::Ui, d: ui_test::Driver }
 
-    fn step { mut f: Frame, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, count: u32 } {
-        for _ in 0..count { ui_test::step_frame{ d = &f.d, ui = &f.ui, show = show_dialogs{ &app, &mailbox, &mem, _ } } }
+    fn step { mut f: Frame, mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, count: u32 } {
+        for _ in 0..count { ui_test::step_frame{ d = &f.d, ui = &f.ui, show = show_dialogs{ &app, mailbox, &mem, _ } } }
     }
 
     // The dialogs, over the status bar (whose Start… shows beside the start dialog).
-    fn show_dialogs { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, mut ui: ui::Ui } {
+    fn show_dialogs { mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, mut ui: ui::Ui } {
         desk::show_status{ &ui, &app }
-        desk::show_start_dialog{ &ui, &app, &mailbox }
-        desk::show_question{ &ui, &app, &mailbox, &mem }
+        desk::show_start_dialog{ &ui, &app, mailbox }
+        desk::show_question{ &ui, &app, mailbox, &mem }
     }
 
-    fn click { mut f: Frame, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, label: []u8 } -> bool {
+    fn click { mut f: Frame, mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, label: []u8 } -> bool {
         let n = find_labeled{ ui = f.ui, label } ifnull { return false }
         _ = ui_test::move_pointer{ ui = &f.ui, x = n.rect.x + 4, y = n.rect.y + n.rect.h / 2 }
-        step{ &f, &app, &mailbox, &mem, count = 1 }
+        step{ &f, &app, mailbox, &mem, count = 1 }
         _ = ui_test::push_button{ ui = &f.ui, button = 0, down = true, clicks = 1 }
-        step{ &f, &app, &mailbox, &mem, count = 1 }
+        step{ &f, &app, mailbox, &mem, count = 1 }
         _ = ui_test::push_button{ ui = &f.ui, button = 0, down = false, clicks = 1 }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         return true
     }
 
@@ -38,8 +38,8 @@ namespace start_tests {
     fn ignore_wake {} {}
 
     // What the link said last, taken as a frame takes it.
-    fn take { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ! {
-        _ = try client::take_inbox{ client = desk::find_client{ app = &app, server = 0 }, &mem, &mailbox }
+    fn take { mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ! {
+        _ = try client::take_inbox{ client = desk::find_client{ app = &app, server = 0 }, &mem, mailbox }
         _ = desk::follow_start{ &app }
     }
 
@@ -67,19 +67,22 @@ namespace start_tests {
         let mut app = try make_test_app{ heap = &h }
         app.can_start = true
         app.start_data = data
-        let mut asked = sync::atomic(u32){ value = 0 }
-        let mut failing = sync::atomic(u32){ value = 1 }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let asked = try sync::atomic(u32){ &threads, value = 0 }
+        defer sync::free_atomic{ atomic = asked }
+        let failing = try sync::atomic(u32){ &threads, value = 1 }
+        defer sync::free_atomic{ atomic = failing }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, link = 0, address, host = "127.0.0.1", data, start = launch_tests::start_switching{ &fs, data, &failing, &asked, _ }, wake = ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, mailbox, link = 0, address, host = "127.0.0.1", data, start = launch_tests::start_switching{ &fs, data, failing, asked, _ }, wake = ignore_wake, _ } }
         defer _ = task::cancel{ &threads, task = &link }
         let mut f = try make_frame{ heap = &h }
 
         // No server here: the dialog opens by itself, once, and says where one would listen.
-        try launch_tests::wait_state{ &threads, &mailbox, state = client::State::absent }
-        try take{ &app, &mailbox, &mem }
+        try launch_tests::wait_state{ &threads, mailbox, state = client::State::absent }
+        try take{ &app, mailbox, &mem }
         @require(&t, app.start_open)
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "No server on this machine" } and has_shape{ ui = f.ui, text = "Start server" })
         @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "Listens on this machine only, 127.0.0.1:7421." })
         @expect(&t, has_shape{ ui = f.ui, text = "Start…" } and f.ui.stats.problems == 0)
@@ -87,22 +90,22 @@ namespace start_tests {
         @expect(&t, find_labeled{ ui = f.ui, label = "start status" } != null)
 
         // A start that fails says why, and Retry asks again, with the service this time.
-        @require(&t, click{ &f, &app, &mailbox, &mem, label = "go" })
-        try launch_tests::wait_state{ &threads, &mailbox, state = client::State::start_failed }
-        try take{ &app, &mailbox, &mem }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @require(&t, click{ &f, &app, mailbox, &mem, label = "go" })
+        try launch_tests::wait_state{ &threads, mailbox, state = client::State::start_failed }
+        try take{ &app, mailbox, &mem }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "Can't start it: the server stopped" } and has_shape{ ui = f.ui, text = "Retry" })
-        @expect(&t, sync::load(u32){ atomic = &asked } == 1)
+        @expect(&t, sync::load(u32){ atomic = asked } == 1)
         // One size in every state.
         @expect(&t, devices_tests::get_dialog_rect{ ui = f.ui } == first)
-        sync::store(u32){ atomic = &failing, value = 0 }
-        @require(&t, click{ &f, &app, &mailbox, &mem, label = "service" })
+        sync::store(u32){ atomic = failing, value = 0 }
+        @require(&t, click{ &f, &app, mailbox, &mem, label = "service" })
         @expect(&t, app.start_service)
-        @require(&t, click{ &f, &app, &mailbox, &mem, label = "go" })
-        try launch_tests::wait_state{ &threads, &mailbox, state = client::State::connected }
-        try take{ &app, &mailbox, &mem }
+        @require(&t, click{ &f, &app, mailbox, &mem, label = "go" })
+        try launch_tests::wait_state{ &threads, mailbox, state = client::State::connected }
+        try take{ &app, mailbox, &mem }
         @expect(&t, not app.start_open)
-        @expect(&t, sync::load(u32){ atomic = &asked } == 101)
+        @expect(&t, sync::load(u32){ atomic = asked } == 101)
         @expect(&t, f.ui.stats.problems == 0 and f.ui.stats.dropped == 0)
     }
 

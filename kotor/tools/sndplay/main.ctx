@@ -26,7 +26,7 @@
 //   --voices N       (with --mixed) N - 1 more looping copies, half of them 3D, and the time the
 //                    mixing took
 
-use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, math as libm, mem, slice, utf8}
+use std::{Args, Fs, Io, Mem, Threads, alloc, arena, fs, heap, io, math as libm, mem, slice, utf8}
 
 error bad_args
 error no_such_sound
@@ -48,7 +48,7 @@ struct Options {
     game: []u8,
 }
 
-fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } -> i32 {
+fn main { mut threads: Threads, mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } -> i32 {
     let opts = parse_args{ &io, args } ifnull { return 2 }
     let pages = mem::pages{ &mem, size = 268435456 } ifnull {
         io::eprintln{ &io, s = utf8::from_literal{ "sndplay: out of memory" } }
@@ -56,7 +56,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
     }
     let mut heap = arena::new{ buf = pages }
     let mut h = heap::new{ &mem }
-    run{ &io, &fs, &sdl, &heap, &h, opts } iferr err{ error } {
+    run{ &threads, &io, &fs, &sdl, &heap, &h, opts } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("sndplay: {}: {}\n", opts.path, error) }
         match error {
             sdl::failed => { io::print_fmt{ &io, text = @fmt("SDL: {}\n", sdl::last_error{ &sdl }) } }
@@ -69,7 +69,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
     return 0
 }
 
-fn run { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, mut h: heap::Heap, opts: Options } -> ! {
+fn run { mut threads: Threads, mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, mut h: heap::Heap, opts: Options } -> ! {
     let bytes = match fs::read_all{ &fs, &heap, realloc = arena::alloc, path = opts.path } {
         ok{ value } => { value }
         err{ error } => {
@@ -90,9 +90,9 @@ fn run { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, mut 
     }
     let mixed_out = opts.mixed
     if mixed_out != null {
-        return try write_mixed{ &io, &fs, &sdl, &heap, bytes, opts, out = mixed_out }
+        return try write_mixed{ &threads, &io, &fs, &sdl, &heap, bytes, opts, out = mixed_out }
     }
-    try play{ &io, &sdl, &heap, bytes, opts }
+    try play{ &threads, &io, &sdl, &heap, bytes, opts }
 }
 
 // The stream's own samples, into a WAV.
@@ -133,8 +133,8 @@ fn orbit_at { r: f32, t: f64 } -> math::Vec3 {
 }
 
 // The mixer's output, rendered offline into a WAV.
-fn write_mixed { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, bytes: []u8, opts: Options, out: []u8 } -> ! {
-    let m = try mix::make{ realloc = arena::alloc, &heap, rate = opts.rate, voices_2d = 24, voices_3d = 16 }
+fn write_mixed { mut threads: Threads, mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, bytes: []u8, opts: Options, out: []u8 } -> ! {
+    let m = try mix::make{ &threads, realloc = arena::alloc, &heap, rate = opts.rate, voices_2d = 24, voices_3d = 16 }
     // --feed: the file decoded here and pushed into a feed voice as a movie's sound would be.
     let src = try snd::make{ realloc = arena::alloc, &heap }
     let mut h: mix::Handle
@@ -188,7 +188,7 @@ fn write_mixed { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Are
 }
 
 // Keeps a feed voice's ring full from `src`, carrying what didn't fit in `pending`.
-fn push_feed { m: *mut mix::Mixer, h: mix::Handle, src: *mut snd::Stream, pending: []mut i16, mut pending_frames: usize } -> ! {
+fn push_feed { m: mix::Shared, h: mix::Handle, src: *mut snd::Stream, pending: []mut i16, mut pending_frames: usize } -> ! {
     let ch: usize = src.info.channels
     while true {
         if pending_frames == 0 {
@@ -210,16 +210,16 @@ fn push_feed { m: *mut mix::Mixer, h: mix::Handle, src: *mut snd::Stream, pendin
 }
 
 // Through SDL, until the sound ends, --seconds pass, or Ctrl+C.
-fn play { mut io: Io, mut sdl: sdl::Sdl, mut heap: arena::Arena, bytes: []u8, opts: Options } -> ! {
+fn play { mut threads: Threads, mut io: Io, mut sdl: sdl::Sdl, mut heap: arena::Arena, bytes: []u8, opts: Options } -> ! {
     if not sdl::check_layout{} { return bad_args }
     try sdl::init{ &sdl, flags = sdl::INIT_TIMER }
     defer sdl::quit{ &sdl }
-    let mut dev = try audio::open{ &sdl, rate = opts.rate, latency_ms = opts.latency }
+    let mut dev = try audio::open{ &sdl, &threads, rate = opts.rate, latency_ms = opts.latency }
     defer audio::close{ &sdl, &dev }
     let driver = sdl::SDL_GetCurrentAudioDriver{ &sdl } ifnull { "?" }
     io::print_fmt{ &io, text = @fmt("playing through {} at {} Hz, {} ms ahead\n", driver, dev.rate, opts.latency) }
     io::flush{ &io }
-    let m = try mix::make{ realloc = arena::alloc, &heap, rate = dev.rate, voices_2d = 24, voices_3d = 16 }
+    let m = try mix::make{ &threads, realloc = arena::alloc, &heap, rate = dev.rate, voices_2d = 24, voices_3d = 16 }
     let h = try mix::play{ m, bytes, p = params_of{ opts } }
     let start = sdl::ticks{ &sdl }
     let mut last_print: u64 = 0
@@ -241,7 +241,7 @@ fn play { mut io: Io, mut sdl: sdl::Sdl, mut heap: arena::Arena, bytes: []u8, op
     }
     // Let the queue play out.
     while audio::queued{ &sdl, dev } > 0 { sdl::delay{ &sdl, ms = 10 } }
-    io::print_fmt{ &io, text = @fmt("done; underruns {}, stream errors {}\n", dev.underruns, m.errors) }
+    io::print_fmt{ &io, text = @fmt("done; underruns {}, stream errors {}\n", audio::underruns{ dev = &dev }, mix::count_errors{ m = m }) }
 }
 
 fn has_path_chars { s: []u8 } -> bool {

@@ -11,7 +11,7 @@
 //| {"type":"diagnostic","severity":"error","file":"{dir}/a.ctx","line":18,"column":9,"end_line":18,"end_column":11,"message":"expected a name, found 'fn': `fn` is a keyword and can't be a name; use another, such as `fn_`","notes":[],"fixes":[{"safe":false,"message":"use another name, here and where it is used","edits":[{"file":"{dir}/a.ctx","line":18,"column":9,"end_line":18,"end_column":11,"text":"fn_"}]}]}
 //| {"type":"diagnostic","severity":"error","file":"{dir}/a.ctx","line":12,"column":11,"end_line":12,"end_column":13,"message":"`swap` has no field `x`: write `a = &x` or `b = &x`","notes":[],"fixes":[{"safe":false,"message":"name the field, `a`","edits":[{"file":"{dir}/a.ctx","line":12,"column":11,"end_line":12,"end_column":13,"text":"a = &x"}]},{"safe":false,"message":"name the field, `b`","edits":[{"file":"{dir}/a.ctx","line":12,"column":11,"end_line":12,"end_column":13,"text":"b = &x"}]}]}
 //| {"type":"diagnostic","severity":"error","file":"{dir}/a.ctx","line":15,"column":17,"end_line":15,"end_column":22,"message":"operands of `+` have incompatible types: i32 and u32; convert one with @as","notes":[],"fixes":[{"safe":false,"message":"convert `x` to u32","edits":[{"file":"{dir}/a.ctx","line":15,"column":15,"end_line":15,"end_column":16,"text":"@as(u32, x)"}]},{"safe":false,"message":"convert `big` to i32","edits":[{"file":"{dir}/a.ctx","line":15,"column":19,"end_line":15,"end_column":22,"text":"@as(i32, big)"}]}]}
-//| {"type":"summary","errors":5,"more":false,"waiting":["order","tasks","consts"]}
+//| {"type":"summary","errors":5,"more":false,"waiting":["order","consts"]}
 //# $ ctxc check --fix {dir}/a.ctx
 //# exit: 1
 //# stderr:
@@ -20,7 +20,7 @@
 //| {dir}/a.ctx:18:9: error: expected a name, found 'fn': `fn` is a keyword and can't be a name; use another, such as `fn_`
 //| {dir}/a.ctx:12:11: error: `swap` has no field `x`: write `a = &x` or `b = &x`
 //| {dir}/a.ctx:15:17: error: operands of `+` have incompatible types: i32 and u32; convert one with @as
-//| check: 5 errors; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code
+//| check: 5 errors; not checked until the program has no other error: the order of a call's fields, consts computed by running code
 //# file a.ctx:
 //| // Errors with more than one way to go on: each has suggestions, and `--fix` applies none.
 //| use std::{Io, io}

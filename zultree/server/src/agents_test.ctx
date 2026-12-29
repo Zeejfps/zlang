@@ -95,16 +95,16 @@ namespace agents_tests {
         return agent::Programs{ claude, codex, stop_ns = 2 * SECOND, retry_ns = SECOND / 20, idle_ns, data = "", .. }
     }
 
-    fn send_to { mut hub: sync::Guarded(hub::Hub), mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, text: []u8 } -> ! {
-        try sync::with{ guarded = &hub, run = hub::send{ &fs, &mem, thread, agent, time = 0, text, _ } }
+    fn send_to { hub: sync::Guarded(hub::Hub), mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, text: []u8 } -> ! {
+        try sync::with{ guarded = hub, run = hub::send{ &fs, &mem, thread, agent, time = 0, text, _ } }
     }
 
-    fn add_agent { mut hub: sync::Guarded(hub::Hub), mut fs: Fs, mut mem: Mem, thread: u64, kind: proto::Agent } -> !u32 {
-        return try sync::with{ guarded = &hub, run = hub::add_agent{ &fs, &mem, thread, kind, mode = proto::Mode::full, model = "", effort = "", name = "", role = hub::RoleChoice{ .. }, time = 0, _ } }
+    fn add_agent { hub: sync::Guarded(hub::Hub), mut fs: Fs, mut mem: Mem, thread: u64, kind: proto::Agent } -> !u32 {
+        return try sync::with{ guarded = hub, run = hub::add_agent{ &fs, &mem, thread, kind, mode = proto::Mode::full, model = "", effort = "", name = "", role = hub::RoleChoice{ .. }, time = 0, _ } }
     }
 
-    fn wait_turns { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64, n: u32 } -> ! {
-        try task::run_within{ cancel = &threads, nanoseconds = DEADLINE_NS, run = agent_tests::wait_turns{ &threads, &hub, thread, n, _ } }
+    fn wait_turns { mut threads: Threads, hub: sync::Guarded(hub::Hub), thread: u64, n: u32 } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = DEADLINE_NS, run = agent_tests::wait_turns{ &threads, hub, thread, n, _ } }
     }
 
     // A turn of agent `agent` written into the log as its process would: your message `prompt`,
@@ -154,8 +154,8 @@ namespace agents_tests {
         return hub::is_all_idle{ t = t.* } and t.ended >= n
     }
 
-    fn wait_closed { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64, n: u32 } -> ! {
-        try task::run_within{ cancel = &threads, nanoseconds = DEADLINE_NS, run = idle_tests::wait_until{ &threads, &hub, ready = is_all_closed{ thread, n, _ }, _ } }
+    fn wait_closed { mut threads: Threads, hub: sync::Guarded(hub::Hub), thread: u64, n: u32 } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = DEADLINE_NS, run = idle_tests::wait_until{ &threads, hub, ready = is_all_closed{ thread, n, _ }, _ } }
     }
 
     // ---- two agents through real processes
@@ -177,26 +177,27 @@ namespace agents_tests {
         let mut xb = utf8::builder{ realloc = heap::alloc, heap = &h }
         let codex = try idle_tests::write_recording{ &t, &fs, b = &xb, &mem, name = "talk_codex", parts = [idle_tests::CODEX_OPENING, idle_tests::CODEX_STARTED, CODEX_TALK] }
         defer _ = fs::remove{ &fs, path = codex } iferr {}
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "two_agents", kind = proto::Agent::claude }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name = "two_agents", kind = proto::Agent::claude }
         let dir = utf8::view{ b = db }.bytes
         defer slot_tests::remove_tree{ &fs, &mem, dir }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        @expect(&t, try add_agent{ &hub, &fs, &mem, thread = id, kind = proto::Agent::codex } == 2)
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        @expect(&t, try add_agent{ hub, &fs, &mem, thread = id, kind = proto::Agent::codex } == 2)
 
         let claude_command: [2][]u8 = [program, claude]
         let codex_command: [2][]u8 = [program, codex]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ claude = claude_command[..], codex = codex_command[..], idle_ns = 60 * SECOND }, _ } }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "What is the answer?" }
-        try wait_turns{ &threads, &hub, thread = id, n = 1 }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 2, text = "What did the other agent say?" }
-        try wait_turns{ &threads, &hub, thread = id, n = 2 }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "And Codex?" }
-        try wait_turns{ &threads, &hub, thread = id, n = 3 }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "Thanks." }
-        try wait_turns{ &threads, &hub, thread = id, n = 4 }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ claude = claude_command[..], codex = codex_command[..], idle_ns = 60 * SECOND }, _ } }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "What is the answer?" }
+        try wait_turns{ &threads, hub, thread = id, n = 1 }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 2, text = "What did the other agent say?" }
+        try wait_turns{ &threads, hub, thread = id, n = 2 }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "And Codex?" }
+        try wait_turns{ &threads, hub, thread = id, n = 3 }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "Thanks." }
+        try wait_turns{ &threads, hub, thread = id, n = 4 }
         _ = task::cancel{ &threads, task = &agents }
 
         // Codex's turn/start: the catch-up, then your message.
@@ -221,7 +222,7 @@ namespace agents_tests {
         @expect(&t, not contains{ text = err, part = "fakeagent:" })
         @expect(&t, not contains{ text = codex_err, part = "fakeagent:" })
 
-        let text: []u8 = try sync::with{ guarded = &hub, run = agent_tests::read_log{ &mem, thread = id, _ } }
+        let text: []u8 = try sync::with{ guarded = hub, run = agent_tests::read_log{ &mem, thread = id, _ } }
         @expect(&t, count_of{ text, part = "\"type\":\"caught_up\"" } == 2)
         @expect(&t, contains{ text, part = "\"agent\":2,\"event\":{\"type\":\"caught_up\",\"after\":0,\"through\":1,\"fresh\":false,\"turns\":1,\"messages\":2,\"tools\":1,\"left\":0," })
         @expect(&t, contains{ text, part = "\"agent\":1,\"event\":{\"type\":\"caught_up\",\"after\":1,\"through\":2,\"fresh\":false,\"turns\":1,\"messages\":2,\"tools\":0,\"left\":0," })
@@ -250,25 +251,26 @@ namespace agents_tests {
         let mut xb = utf8::builder{ realloc = heap::alloc, heap = &h }
         let codex = try idle_tests::write_recording{ &t, &fs, b = &xb, &mem, name = "order_codex", parts = [idle_tests::CODEX_OPENING, idle_tests::CODEX_STARTED, CODEX_TALK] }
         defer _ = fs::remove{ &fs, path = codex } iferr {}
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "in_order", kind = proto::Agent::claude }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name = "in_order", kind = proto::Agent::claude }
         let dir = utf8::view{ b = db }.bytes
         defer slot_tests::remove_tree{ &fs, &mem, dir }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        _ = try add_agent{ &hub, &fs, &mem, thread = id, kind = proto::Agent::codex }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        _ = try add_agent{ hub, &fs, &mem, thread = id, kind = proto::Agent::codex }
 
         let claude_command: [2][]u8 = [program, claude]
         let codex_command: [2][]u8 = [program, codex]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ claude = claude_command[..], codex = codex_command[..], idle_ns = 60 * SECOND }, _ } }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "one" }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 2, text = "two" }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "three" }
-        try wait_turns{ &threads, &hub, thread = id, n = 3 }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ claude = claude_command[..], codex = codex_command[..], idle_ns = 60 * SECOND }, _ } }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "one" }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 2, text = "two" }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "three" }
+        try wait_turns{ &threads, hub, thread = id, n = 3 }
         _ = task::cancel{ &threads, task = &agents }
 
-        let text: []u8 = try sync::with{ guarded = &hub, run = agent_tests::read_log{ &mem, thread = id, _ } }
+        let text: []u8 = try sync::with{ guarded = hub, run = agent_tests::read_log{ &mem, thread = id, _ } }
         let first_end = agent_tests::text_after{ text, part = "\"type\":\"turn_ended\",\"turn\":1" }
         @expect(&t, contains{ text = first_end, part = "\"agent\":2,\"event\":{\"type\":\"turn_started\",\"turn\":2}" })
         let second_end = agent_tests::text_after{ text, part = "\"type\":\"turn_ended\",\"turn\":2" }
@@ -286,18 +288,19 @@ namespace agents_tests {
     #test
     fn stops_queues_approvals_and_modes_are_each_agents { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "each_agent", kind = proto::Agent::claude }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name = "each_agent", kind = proto::Agent::claude }
         defer slot_tests::remove_tree{ &fs, &mem, dir = utf8::view{ b = db }.bytes }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        _ = try add_agent{ &hub, &fs, &mem, thread = id, kind = proto::Agent::codex }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        _ = try add_agent{ hub, &fs, &mem, thread = id, kind = proto::Agent::codex }
         // Both in Auto-edit, which asks before commands (Full would ask nothing: DESIGN.md §4.9).
-        for agent in [1, 2] { try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, agent, mode = proto::Mode::auto_edit, time = 0, _ } } }
+        for agent in [1, 2] { try sync::with{ guarded = hub, run = hub::set_mode{ &fs, &mem, thread = id, agent, mode = proto::Mode::auto_edit, time = 0, _ } } }
         let pages = mem::reserve{ &mem, size = 1 << 24 } ifnull { return std::alloc::out_of_memory }
         defer mem::release{ &mem, pages }
         let mut scratch = arena::new{ buf = pages }
-        try sync::with{ guarded = &hub, run = check_each{ &t, &fs, &mem, &scratch, thread = id, _ } }
+        try sync::with{ guarded = hub, run = check_each{ &t, &fs, &mem, &scratch, thread = id, _ } }
     }
 
     fn check_each { mut t: Test, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, mut scratch: arena::Arena, thread: u64 } -> ! {
@@ -395,13 +398,14 @@ namespace agents_tests {
     #test
     fn a_catch_up_holds_what_others_did_up_to_its_size { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "catch_up", kind = proto::Agent::claude }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name = "catch_up", kind = proto::Agent::claude }
         defer slot_tests::remove_tree{ &fs, &mem, dir = utf8::view{ b = db }.bytes }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        _ = try add_agent{ &hub, &fs, &mem, thread = id, kind = proto::Agent::codex }
-        try sync::with{ guarded = &hub, run = check_catch_up{ &t, &fs, &mem, thread = id, _ } }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        _ = try add_agent{ hub, &fs, &mem, thread = id, kind = proto::Agent::codex }
+        try sync::with{ guarded = hub, run = check_catch_up{ &t, &fs, &mem, thread = id, _ } }
     }
 
     // `n` bytes of `c`, from the heap, which the caller frees.
@@ -507,25 +511,26 @@ namespace agents_tests {
         let mut cb = utf8::builder{ realloc = heap::alloc, heap = &h }
         let claude = try idle_tests::write_recording{ &t, &fs, b = &cb, &mem, name = "resumed_catch_up", parts = [ONE_CLAUDE] }
         defer _ = fs::remove{ &fs, path = claude } iferr {}
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "resumed_catch_up", kind = proto::Agent::claude }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name = "resumed_catch_up", kind = proto::Agent::claude }
         let dir = utf8::view{ b = db }.bytes
         defer slot_tests::remove_tree{ &fs, &mem, dir }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        _ = try add_agent{ &hub, &fs, &mem, thread = id, kind = proto::Agent::codex }
-        try sync::with{ guarded = &hub, run = write_turn{ &fs, &mem, thread = id, agent = 2, prompt = "First.", text = "Codex's first.", command = "", _ } }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        _ = try add_agent{ hub, &fs, &mem, thread = id, kind = proto::Agent::codex }
+        try sync::with{ guarded = hub, run = write_turn{ &fs, &mem, thread = id, agent = 2, prompt = "First.", text = "Codex's first.", command = "", _ } }
 
         let command: [2][]u8 = [program, claude]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ claude = command[..], codex = command[..], idle_ns = idle_tests::IDLE_NS }, _ } }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "one" }
-        try wait_closed{ &threads, &hub, thread = id, n = 2 }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "two" }
-        try wait_closed{ &threads, &hub, thread = id, n = 3 }
-        try sync::with{ guarded = &hub, run = write_turn{ &fs, &mem, thread = id, agent = 2, prompt = "Second.", text = "Codex's second.", command = "", _ } }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "three" }
-        try wait_closed{ &threads, &hub, thread = id, n = 5 }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ claude = command[..], codex = command[..], idle_ns = idle_tests::IDLE_NS }, _ } }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "one" }
+        try wait_closed{ &threads, hub, thread = id, n = 2 }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "two" }
+        try wait_closed{ &threads, hub, thread = id, n = 3 }
+        try sync::with{ guarded = hub, run = write_turn{ &fs, &mem, thread = id, agent = 2, prompt = "Second.", text = "Codex's second.", command = "", _ } }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "three" }
+        try wait_closed{ &threads, hub, thread = id, n = 5 }
         _ = task::cancel{ &threads, task = &agents }
 
         let err: []u8 = try idle_tests::read_file{ &fs, &mem, dir, name = "stderr.log" }
@@ -538,7 +543,7 @@ namespace agents_tests {
         let third = line_of{ text = err, part = "< {\"type\":\"user\"", k = 2 }
         @expect(&t, contains{ text = third, part = "Codex 2: Codex's second." })
         @expect(&t, not contains{ text = third, part = "Codex's first" })
-        let text: []u8 = try sync::with{ guarded = &hub, run = agent_tests::read_log{ &mem, thread = id, _ } }
+        let text: []u8 = try sync::with{ guarded = hub, run = agent_tests::read_log{ &mem, thread = id, _ } }
         @expect(&t, count_of{ text, part = "\"type\":\"caught_up\"" } == 2)
         @expect(&t, not contains{ text, part = "\"type\":\"error\"" })
     }
@@ -556,23 +561,24 @@ namespace agents_tests {
         let mut cb = utf8::builder{ realloc = heap::alloc, heap = &h }
         let claude = try idle_tests::write_recording{ &t, &fs, b = &cb, &mem, name = "lost_catch_up", parts = [idle_tests::LOST_CLAUDE] }
         defer _ = fs::remove{ &fs, path = claude } iferr {}
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try idle_tests::add_thread{ &t, &fs, &mem, &hub, b = &db, name = "lost_catch_up", kind = proto::Agent::claude, session = "gone" }
+        let id = try idle_tests::add_thread{ &t, &fs, &mem, hub, b = &db, name = "lost_catch_up", kind = proto::Agent::claude, session = "gone" }
         let dir = utf8::view{ b = db }.bytes
         defer slot_tests::remove_tree{ &fs, &mem, dir }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        _ = try add_agent{ &hub, &fs, &mem, thread = id, kind = proto::Agent::codex }
-        try sync::with{ guarded = &hub, run = write_turn{ &fs, &mem, thread = id, agent = 1, prompt = "Mine.", text = "My own turn.", command = "", _ } }
-        try sync::with{ guarded = &hub, run = write_turn{ &fs, &mem, thread = id, agent = 2, prompt = "Yours.", text = "Codex's turn.", command = "", _ } }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        _ = try add_agent{ hub, &fs, &mem, thread = id, kind = proto::Agent::codex }
+        try sync::with{ guarded = hub, run = write_turn{ &fs, &mem, thread = id, agent = 1, prompt = "Mine.", text = "My own turn.", command = "", _ } }
+        try sync::with{ guarded = hub, run = write_turn{ &fs, &mem, thread = id, agent = 2, prompt = "Yours.", text = "Codex's turn.", command = "", _ } }
 
         let command: [2][]u8 = [program, claude]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ claude = command[..], codex = command[..], idle_ns = 60 * SECOND }, _ } }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "hi" }
-        try wait_turns{ &threads, &hub, thread = id, n = 3 }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "again" }
-        try wait_turns{ &threads, &hub, thread = id, n = 4 }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ claude = command[..], codex = command[..], idle_ns = 60 * SECOND }, _ } }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "hi" }
+        try wait_turns{ &threads, hub, thread = id, n = 3 }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "again" }
+        try wait_turns{ &threads, hub, thread = id, n = 4 }
         _ = task::cancel{ &threads, task = &agents }
 
         let err: []u8 = try idle_tests::read_file{ &fs, &mem, dir, name = "stderr.log" }
@@ -588,7 +594,7 @@ namespace agents_tests {
         let third = line_of{ text = err, part = "< {\"type\":\"user\"", k = 2 }
         @expect(&t, not contains{ text = third, part = "zultree-catch-up" })
         @expect(&t, not contains{ text = third, part = "couldn't be resumed" })
-        let text: []u8 = try sync::with{ guarded = &hub, run = agent_tests::read_log{ &mem, thread = id, _ } }
+        let text: []u8 = try sync::with{ guarded = hub, run = agent_tests::read_log{ &mem, thread = id, _ } }
         @expect(&t, contains{ text = find_event{ text, agent = 1, part = "\"type\":\"caught_up\"", k = 0 }, part = "\"fresh\":false" })
         @expect(&t, contains{ text = find_event{ text, agent = 1, part = "\"type\":\"caught_up\"", k = 1 }, part = "\"fresh\":true,\"turns\":2" })
         @expect(&t, count_of{ text, part = "\"type\":\"caught_up\"" } == 2)
@@ -609,31 +615,32 @@ namespace agents_tests {
         let mut cb = utf8::builder{ realloc = heap::alloc, heap = &h }
         let claude = try idle_tests::write_recording{ &t, &fs, b = &cb, &mem, name = "model_claude", parts = [ONE_CLAUDE] }
         defer _ = fs::remove{ &fs, path = claude } iferr {}
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "model_claude", kind = proto::Agent::claude }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name = "model_claude", kind = proto::Agent::claude }
         let dir = utf8::view{ b = db }.bytes
         defer slot_tests::remove_tree{ &fs, &mem, dir }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
 
         let command: [2][]u8 = [program, claude]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ claude = command[..], codex = command[..], idle_ns = 60 * SECOND }, _ } }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "one" }
-        try wait_turns{ &threads, &hub, thread = id, n = 1 }
-        try sync::with{ guarded = &hub, run = hub::change_agent{ &fs, &mem, thread = id, agent = 1, kind = null, model = "opus", effort = "high", name = null, time = 0, _ } }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ claude = command[..], codex = command[..], idle_ns = 60 * SECOND }, _ } }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "one" }
+        try wait_turns{ &threads, hub, thread = id, n = 1 }
+        try sync::with{ guarded = hub, run = hub::change_agent{ &fs, &mem, thread = id, agent = 1, kind = null, model = "opus", effort = "high", name = null, time = 0, _ } }
         // The same again is no change.
-        try sync::with{ guarded = &hub, run = hub::change_agent{ &fs, &mem, thread = id, agent = 1, kind = null, model = "opus", effort = null, name = null, time = 0, _ } }
-        try wait_closed{ &threads, &hub, thread = id, n = 1 }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "two" }
-        try wait_turns{ &threads, &hub, thread = id, n = 2 }
+        try sync::with{ guarded = hub, run = hub::change_agent{ &fs, &mem, thread = id, agent = 1, kind = null, model = "opus", effort = null, name = null, time = 0, _ } }
+        try wait_closed{ &threads, hub, thread = id, n = 1 }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "two" }
+        try wait_turns{ &threads, hub, thread = id, n = 2 }
         _ = task::cancel{ &threads, task = &agents }
 
         let err: []u8 = try idle_tests::read_file{ &fs, &mem, dir, name = "stderr.log" }
         @expect(&t, count_of{ text = err, part = "args:" } == 2)
         @expect(&t, not contains{ text = line_of{ text = err, part = "args:", k = 0 }, part = "--model" })
         @expect(&t, contains{ text = line_of{ text = err, part = "args:", k = 1 }, part = "--model opus --effort high --resume s-1" })
-        let text: []u8 = try sync::with{ guarded = &hub, run = agent_tests::read_log{ &mem, thread = id, _ } }
+        let text: []u8 = try sync::with{ guarded = hub, run = agent_tests::read_log{ &mem, thread = id, _ } }
         @expect(&t, count_of{ text, part = "\"type\":\"agent_changed\"" } == 1)
         @expect(&t, contains{ text, part = "\"type\":\"agent_changed\",\"agent\":\"claude\",\"model\":\"opus\",\"effort\":\"high\",\"name\":\"\",\"fresh\":false" })
         @expect(&t, not contains{ text, part = "\"type\":\"caught_up\"" })
@@ -651,21 +658,22 @@ namespace agents_tests {
         let mut xb = utf8::builder{ realloc = heap::alloc, heap = &h }
         let codex = try idle_tests::write_recording{ &t, &fs, b = &xb, &mem, name = "model_codex", parts = [idle_tests::CODEX_OPENING, idle_tests::CODEX_STARTED, CODEX_TALK, CODEX_TURN_2] }
         defer _ = fs::remove{ &fs, path = codex } iferr {}
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "model_codex", kind = proto::Agent::codex }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name = "model_codex", kind = proto::Agent::codex }
         let dir = utf8::view{ b = db }.bytes
         defer slot_tests::remove_tree{ &fs, &mem, dir }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
 
         let command: [2][]u8 = [program, codex]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ claude = command[..], codex = command[..], idle_ns = 60 * SECOND }, _ } }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "one" }
-        try wait_turns{ &threads, &hub, thread = id, n = 1 }
-        try sync::with{ guarded = &hub, run = hub::change_agent{ &fs, &mem, thread = id, agent = 1, kind = null, model = "gpt-x", effort = "low", name = null, time = 0, _ } }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "two" }
-        try wait_turns{ &threads, &hub, thread = id, n = 2 }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ claude = command[..], codex = command[..], idle_ns = 60 * SECOND }, _ } }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "one" }
+        try wait_turns{ &threads, hub, thread = id, n = 1 }
+        try sync::with{ guarded = hub, run = hub::change_agent{ &fs, &mem, thread = id, agent = 1, kind = null, model = "gpt-x", effort = "low", name = null, time = 0, _ } }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "two" }
+        try wait_turns{ &threads, hub, thread = id, n = 2 }
         _ = task::cancel{ &threads, task = &agents }
 
         let err: []u8 = try idle_tests::read_file{ &fs, &mem, dir, name = "stderr.log" }
@@ -690,23 +698,24 @@ namespace agents_tests {
         let mut xb = utf8::builder{ realloc = heap::alloc, heap = &h }
         let codex = try idle_tests::write_recording{ &t, &fs, b = &xb, &mem, name = "switch_codex", parts = [idle_tests::CODEX_OPENING, idle_tests::CODEX_STARTED, CODEX_TALK] }
         defer _ = fs::remove{ &fs, path = codex } iferr {}
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "switch", kind = proto::Agent::claude }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name = "switch", kind = proto::Agent::claude }
         let dir = utf8::view{ b = db }.bytes
         defer slot_tests::remove_tree{ &fs, &mem, dir }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
 
         let claude_command: [2][]u8 = [program, claude]
         let codex_command: [2][]u8 = [program, codex]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ claude = claude_command[..], codex = codex_command[..], idle_ns = 60 * SECOND }, _ } }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "What is the answer?" }
-        try wait_turns{ &threads, &hub, thread = id, n = 1 }
-        try sync::with{ guarded = &hub, run = hub::change_agent{ &fs, &mem, thread = id, agent = 1, kind = proto::Agent::codex, model = null, effort = null, name = null, time = 0, _ } }
-        try wait_closed{ &threads, &hub, thread = id, n = 1 }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "What did you say?" }
-        try wait_turns{ &threads, &hub, thread = id, n = 2 }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ claude = claude_command[..], codex = codex_command[..], idle_ns = 60 * SECOND }, _ } }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "What is the answer?" }
+        try wait_turns{ &threads, hub, thread = id, n = 1 }
+        try sync::with{ guarded = hub, run = hub::change_agent{ &fs, &mem, thread = id, agent = 1, kind = proto::Agent::codex, model = null, effort = null, name = null, time = 0, _ } }
+        try wait_closed{ &threads, hub, thread = id, n = 1 }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "What did you say?" }
+        try wait_turns{ &threads, hub, thread = id, n = 2 }
         _ = task::cancel{ &threads, task = &agents }
 
         let err: []u8 = try idle_tests::read_file{ &fs, &mem, dir, name = "stderr.log" }
@@ -717,7 +726,7 @@ namespace agents_tests {
         @expect(&t, contains{ text = start, part = "### Turn 1: you" })
         @expect(&t, contains{ text = start, part = "you: I am Claude, and the answer is 42." })
         @expect(&t, contains{ text = start, part = "What did you say?" })
-        let text: []u8 = try sync::with{ guarded = &hub, run = agent_tests::read_log{ &mem, thread = id, _ } }
+        let text: []u8 = try sync::with{ guarded = hub, run = agent_tests::read_log{ &mem, thread = id, _ } }
         @expect(&t, contains{ text, part = "\"type\":\"agent_changed\",\"agent\":\"codex\",\"model\":\"\",\"effort\":\"\",\"name\":\"\",\"fresh\":true" })
         @expect(&t, contains{ text, part = "\"type\":\"caught_up\",\"after\":0,\"through\":1,\"fresh\":true,\"turns\":1" })
         @expect(&t, contains{ text, part = "\"agent\":1,\"event\":{\"type\":\"session\",\"id\":\"t-1\"}" })
@@ -760,10 +769,11 @@ namespace agents_tests {
         let events = utf8::view{ b = lb }.bytes
         _ = try fs::write_all{ &fs, path = events, bytes = log }
 
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        try sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data, _ } }
-        try sync::with{ guarded = &hub, run = check_old{ &t, &fs, &mem, _ } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        try sync::with{ guarded = hub, run = store::load{ &threads, &fs, &mem, data, _ } }
+        try sync::with{ guarded = hub, run = check_old{ &t, &fs, &mem, _ } }
         let mut rh = heap::new{ &mem }
         let after = try fs::read_all{ &fs, heap = &rh, realloc = heap::alloc, path = events }
         let kept: []u8 = after
@@ -811,20 +821,21 @@ namespace agents_tests {
         let mut gb = utf8::builder{ realloc = heap::alloc, heap = &h }
         try utf8::push_fmt{ b = &gb, text = @fmt("{}/groups", data) }
         _ = try fs::write_all{ &fs, path = utf8::view{ b = gb }.bytes, bytes = "not a folder" }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "unrecorded", kind = proto::Agent::claude }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name = "unrecorded", kind = proto::Agent::claude }
         let dir = utf8::view{ b = db }.bytes
         defer slot_tests::remove_tree{ &fs, &mem, dir }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
 
         let command: [2][]u8 = [program, claude]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = agent::Programs{ claude = command[..], codex = command[..], retry_ns = SECOND / 20, data, .. }, _ } }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "one" }
-        try task::run_within{ cancel = &threads, nanoseconds = DEADLINE_NS, run = idle_tests::wait_until{ &threads, &hub, ready = is_dropped{ thread = id, _ }, _ } }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = agent::Programs{ claude = command[..], codex = command[..], retry_ns = SECOND / 20, data, .. }, _ } }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "one" }
+        try task::run_within{ cancel = &threads, nanoseconds = DEADLINE_NS, run = idle_tests::wait_until{ &threads, hub, ready = is_dropped{ thread = id, _ }, _ } }
         _ = task::cancel{ &threads, task = &agents }
-        let text: []u8 = try sync::with{ guarded = &hub, run = agent_tests::read_log{ &mem, thread = id, _ } }
+        let text: []u8 = try sync::with{ guarded = hub, run = agent_tests::read_log{ &mem, thread = id, _ } }
         @expect(&t, count_of{ text, part = "\"text\":\"the agent failed: " } == 3)
         @expect(&t, contains{ text, part = "your waiting messages are dropped" })
         @expect(&t, not contains{ text, part = "\"type\":\"turn_started\"" })
@@ -851,26 +862,27 @@ namespace agents_tests {
         let mut xb = utf8::builder{ realloc = heap::alloc, heap = &h }
         let codex = try idle_tests::write_recording{ &t, &fs, b = &xb, &mem, name = "at_once_codex", parts = [idle_tests::CODEX_OPENING, idle_tests::CODEX_STARTED, CODEX_TALK] }
         defer _ = fs::remove{ &fs, path = codex } iferr {}
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "at_once", kind = proto::Agent::claude }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name = "at_once", kind = proto::Agent::claude }
         let dir = utf8::view{ b = db }.bytes
         defer slot_tests::remove_tree{ &fs, &mem, dir }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        _ = try add_agent{ &hub, &fs, &mem, thread = id, kind = proto::Agent::codex }
-        try sync::with{ guarded = &hub, run = write_turn{ &fs, &mem, thread = id, agent = 2, prompt = "Before.", text = "Codex was here.", command = "", _ } }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        _ = try add_agent{ hub, &fs, &mem, thread = id, kind = proto::Agent::codex }
+        try sync::with{ guarded = hub, run = write_turn{ &fs, &mem, thread = id, agent = 2, prompt = "Before.", text = "Codex was here.", command = "", _ } }
 
         let claude_command: [2][]u8 = [program, claude]
         let codex_command: [2][]u8 = [program, codex]
         let mut agents: task::Task(!)
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "one" }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "two" }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 2, text = "three" }
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ claude = claude_command[..], codex = codex_command[..], idle_ns = 60 * SECOND }, _ } }
-        try wait_turns{ &threads, &hub, thread = id, n = 4 }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "one" }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "two" }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 2, text = "three" }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ claude = claude_command[..], codex = codex_command[..], idle_ns = 60 * SECOND }, _ } }
+        try wait_turns{ &threads, hub, thread = id, n = 4 }
         _ = task::cancel{ &threads, task = &agents }
 
-        let text: []u8 = try sync::with{ guarded = &hub, run = agent_tests::read_log{ &mem, thread = id, _ } }
+        let text: []u8 = try sync::with{ guarded = hub, run = agent_tests::read_log{ &mem, thread = id, _ } }
         @expect(&t, contains{ text, part = "\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":2}" })
         @expect(&t, contains{ text, part = "\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":3}" })
         @expect(&t, contains{ text, part = "\"agent\":2,\"event\":{\"type\":\"turn_started\",\"turn\":4}" })
@@ -892,21 +904,22 @@ namespace agents_tests {
         let mut xb = utf8::builder{ realloc = heap::alloc, heap = &h }
         let codex = try idle_tests::write_recording{ &t, &fs, b = &xb, &mem, name = "back_codex", parts = [idle_tests::CODEX_OPENING, idle_tests::CODEX_STARTED, CODEX_TALK] }
         defer _ = fs::remove{ &fs, path = codex } iferr {}
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "back", kind = proto::Agent::codex }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name = "back", kind = proto::Agent::codex }
         let dir = utf8::view{ b = db }.bytes
         defer slot_tests::remove_tree{ &fs, &mem, dir }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
 
         let command: [2][]u8 = [program, codex]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ claude = command[..], codex = command[..], idle_ns = 60 * SECOND }, _ } }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "one" }
-        try wait_turns{ &threads, &hub, thread = id, n = 1 }
-        try sync::with{ guarded = &hub, run = switch_and_back{ &fs, &mem, thread = id, _ } }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "two" }
-        try wait_turns{ &threads, &hub, thread = id, n = 2 }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ claude = command[..], codex = command[..], idle_ns = 60 * SECOND }, _ } }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "one" }
+        try wait_turns{ &threads, hub, thread = id, n = 1 }
+        try sync::with{ guarded = hub, run = switch_and_back{ &fs, &mem, thread = id, _ } }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "two" }
+        try wait_turns{ &threads, hub, thread = id, n = 2 }
         _ = task::cancel{ &threads, task = &agents }
 
         let err: []u8 = try idle_tests::read_file{ &fs, &mem, dir, name = "stderr.log" }
@@ -930,12 +943,13 @@ namespace agents_tests {
     #test
     fn an_old_programs_session_doesnt_count { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "old_session", kind = proto::Agent::codex }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name = "old_session", kind = proto::Agent::codex }
         defer slot_tests::remove_tree{ &fs, &mem, dir = utf8::view{ b = db }.bytes }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        try sync::with{ guarded = &hub, run = check_old_session{ &t, &fs, &mem, thread = id, _ } }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        try sync::with{ guarded = hub, run = check_old_session{ &t, &fs, &mem, thread = id, _ } }
     }
 
     fn check_old_session { mut t: Test, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64 } -> ! {
@@ -949,9 +963,9 @@ namespace agents_tests {
         try hub::change_agent{ &value, &fs, &mem, thread, agent = 1, kind = proto::Agent::claude, model = null, effort = null, name = null, time = 0 }
         // The process claimed before the switch doesn't start.
         let mut h = heap::new{ &mem }
-        let start = try agent::read_start{ &value, &mem, thread, agent = 1, url = "" }
-        agent::free_start{ heap = &h, start }
-        @expect(&t, start.closing)
+        let held = sync::take{ owned = try agent::read_start{ &value, &mem, thread, agent = 1, url = "" } }
+        agent::free_start{ heap = &h, held }
+        @expect(&t, held.start.closing)
         // Codex's late answer: its session isn't the agent's.
         try agent::record_event{ &value, &fs, &mem, thread, agent = 1, time = 0, event = proto::Event::session{ id = "codex-thread" } }
         try agent::record_event{ &value, &fs, &mem, thread, agent = 1, time = 0, event = proto::Event::session_lost{ session = "x", why = "y" } }
@@ -992,17 +1006,18 @@ namespace agents_tests {
         let mut gb = utf8::builder{ realloc = heap::alloc, heap = &h }
         try utf8::push_fmt{ b = &gb, text = @fmt("{}/groups", data) }
         _ = try fs::write_all{ &fs, path = utf8::view{ b = gb }.bytes, bytes = "not a folder" }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "never", kind = proto::Agent::claude }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name = "never", kind = proto::Agent::claude }
         let dir = utf8::view{ b = db }.bytes
         defer slot_tests::remove_tree{ &fs, &mem, dir }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
         let command: [2][]u8 = [program, claude]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = agent::Programs{ claude = command[..], codex = command[..], retry_ns = SECOND / 20, data, .. }, _ } }
-        try send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "one" }
-        try task::run_within{ cancel = &threads, nanoseconds = DEADLINE_NS, run = idle_tests::wait_until{ &threads, &hub, ready = is_dropped{ thread = id, _ }, _ } }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = agent::Programs{ claude = command[..], codex = command[..], retry_ns = SECOND / 20, data, .. }, _ } }
+        try send_to{ hub, &fs, &mem, thread = id, agent = 1, text = "one" }
+        try task::run_within{ cancel = &threads, nanoseconds = DEADLINE_NS, run = idle_tests::wait_until{ &threads, hub, ready = is_dropped{ thread = id, _ }, _ } }
         _ = task::cancel{ &threads, task = &agents }
         let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
         try utf8::push_fmt{ b = &rb, text = @fmt("{}/ran.txt", dir) }
@@ -1014,13 +1029,14 @@ namespace agents_tests {
     #test
     fn a_catch_up_keeps_to_its_size_and_counts_what_it_kept { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "catch_up_size", kind = proto::Agent::claude }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name = "catch_up_size", kind = proto::Agent::claude }
         defer slot_tests::remove_tree{ &fs, &mem, dir = utf8::view{ b = db }.bytes }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        _ = try add_agent{ &hub, &fs, &mem, thread = id, kind = proto::Agent::codex }
-        try sync::with{ guarded = &hub, run = check_size{ &t, &fs, &mem, thread = id, _ } }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        _ = try add_agent{ hub, &fs, &mem, thread = id, kind = proto::Agent::codex }
+        try sync::with{ guarded = hub, run = check_size{ &t, &fs, &mem, thread = id, _ } }
     }
 
     fn check_size { mut t: Test, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64 } -> ! {
@@ -1062,16 +1078,17 @@ namespace agents_tests {
     #test
     fn removed_last_and_numbered_out_agents { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "edges", kind = proto::Agent::claude }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name = "edges", kind = proto::Agent::claude }
         defer slot_tests::remove_tree{ &fs, &mem, dir = utf8::view{ b = db }.bytes }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        _ = try add_agent{ &hub, &fs, &mem, thread = id, kind = proto::Agent::codex }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        _ = try add_agent{ hub, &fs, &mem, thread = id, kind = proto::Agent::codex }
         let pages = mem::reserve{ &mem, size = 1 << 24 } ifnull { return std::alloc::out_of_memory }
         defer mem::release{ &mem, pages }
         let mut scratch = arena::new{ buf = pages }
-        try sync::with{ guarded = &hub, run = check_edges{ &t, &fs, &mem, &scratch, thread = id, _ } }
+        try sync::with{ guarded = hub, run = check_edges{ &t, &fs, &mem, &scratch, thread = id, _ } }
         let bad = proto::Settings{ catch_up = 500001, .. }
         @expect(&t, pool::check_settings{ settings = bad } is pool::bad_settings)
         @expect(&t, pool::check_settings{ settings = proto::Settings{ catch_up = 500000, .. } } is ok)

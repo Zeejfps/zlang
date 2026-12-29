@@ -75,6 +75,9 @@ namespace lower {
         call:      ?syntax::Expr,
         // The put type each derived text fn takes (text_of), by its fn's id.
         derived_puts: map::Map(u32, Id, Heap),
+        // Whether the carrying fn being written keeps what an error reads, rather than copying it
+        // for a task (KEEPING).
+        keeping: bool,
         // Each fn instance for an  given to its writer field (special), by its fn's id; and
         // while one is lowered, it (spec), the writer field's local (spec_var) and the holes'
         // params (spec_vals).
@@ -112,7 +115,7 @@ namespace lower {
         for d in list::items{ list = c.fns } {
             let x = check::get_decl{ c, d }
             if x.export.len > 0 {
-                let ty = tid{ &l, t = types::func{ s = &c.ty, fields = x.fields, ret = x.ret, bound = false, external = true, keeps = slice::empty(types::Keep){}, thread = false } }
+                let ty = tid{ &l, t = types::func{ s = &c.ty, fields = x.fields, ret = x.ret, bound = false, external = true, thread = syntax::Crossing::none } }
                 try! list::push{ list = &exports, item = ir::Export{ callee = fn_id{ &l, decl = d, targs = no_ids{} }, ty, name = x.export } }
             }
         }
@@ -195,6 +198,7 @@ namespace lower {
             traps = 0,
             computing = NO_KEY,
             call = null,
+            keeping = false,
             derived_puts = map::new(u32, Id){ realloc = arena::alloc, heap = c.heap, hash = map::hash_u32, eq = map::eq_u32 },
             specials = map::new(u32, Special){ realloc = arena::alloc, heap = c.heap, hash = map::hash_u32, eq = map::eq_u32 },
             spec = null, spec_var = NONE, spec_vals = slice::empty(ir::Expr){},
@@ -214,6 +218,8 @@ namespace lower {
                 widening{ &l, id = @as(u32, i), inst }
             } else if inst.site == DERIVED_EQ or inst.site == DERIVED_HASH {
                 deriving{ &l, id = @as(u32, i), inst }
+            } else if inst.site == CARRYING or inst.site == KEEPING {
+                carrying{ &l, id = @as(u32, i), inst }
             } else if inst.site == SPECIAL {
                 special{ &l, id = @as(u32, i), inst }
             } else if inst.site == TEXTS {
@@ -638,10 +644,10 @@ namespace lower {
                 let sorted = if external { fields } else { sorted_fields{ l, fields } }
                 let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = l.heap }
                 for f in sorted {
-                    check::push{ xs = &fs, n = types::Field{ name = f.name, mutable = f.mutable, ty = norm{ &l, t = f.ty }, alone = false } }
+                    check::push{ xs = &fs, n = types::Field{ name = f.name, mutable = f.mutable, ty = norm{ &l, t = f.ty } } }
                 }
                 // IR has no `&thread fn`: it is a `&fn` there.
-                return types::func{ s = &l.c.ty, fields = list::items{ list = fs }, ret = norm{ &l, t = ret }, bound, external, keeps = slice::empty(types::Keep){}, thread = false }
+                return types::func{ s = &l.c.ty, fields = list::items{ list = fs }, ret = norm{ &l, t = ret }, bound, external, thread = syntax::Crossing::none }
             }
             else => { return x }
         }
@@ -1511,10 +1517,18 @@ namespace lower {
                     return mk{ ty, k = ir::ExprKind::bind{ callee = widen_id{ &l, callee, frm, to }, args } }
                 }
             }
+            sent{ e = b, carry, which, name, pos } => {
+                if b.k is bind{ callee, args } and direct{ l, callee } and not supplies{ l, callee, args, to } {
+                    let w = mk{ ty, k = ir::ExprKind::bind{ callee = widen_id{ &l, callee, frm, to }, args } }
+                    return mk{ ty, k = ir::ExprKind::sent{ e = box{ l, e = w }, carry, which, name, pos } }
+                }
+            }
             else => {}
         }
         let w = widen_id{ &l, callee = NONE, frm, to }
-        return mk{ ty, k = ir::ExprKind::bind{ callee = w, args = one_arg{ l, v = x } } }
+        let held = mk{ ty, k = ir::ExprKind::bind{ callee = w, args = one_arg{ l, v = x } } }
+        if not (get{ l, t = T{ &l, t = frm } } is func{ thread } and thread == syntax::Crossing::thread) { return held }
+        return sending{ &l, bind = held, types = one_id{ l, t = frm }, which = one_index{ l }, name = "", pos = nowhere{} }
     }
 
     // Whether instance callee is a declared function's, which a widening thunk can call by name.
@@ -1568,7 +1582,7 @@ namespace lower {
         let mut b = message{ l }
         if w.callee == NONE {
             let func{ fields = ff, ret = fr } = get{ l, t = w.frm } else { @panic("lower: a widening of a non-function") }
-            check::push{ xs = &ctx, n = types::Field{ name = "fn", mutable = false, ty = w.frm, .. } }
+            check::push{ xs = &ctx, n = types::Field{ name = "fn", mutable = false, ty = w.frm } }
             takes = sorted_fields{ l, fields = ff }
             cr = fr
             try! utf8::push_fmt{ &b, text = @fmt("({})", type_name{ l, t = w.frm }) }
@@ -1579,7 +1593,7 @@ namespace lower {
             cr = if q.targs.len == 0 { x.ret } else { types::subst{ s = &l.c.ty, t = x.ret, decl = q.decl, args = q.targs } }
             for f in takes {
                 let h = types::find_field{ fields = tf, name = f.name }
-                check::push{ xs = &ctx, n = types::Field{ name = f.name, mutable = f.mutable or (h != null and h.mutable), ty = f.ty, alone = f.alone } }
+                check::push{ xs = &ctx, n = types::Field{ name = f.name, mutable = f.mutable or (h != null and h.mutable), ty = f.ty } }
             }
             try! utf8::push{ &b, s = str{ s = inst_name{ l, x, targs = q.targs } } }
         }
@@ -1637,31 +1651,6 @@ namespace lower {
 
     // ---- tasks (spec §15, Tasks)
 
-    // A lent function value, in args, at one of the fields lent: a bind written in the call, whose
-    // record holds its size (tbind), or the calling fn's own, passed on.
-    fn task_record { mut l: Lower, lent: []u32, args: []ir::Arg, at: ir::Pos } -> []ir::Arg {
-        let mut out = list::new(ir::Arg){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < args.len {
-            let mut a = args[i]
-            if check::has_id{ xs = lent, n = a.index } {
-                let v = a.value
-                match v.k {
-                    bind{ callee, args = bound } => {
-                        let q = list::items{ list = l.queue }[callee]
-                        let name = check::get_decl{ c = l.c.*, d = q.decl }.qual
-                        a.value = mk{ ty = v.ty, k = ir::ExprKind::tbind{ callee, args = bound, name, pos = at } }
-                    }
-                    local => {}
-                    else => { @panic("lower: a lent function value that isn't a bind") }
-                }
-            }
-            try! list::push{ list = &out, item = a }
-            i = i + 1
-        }
-        return list::items{ list = out }
-    }
-
     // The id of the entry thunk of a task whose result is r (@record_copy): it runs the record
     // it is given, and writes what that returns to `result`.
     fn entry_id { mut l: Lower, r: Id } -> u32 {
@@ -1692,7 +1681,7 @@ namespace lower {
         try! list::push{ list = &params, item = ir::Param{ name = "result", mutable = false, ty = pt } }
         try! list::push{ list = &l.locals, item = ir::Local{ name = "record", ty = pt } }
         try! list::push{ list = &l.locals, item = ir::Local{ name = "result", ty = pt } }
-        let ft = tid{ &l, t = types::func{ s = &l.c.ty, fields = slice::empty(types::Field){}, ret = r, bound = true, external = false, keeps = slice::empty(types::Keep){}, thread = false } }
+        let ft = tid{ &l, t = types::func{ s = &l.c.ty, fields = slice::empty(types::Field){}, ret = r, bound = true, external = false, thread = syntax::Crossing::none } }
         let rt = tid{ &l, t = r }
         let run = mk{ ty = ft, k = ir::ExprKind::cast{ e = box{ l, e = mk{ ty = pt, k = ir::ExprKind::local{ slot = 0 } } } } }
         let call = mk{ ty = rt, k = ir::ExprKind::dcall{ callee = box{ l, e = run }, args = slice::empty(ir::Arg){}, pos = nowhere{} } }
@@ -1704,6 +1693,13 @@ namespace lower {
             let at = mk{ ty = to, k = ir::ExprKind::cast{ e = box{ l, e = mk{ ty = pt, k = ir::ExprKind::local{ slot = 1 } } } } }
             let place = mk{ ty = rt, k = ir::ExprKind::deref{ ptr = box{ l, e = at }, pos = ir::Pos{ line = 0, col = 0, file = 0 } } }
             try! list::push{ list = &body, item = ir::Stmt::assign{ place, value = call } }
+            // What an error reads may be in the task's copy, which goes when the task ends.
+            l.keeping = true
+            if carries{ &l, t = r, seen = check::no_vars{} } {
+                let keep = ir::ExprKind::call{ callee = carry_id{ &l, ts = one_id{ l, t = r } }, args = two_args{ l, a = at, b = mk{ ty = pt, k = ir::ExprKind::nil } }, pos = nowhere{} }
+                try! list::push{ list = &body, item = ir::Stmt::eval{ e = mk{ ty = tid{ &l, t = types::VOID }, k = keep } } }
+            }
+            l.keeping = false
         }
         let mut b = message{ l }
         try! utf8::push_fmt{ &b, text = @fmt("task entry of {}", type_name{ l, t = r }) }
@@ -1959,7 +1955,11 @@ namespace lower {
         match get{ l, t = b } {
             res{ ok = u, errs = into } => {
                 match get{ l, t = a } {
-                    res => { return res_remap{ &l, x, frm = a, to = b } }
+                    // In an instance the value may be a result itself, a `!T` whose T is one.
+                    res => {
+                        if norm{ &l, t = a } == norm{ &l, t = u } { return mk{ ty = tid{ &l, t = b }, k = ir::ExprKind::variant{ index = 0, items = one_arg{ l, v = x } } } }
+                        return res_remap{ &l, x, frm = a, to = b }
+                    }
                     errs | eset | ejoin => {
                         let v = remap{ &l, x, frm = a, to = into }
                         return mk{ ty = tid{ &l, t = b }, k = ir::ExprKind::variant{ index = 1, items = one_arg{ l, v } } }
@@ -2956,14 +2956,12 @@ namespace lower {
             let fields = check::subst_fields{ c = l.c, fields = x.fields, decl, args = ts }
             let fid = fn_id{ &l, decl, targs = ts }
             let ty = if k == l.computing { tid{ &l, t = l.ret } } else { tid{ &l, t } }
-            if not bind and check::lent_fns{ c = l.c.*, d = decl }.len == 0 and k != l.computing {
+            if not bind and k != l.computing {
                 if let sp = special_call{ &l, e, decl, ts, items, fields, ty } { return sp }
             }
             let args = item_args{ &l, e, items, fields, ptrs = true }
-            if bind { return mk{ ty, k = ir::ExprKind::bind{ callee = fid, args } } }
+            if bind { return crossing{ &l, e, bind = mk{ ty, k = ir::ExprKind::bind{ callee = fid, args } }, fields, args } }
             let at = epos{ &l, e }
-            let lent = check::lent_fns{ c = l.c.*, d = decl }
-            if lent.len > 0 { return mk{ ty, k = ir::ExprKind::call{ callee = fid, args = task_record{ &l, lent, args, at }, pos = at } } }
             return mk{ ty, k = ir::ExprKind::call{ callee = fid, args, pos = at } }
         }
         if l.spec != null and not bind and r is local{ var } and var == l.spec_var { return special_writes{ &l, e, items, t } }
@@ -2973,7 +2971,7 @@ namespace lower {
         let ty = tid{ &l, t }
         let c = ex{ &l, e = callee }
         let args = item_args{ &l, e, items, fields, ptrs = true }
-        if bind { return mk{ ty, k = ir::ExprKind::dbind{ callee = box{ l, e = c }, args } } }
+        if bind { return crossing{ &l, e, bind = mk{ ty, k = ir::ExprKind::dbind{ callee = box{ l, e = c }, args } }, fields, args } }
         return mk{ ty, k = ir::ExprKind::dcall{ callee = box{ l, e = c }, args, pos = epos{ &l, e } } }
     }
 
@@ -3280,6 +3278,256 @@ namespace lower {
         try! map::put{ m = &l.fn_ids, key, value = id }
         try! list::push{ list = &l.queue, item = Inst{ decl = l.decl, targs = no_ids{}, site, widen = null, entry = x } }
         return id
+    }
+
+    // ---- what a task's copy of a bind carries (spec §15, Tasks; ctxrt.h, ctx_carrier)
+
+    // The site of an instance that carries values of the types targs: it is given the address of
+    // each, then the carrier.
+    const CARRYING: u32 = 0xFFFFFFF6
+
+    // The site of one that keeps for good what the errors of a task's result, of type targs[0],
+    // read: it is given the result's address, and no carrier.
+    const KEEPING: u32 = 0xFFFFFFF5
+
+    // Bind e, lowered: a `&thread fn`'s, with how its copy carries what the args it was given read,
+    // of the types of fields. A `&parallel fn`'s is lent, never copied.
+    fn crossing { mut l: Lower, e: syntax::Expr, bind: ir::Expr, fields: []types::Field, args: []ir::Arg } -> ir::Expr {
+        if not (types::get{ s = l.c.ty, id = types::prune{ s = l.c.ty, t = check::type_of_expr{ c = l.c.*, e } } } is func{ thread } and thread == syntax::Crossing::thread) { return bind }
+        let mut ts = list::new(Id){ realloc = arena::alloc, heap = l.heap }
+        let mut which = list::new(u32){ realloc = arena::alloc, heap = l.heap }
+        for a in args {
+            let f = fields[a.index]
+            if f.mutable or not carries{ &l, t = f.ty, seen = check::no_vars{} } { continue }
+            check::push{ xs = &ts, n = T{ &l, t = f.ty } }
+            check::push{ xs = &which, n = a.index }
+        }
+        let mut name: []u8 = ""
+        if bind.k is bind{ callee } { name = check::get_decl{ c = l.c.*, d = list::items{ list = l.queue }[callee].decl }.qual }
+        return sending{ &l, bind, types = list::items{ list = ts }, which = list::items{ list = which }, name, pos = epos{ &l, e } }
+    }
+
+    fn sending { mut l: Lower, bind: ir::Expr, types: []Id, which: []u32, name: []u8, pos: ir::Pos } -> ir::Expr {
+        let carry = if types.len == 0 { ir::NO_FN } else { carry_id{ &l, ts = types } }
+        return mk{ ty = bind.ty, k = ir::ExprKind::sent{ e = box{ l, e = bind }, carry, which, name, pos } }
+    }
+
+    fn one_id { l: Lower, t: Id } -> []Id {
+        let out = try! alloc::make(Id, Heap){ realloc = arena::alloc, heap = l.heap, count = 1 }
+        out[0] = t
+        return out
+    }
+
+    fn one_index { l: Lower } -> []u32 {
+        return try! alloc::make(u32, Heap){ realloc = arena::alloc, heap = l.heap, count = 1 }
+    }
+
+    // Whether a value of t reads memory that a task's copy of it carries: a read-only slice, a C
+    // string, a bound function value. What a shared type holds is its module's to share, and a
+    // `strlit`'s bytes are static. seen: the structs and unions being looked into.
+    fn carries { mut l: Lower, t: Id, seen: []u32 } -> bool {
+        let x = types::undistinct{ s = l.c.ty, t = T{ &l, t } }
+        match get{ l, t = x } {
+            slice{ mutable } => { return not mutable }
+            ptr{ c_string } => { return c_string }
+            // A `&parallel fn` is lent, and what lends it waits.
+            func{ bound, thread } => { return bound and thread != syntax::Crossing::parallel }
+            opt{ elem } | array{ elem } => { return carries{ &l, t = elem, seen } }
+            record{ decl, args } => {
+                let d = check::get_decl{ c = l.c.*, d = decl }
+                if d.shared or check::has_id{ xs = seen, n = decl } { return false }
+                let inner = check::set_add{ c = l.c.*, xs = seen, n = decl }
+                for f in check::subst_fields{ c = l.c, fields = d.fields, decl, args } { if carries{ &l, t = f.ty, seen = inner } { return true } }
+                return false
+            }
+            sum{ decl } => {
+                if check::has_id{ xs = seen, n = decl } { return false }
+                let inner = check::set_add{ c = l.c.*, xs = seen, n = decl }
+                for v in check::variants_of{ c = l.c, t = x } {
+                    let fs = v.fields ifnull { continue }
+                    for f in fs { if carries{ &l, t = f.ty, seen = inner } { return true } }
+                }
+                return false
+            }
+            // Of a result that is kept, only what its errors read: a success that reads nothing is
+            // all a task may return.
+            res{ ok, errs } => { return (not l.keeping and carries{ &l, t = ok, seen }) or carries{ &l, t = errs, seen } }
+            errs | eset | ejoin => {
+                for d in check::set_of{ c = l.c.*, t = x } {
+                    let fs = check::fault_fields{ c = l.c.*, d } ifnull { continue }
+                    for f in fs { if carries{ &l, t = f.ty, seen } { return true } }
+                }
+                return false
+            }
+            else => { return false }
+        }
+    }
+
+    // The id of the fn that carries values of the types ts, queued the first time it is needed.
+    fn carry_id { mut l: Lower, ts: []Id } -> u32 {
+        let mut b = list::new(u8){ realloc = arena::alloc, heap = l.heap }
+        put_u32{ xs = &b, n = NONE }         // no declaration's id
+        let site = if l.keeping { KEEPING } else { CARRYING }
+        put_u32{ xs = &b, n = site }
+        for t in ts { put_u32{ xs = &b, n = norm{ &l, t } } }
+        let key = list::items{ list = b }
+        let known = map::get{ m = l.fn_ids, key }
+        if known != null { return known }
+        let id = @as(u32, l.queue.len)
+        try! map::put{ m = &l.fn_ids, key, value = id }
+        try! list::push{ list = &l.queue, item = Inst{ decl = l.decl, targs = ts, site, widen = null, entry = NONE } }
+        return id
+    }
+
+    // Carrying instance inst as a function: `fn{ v0: *mut T0, ..., k: *mut u8 }`.
+    fn carrying { mut l: Lower, id: u32, inst: Inst } -> ir::Func {
+        let d = check::get_decl{ c = l.c.*, d = inst.decl }
+        begin{ &l, d = inst.decl, targs = no_ids{} }
+        l.ret = types::VOID
+        l.keeping = inst.site == KEEPING
+        defer l.keeping = false
+        let bytes = tid{ &l, t = types::ptr{ s = &l.c.ty, elem = types::U8, mutable = true } }
+        let mut params = list::new(ir::Param){ realloc = arena::alloc, heap = l.heap }
+        for t in inst.targs {
+            let pt = tid{ &l, t = types::ptr{ s = &l.c.ty, elem = t, mutable = true } }
+            try! list::push{ list = &params, item = ir::Param{ name = "v", mutable = false, ty = pt } }
+            try! list::push{ list = &l.locals, item = ir::Local{ name = "v", ty = pt } }
+        }
+        try! list::push{ list = &params, item = ir::Param{ name = "k", mutable = false, ty = bytes } }
+        try! list::push{ list = &l.locals, item = ir::Local{ name = "k", ty = bytes } }
+        let k = slot_ex{ ty = bytes, slot = @as(u32, inst.targs.len) }
+        let mut out = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }
+        for t at i in inst.targs {
+            let pt = tid{ &l, t = types::ptr{ s = &l.c.ty, elem = t, mutable = true } }
+            carry_parts{ &l, &out, t, p = slot_ex{ ty = pt, slot = @as(u32, i) }, k }
+        }
+        return ir::Func{
+            id, name = "a task's copy", symbol = "", params = list::items{ list = params }, ret = tid{ &l, t = types::VOID },
+            locals = list::items{ list = l.locals }, body = ir::Block{ stmts = list::items{ list = out }, result = null },
+            unit = unit_of{ l, x = d }, at = d.syn.span.start, file = file_of{ &l, x = d }, shown = ir::Shown::hidden,
+        }
+    }
+
+    // Carries the value of type t that pointer p points to: in place, but a struct's or a union's
+    // by its own fn, since it may be in itself.
+    fn carry_place { mut l: Lower, mut out: list::List(ir::Stmt, Heap), t: Id, p: ir::Expr, k: ir::Expr } {
+        if not carries{ &l, t, seen = check::no_vars{} } { return }
+        let x = types::undistinct{ s = l.c.ty, t = T{ &l, t } }
+        if not (get{ l, t = x } is record | sum | res | errs | eset | ejoin) { return carry_parts{ &l, &out, t = x, p, k } }
+        let call = ir::ExprKind::call{ callee = carry_id{ &l, ts = one_id{ l, t = x } }, args = two_args{ l, a = p, b = k }, pos = nowhere{} }
+        try! list::push{ list = &out, item = ir::Stmt::eval{ e = mk{ ty = tid{ &l, t = types::VOID }, k = call } } }
+    }
+
+    // `&p.*.PLACE`, a pointer to a place in what p points to.
+    fn part_address { mut l: Lower, t: Id, place: ir::Expr } -> ir::Expr {
+        return mk{ ty = tid{ &l, t = types::ptr{ s = &l.c.ty, elem = t, mutable = true } }, k = ir::ExprKind::addr{ place = box{ l, e = place } } }
+    }
+
+    fn carry_parts { mut l: Lower, mut out: list::List(ir::Stmt, Heap), t: Id, p: ir::Expr, k: ir::Expr } {
+        let x = types::undistinct{ s = l.c.ty, t = T{ &l, t } }
+        let bytes = tid{ &l, t = types::ptr{ s = &l.c.ty, elem = types::U8, mutable = true } }
+        let whole = mk{ ty = tid{ &l, t = x }, k = ir::ExprKind::deref{ ptr = box{ l, e = p }, pos = nowhere{} } }
+        match get{ l, t = x } {
+            slice{ elem } => {
+                let lay = check::layout{ c = l.c, t = norm_layout{ &l, t = elem } } ifnull { @panic("lower: a slice of elements without a layout") }
+                let pt = tid{ &l, t = types::ptr{ s = &l.c.ty, elem, mutable = true } }
+                if l.keeping { return carry_leaf{ &l, &out, what = ir::Carried::kept, p, k, ty = bytes } }
+                let moved = mk{ ty = pt, k = ir::ExprKind::carry{ what = ir::Carried::slice, k = box{ l, e = k }, p = box{ l, e = p }, size = lay.size, align = lay.align } }
+                if not carries{ &l, t = elem, seen = check::no_vars{} } {
+                    try! list::push{ list = &out, item = ir::Stmt::eval{ e = moved } }
+                    return
+                }
+                let first = temp{ &l, ty = pt }
+                try! list::push{ list = &out, item = ir::Stmt::define{ slot = first, init = moved } }
+                let count = mk{ ty = tid{ &l, t = types::USIZE }, k = ir::ExprKind::field{ base = box{ l, e = whole }, index = 1 } }
+                carry_elems{ &l, &out, elem, first = slot_ex{ ty = pt, slot = first }, count, k }
+            }
+            array{ n, elem } => {
+                let pt = tid{ &l, t = types::ptr{ s = &l.c.ty, elem, mutable = true } }
+                let count = mk{ ty = tid{ &l, t = types::USIZE }, k = ir::ExprKind::int{ negative = false, value = n } }
+                carry_elems{ &l, &out, elem, first = mk{ ty = pt, k = ir::ExprKind::cast{ e = box{ l, e = p } } }, count, k }
+            }
+            ptr => { carry_leaf{ &l, &out, what = if l.keeping { ir::Carried::kept_text } else { ir::Carried::text }, p, k, ty = bytes } }
+            func => { carry_leaf{ &l, &out, what = ir::Carried::func, p, k, ty = bytes } }
+            opt{ elem } => {
+                // A `?cstr` is the pointer, and null is left alone (ctxrt.c).
+                if types::get{ s = l.c.ty, id = types::undistinct{ s = l.c.ty, t = T{ &l, t = elem } } } is ptr { return carry_leaf{ &l, &out, what = if l.keeping { ir::Carried::kept_text } else { ir::Carried::text }, p, k, ty = bytes } }
+                let inner = part_address{ &l, t = elem, place = mk{ ty = tid{ &l, t = elem }, k = ir::ExprKind::payload{ base = box{ l, e = whole }, variant = 1, field = 0 } } }
+                let mut then = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }
+                carry_place{ &l, out = &then, t = elem, p = inner, k }
+                let c = mk{ ty = tid{ &l, t = types::BOOL }, k = ir::ExprKind::notnull{ e = box{ l, e = whole } } }
+                try! list::push{ list = &out, item = ir::Stmt::cond{ c, then = ir::Block{ stmts = list::items{ list = then }, result = null }, els = null } }
+            }
+            record{ decl, args } => {
+                for f at i in check::subst_fields{ c = l.c, fields = check::get_decl{ c = l.c.*, d = decl }.fields, decl, args } {
+                    if not carries{ &l, t = f.ty, seen = check::no_vars{} } { continue }
+                    let place = mk{ ty = tid{ &l, t = f.ty }, k = ir::ExprKind::field{ base = box{ l, e = whole }, index = @as(u32, i) } }
+                    carry_place{ &l, &out, t = f.ty, p = part_address{ &l, t = f.ty, place }, k }
+                }
+            }
+            res{ ok, errs } => {
+                let mut arms = list::new(ir::Arm){ realloc = arena::alloc, heap = l.heap }
+                let sides: [2]Id = [ok, errs]
+                for side at i in sides {
+                    if types::prune{ s = l.c.ty, t = side } == types::VOID or (l.keeping and i == 0) or not carries{ &l, t = side, seen = check::no_vars{} } { continue }
+                    let pt = tid{ &l, t = types::ptr{ s = &l.c.ty, elem = side, mutable = true } }
+                    let slot = temp{ &l, ty = pt }
+                    let mut binds = list::new(ir::Bind){ realloc = arena::alloc, heap = l.heap }
+                    add_bind{ xs = &binds, b = ir::Bind{ slot, field = 0, by_ref = true } }
+                    let mut body = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }
+                    carry_place{ &l, out = &body, t = side, p = slot_ex{ ty = pt, slot }, k }
+                    add_arm{ l, xs = &arms, pats = one_pat{ l, p = ir::Pat{ variant = @as(u32, i), binds = list::items{ list = binds } } }, body = ir::Block{ stmts = list::items{ list = body }, result = null } }
+                }
+                add_arm{ l, xs = &arms, pats = slice::empty(ir::Pat){}, body = ir::Block{ stmts = slice::empty(ir::Stmt){}, result = null } }
+                try! list::push{ list = &out, item = ir::Stmt::choose{ scrut = p, through = true, arms = list::items{ list = arms } } }
+            }
+            sum | errs | eset | ejoin => {
+                let mut arms = list::new(ir::Arm){ realloc = arena::alloc, heap = l.heap }
+                let mut payloads = list::new(?[]types::Field){ realloc = arena::alloc, heap = l.heap }
+                if get{ l, t = x } is sum {
+                    for v in check::variants_of{ c = l.c, t = x } { try! list::push{ list = &payloads, item = v.fields } }
+                } else {
+                    for d in check::set_of{ c = l.c.*, t = x } { try! list::push{ list = &payloads, item = check::fault_fields{ c = l.c.*, d } } }
+                }
+                for payload at i in list::items{ list = payloads } {
+                    let fields = payload ifnull { continue }
+                    let mut binds = list::new(ir::Bind){ realloc = arena::alloc, heap = l.heap }
+                    let mut body = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }
+                    for f at n in fields {
+                        if not carries{ &l, t = f.ty, seen = check::no_vars{} } { continue }
+                        let pt = tid{ &l, t = types::ptr{ s = &l.c.ty, elem = f.ty, mutable = true } }
+                        let slot = temp{ &l, ty = pt }
+                        add_bind{ xs = &binds, b = ir::Bind{ slot, field = @as(u32, n), by_ref = true } }
+                        carry_place{ &l, out = &body, t = f.ty, p = slot_ex{ ty = pt, slot }, k }
+                    }
+                    if binds.len == 0 { continue }
+                    add_arm{ l, xs = &arms, pats = one_pat{ l, p = ir::Pat{ variant = @as(u32, i), binds = list::items{ list = binds } } }, body = ir::Block{ stmts = list::items{ list = body }, result = null } }
+                }
+                add_arm{ l, xs = &arms, pats = slice::empty(ir::Pat){}, body = ir::Block{ stmts = slice::empty(ir::Stmt){}, result = null } }
+                try! list::push{ list = &out, item = ir::Stmt::choose{ scrut = p, through = true, arms = list::items{ list = arms } } }
+            }
+            else => {}
+        }
+    }
+
+    fn carry_leaf { mut l: Lower, mut out: list::List(ir::Stmt, Heap), what: ir::Carried, p: ir::Expr, k: ir::Expr, ty: u32 } {
+        let e = mk{ ty, k = ir::ExprKind::carry{ what, k = box{ l, e = k }, p = box{ l, e = p }, size = 0, align = 0 } }
+        try! list::push{ list = &out, item = ir::Stmt::eval{ e } }
+    }
+
+    // Carries count elements, from pointer first on.
+    fn carry_elems { mut l: Lower, mut out: list::List(ir::Stmt, Heap), elem: Id, first: ir::Expr, count: ir::Expr, k: ir::Expr } {
+        let usize_ty = tid{ &l, t = types::USIZE }
+        let si = temp{ &l, ty = usize_ty }
+        let i = slot_ex{ ty = usize_ty, slot = si }
+        try! list::push{ list = &out, item = ir::Stmt::define{ slot = si, init = mk{ ty = usize_ty, k = ir::ExprKind::int{ negative = false, value = 0 } } } }
+        let mut body = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }
+        carry_place{ &l, out = &body, t = elem, p = mk{ ty = first.ty, k = ir::ExprKind::ptradd{ p = box{ l, e = first }, n = box{ l, e = i } } }, k }
+        let one = mk{ ty = usize_ty, k = ir::ExprKind::int{ negative = false, value = 1 } }
+        let next = mk{ ty = usize_ty, k = ir::ExprKind::arith{ op = ir::ArithOp::add, a = box{ l, e = i }, b = box{ l, e = one }, pos = nowhere{}, trap = ir::NO_TRAP } }
+        try! list::push{ list = &body, item = ir::Stmt::assign{ place = i, value = next } }
+        let more = mk{ ty = tid{ &l, t = types::BOOL }, k = ir::ExprKind::cmp{ op = ir::CmpOp::lt, a = box{ l, e = i }, b = box{ l, e = count } } }
+        try! list::push{ list = &out, item = ir::Stmt::loop{ c = more, body = ir::Block{ stmts = list::items{ list = body }, result = null }, label = null } }
     }
 
     // What a derived fn is being written with: its statements, and where it is, for the IR's
@@ -3980,7 +4228,7 @@ namespace lower {
             }
         }
         let ret = types::prune{ s = l.c.ty, t = x.ret }
-        let src = types::func{ s = &l.c.ty, fields = list::items{ list = left }, ret, bound = true, external = false, keeps = slice::empty(types::Keep){}, thread = false }
+        let src = types::func{ s = &l.c.ty, fields = list::items{ list = left }, ret, bound = true, external = false, thread = syntax::Crossing::none }
         let callee = fn_id{ &l, decl = d, targs = no_ids{} }
         let v = mk{ ty = tid{ &l, t = src }, k = ir::ExprKind::bind{ callee, args = list::items{ list = args } } }
         return Putting{ direct = true, value = v, callee, args = list::items{ list = args }, at, ret, src }
@@ -4137,8 +4385,8 @@ namespace lower {
     // A writer piece, v of type t, called with the put: converted to `&fn{ put: P } -> E!`.
     fn writer_call { mut l: Lower, w: Texts, t: Id, v: ir::Expr, at: source::Span } -> ir::Expr {
         let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = l.heap }
-        check::push{ xs = &fs, n = types::Field{ name = "put", mutable = false, ty = w.p.src, .. } }
-        let wt = types::func{ s = &l.c.ty, fields = list::items{ list = fs }, ret = w.p.ret, bound = true, external = false, keeps = slice::empty(types::Keep){}, thread = false }
+        check::push{ xs = &fs, n = types::Field{ name = "put", mutable = false, ty = w.p.src } }
+        let wt = types::func{ s = &l.c.ty, fields = list::items{ list = fs }, ret = w.p.ret, bound = true, external = false, thread = syntax::Crossing::none }
         let f = coerce{ &l, x = v, frm = t, to = wt, at }
         let rty = tid{ &l, t = w.p.ret }
         let pv = put_value{ &l, p = w.p }

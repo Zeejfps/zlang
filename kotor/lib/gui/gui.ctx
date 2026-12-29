@@ -79,7 +79,7 @@ namespace gui {
         list::clear{ list = &g.fonts }
     }
 
-    fn set_mixer { mut g: Gui, mixer: *mut mix::Mixer } { g.mixer = mixer }
+    fn set_mixer { mut g: Gui, mixer: mix::Shared } { g.mixer = mixer }
 
     // The class the GUI's sounds play in: the original's are 2D sources of prioritygroups.2da row 11
     // `GUI` (CSWGuiManager::LoadGuiSounds 0x00409f00), so they take its priority, volume and play

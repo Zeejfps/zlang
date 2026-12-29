@@ -109,6 +109,8 @@ static const char *file_name(uint32_t file) {
     return program_name;
 }
 
+const char *ctx_file_name(uint32_t file) { return file_name(file); }
+
 // Calls the panic fn once for the program. C's main's ctx_on_panic turns the calling thread's
 // stack check off before it runs: a stack overflow has used the stack up to the limit, and the
 // thread's stack reserves more than that beyond it. A panic on another thread meanwhile waits
@@ -160,9 +162,15 @@ static void unplaced(void) {
     ctx_frames_put(NULL);
 }
 
+// What a record says of itself, or of the value it adapts; null for a named function's.
+static const ctx_fn_kind *kind_of(const ctx_fn *rec) {
+    while (rec->kind == &ctx_adapter_kind) rec = ((const ctx_adapter *)rec)->inner;
+    return rec->kind;
+}
+
 // A path being read: the frames left, the panic's own position if it is still to give, and the
 // task whose start ends it.
-typedef struct { ctx_frame *f; const ctx_where *in; uint32_t line, col; ctx_task_rec *task; } path;
+typedef struct { ctx_frame *f; const ctx_where *in; uint32_t line, col; const ctx_fn_kind *task; } path;
 
 static void path_start(path *p) {
     ctx_thread *t = ctx_current();
@@ -176,7 +184,7 @@ static void path_start(path *p) {
         p->in = NULL;
         p->line = p->col = 0;
     }
-    p->task = t->task;
+    p->task = t->task ? kind_of(t->task) : NULL;
 }
 
 static void entry_of(ctx_path_entry *e, const ctx_where *in, uint32_t line, uint32_t col, uint32_t kind) {
@@ -216,7 +224,7 @@ static int path_next(path *p, ctx_path_entry *e) {
         return 1;
     }
     if (p->task) {
-        ctx_task_rec *r = p->task;
+        const ctx_fn_kind *r = p->task;
         p->task = NULL;
         if (r->in) {
             entry_of(e, r->in, r->line, r->col, 2);
@@ -473,17 +481,106 @@ void *ctx_alloc(size_t n) {
 
 // Adapters of `fn` values, one for each inner value and code. Such a value is a named
 // function's static record or another of these, so there are finitely many.
-void ctx_rec_copy(void *into, uint64_t len, ctx_fn *rec) {
-    uint64_t n = ((ctx_task_rec *)rec)->size;
-    if (len < n) {
-        unplaced();
-        ctx_panic_nopos("@record_copy into fewer bytes than the record has");
-    }
-    memcpy(into, rec, n);
+uint64_t ctx_rec_size(ctx_fn *rec) {
+    // A named function's record is its code alone, which reads nothing of it.
+    ctx_carrier k = { NULL, rec->kind ? rec->kind->size : sizeof(ctx_fn), 0 };
+    if (rec->kind && rec->kind->carry) rec->kind->carry(rec, &k);
+    return k.at;
 }
 
+_Noreturn static void too_small(void) {
+    unplaced();
+    ctx_panic_nopos("@record_copy into fewer bytes than the record has");
+}
+
+void ctx_rec_copy(void *into, uint64_t len, ctx_fn *rec) {
+    uint64_t n = rec->kind ? rec->kind->size : sizeof(ctx_fn);
+    if (len < n) too_small();
+    memcpy(into, rec, n);
+    ctx_carrier k = { into, n, len };
+    if (rec->kind && rec->kind->carry) rec->kind->carry(into, &k);
+}
+
+// n bytes at `from`, carried: the copy, or null while counting.
+static void *carried(ctx_carrier *k, const void *from, uint64_t n, uint64_t align) {
+    uint64_t at = (k->at + align - 1) / align * align;
+    k->at = at + n;
+    if (!k->into) return NULL;
+    if (k->at > k->len) too_small();
+    return memcpy(k->into + at, from, n);
+}
+
+void *ctx_carry_slice(void *k, void *p, uint64_t size, uint64_t align) {
+    ctx_slice *s = p;
+    if (s->len == 0 || size == 0) return s->ptr;
+    void *to = carried(k, s->ptr, s->len * size, align);
+    if (to) s->ptr = to;
+    return s->ptr;
+}
+
+void *ctx_carry_text(void *k, void *p) {
+    char **s = p;
+    if (!*s) return NULL;
+    void *to = carried(k, *s, c_len(*s) + 1, 1);
+    if (to) *s = to;
+    return *s;
+}
+
+void *ctx_carry_fn(void *k, void *p) {
+    ctx_fn **f = p, *rec = *f;
+    if (!rec || !rec->kind) return rec;
+    void *to = carried(k, rec, rec->kind->size, 16);
+    if (to) *f = rec = to;
+    if (rec->kind->carry) rec->kind->carry(rec, k);
+    return rec;
+}
+
+// Texts kept for good, each once, by hash.
+typedef struct ctx_kept { struct ctx_kept *next; uint64_t hash, len; char bytes[]; } ctx_kept;
+
+static char *keep(const char *from, uint64_t len) {
+    static ctx_kept *table[1024];
+    uint64_t h = 1469598103934665603u;
+    for (uint64_t i = 0; i < len; i++) h = (h ^ (unsigned char)from[i]) * 1099511628211u;
+    ctx_kept **b = &table[(h ^ (h >> 32)) & 1023];
+    ctx_thread *t = ctx_current();
+    not_growing(t);
+    lock();
+    ctx_kept *c = *b;
+    while (c && !(c->hash == h && c->len == len && memcmp(c->bytes, from, len) == 0)) c = c->next;
+    if (!c) {
+        c = alloc_locked(t, sizeof(ctx_kept) + len + 1);
+        c->next = *b;
+        c->hash = h;
+        c->len = len;
+        memcpy(c->bytes, from, len);
+        c->bytes[len] = 0;
+        *b = c;
+    }
+    unlock();
+    return c->bytes;
+}
+
+void *ctx_carry_kept(void *k, void *p) {
+    (void)k;
+    ctx_slice *s = p;
+    if (s->len) s->ptr = keep(s->ptr, s->len);
+    return s->ptr;
+}
+
+void *ctx_carry_kept_text(void *k, void *p) {
+    (void)k;
+    char **s = p;
+    if (*s) *s = keep(*s, c_len(*s));
+    return *s;
+}
+
+static void carry_adapter(ctx_fn *rec, ctx_carrier *k) { ctx_carry_fn(k, &((ctx_adapter *)rec)->inner); }
+const ctx_fn_kind ctx_adapter_kind = { sizeof(ctx_adapter), carry_adapter };
+
 ctx_slice ctx_task_name(void *rec) {
-    return ((ctx_task_rec *)rec)->name;
+    const ctx_fn_kind *k = kind_of(rec);
+    return k ? (ctx_slice){ (void *)k->name, k->name_len } : (ctx_slice){ (void *)"", 0 };
 }
 
 typedef struct ctx_canon { struct ctx_canon *next; ctx_adapter a; } ctx_canon;
@@ -504,6 +601,7 @@ ctx_fn *ctx_adapt(ctx_fn *inner, void (*code)(void)) {
     }
     ctx_canon *c = alloc_locked(t, sizeof *c);
     c->a.base.code = code;
+    c->a.base.kind = &ctx_adapter_kind;
     c->a.inner = inner;
     c->next = *b;
     *b = c;

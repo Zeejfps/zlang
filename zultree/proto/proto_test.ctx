@@ -4,7 +4,7 @@
 use std::{Mem, Test, alloc, arena, json, mem}
 
 namespace proto_tests {
-    type Read(T) = fn{ mut reader: json::Reader, mut heap: arena::Arena, realloc: alloc::Fn(arena::Arena) } -> !T from heap and reader
+    type Read(T) = fn{ mut reader: json::Reader, mut heap: arena::Arena, realloc: alloc::Fn(arena::Arena) } -> !T
     type Write(T) = fn{ mut writer: json::Writer(arena::Arena), value: T } -> !
 
     // text read as a T and written again is text.

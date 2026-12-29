@@ -43,12 +43,13 @@ namespace cli {
         let mut host = utf8::builder{ realloc = fixed::alloc, heap = &hf }
         try utf8::push_fmt{ b = &host, text = @fmt("{}", net::push_address{ address, _ }) }
         let mut buffer: [16384]u8
-        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = utf8::view{ b = host }.bytes, target = "/", protocols = [], headers = [] }
-        try say{ &net, &threads, &socket, message = proto::ToServer::hello{ version = proto::VERSION, token } }
-        try say{ &net, &threads, &socket, message = request }
+        let socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = utf8::view{ b = host }.bytes, target = "/", protocols = [], headers = [] }
+        defer websocket::free{ socket }
+        try say{ &net, &threads, socket, message = proto::ToServer::hello{ version = proto::VERSION, token } }
+        try say{ &net, &threads, socket, message = request }
         let mut scratch = arena::new{ buf = room.scratch }
         while true {
-            let message = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = room.into }
+            let message = try websocket::receive{ &net, &threads, receiver = socket.receiver, sender = socket.sender, into = room.into }
             let text{ text } = message else { return closed }
             arena::reset{ heap = &scratch }
             let mut reader = json::Reader{ input = text.bytes, .. }
@@ -57,19 +58,19 @@ namespace cli {
             // The devices sent unasked, as they change, answer nothing.
             if m is devices{ request == 0 } { continue }
             if m is reply or m is devices or m is pair_code {
-                _ = websocket::close{ &net, &threads, sender = &socket.sender, code = websocket::NORMAL, reason = utf8::from_literal{ "bye" } } iferr {}
+                _ = websocket::close{ &net, &threads, sender = socket.sender, code = websocket::NORMAL, reason = utf8::from_literal{ "bye" } } iferr {}
                 return m
             }
         }
         return closed
     }
 
-    fn say { mut net: Net, mut threads: Threads, mut socket: websocket::Socket, message: proto::ToServer } -> ! {
+    fn say { mut net: Net, mut threads: Threads, socket: websocket::Socket, message: proto::ToServer } -> ! {
         let mut wb: [4096]u8
         let mut wf = fixed::new{ buf = wb[..] }
         let mut writer = json::new_writer{ realloc = fixed::alloc, heap = &wf }
         try proto::write_to_server{ &writer, value = message }
-        try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::of{ chars = json::view{ writer } } }
+        try websocket::send_text{ &net, &threads, sender = socket.sender, text = utf8::of{ chars = json::view{ writer } } }
     }
 
     // The paired devices as a table: number, name, when it paired and when it last said hello.

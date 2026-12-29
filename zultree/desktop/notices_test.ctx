@@ -13,7 +13,7 @@ fn push_finished { mut app: desk::App, thread: u64, turn: u32, input: u64 } -> !
 }
 
 fn set_approvals { mut app: desk::App, thread: u64, count: u32 } {
-    for &th in list::items{ list = desk::get_client{ app = app, server = 0 }.threads } { if th.id == thread { th.approvals = count } }
+    for &th in list::items{ list = desk::get_client{ app, server = 0 }.threads } { if th.id == thread { th.approvals = count } }
 }
 
 fn get_wanted { app: desk::App, thread: u64 } -> ?desk::WantedNotice {
@@ -25,7 +25,7 @@ fn make_notice_app { heap: *mut heap::Heap } -> !desk::App {
     let mut app = try make_test_app{ heap }
     try add_thread{ c = desk::find_client{ app = &app, server = 0 }, id = 8, project = 1 }
     try add_thread{ c = desk::find_client{ app = &app, server = 0 }, id = 9, project = 1 }
-    try client::add_text{ text = &list::items{ list = desk::get_client{ app = app, server = 0 }.threads }[1].title, bytes = "std: json reader" }
+    try client::add_text{ text = &list::items{ list = desk::get_client{ app, server = 0 }.threads }[1].title, bytes = "std: json reader" }
     return app
 }
 
@@ -45,7 +45,7 @@ fn wants_a_turns_end_and_an_approval_one_a_thread { mut t: Test, mut mem: Mem } 
     @require(&t, app.wanted.len == 1)
     let w = get_wanted{ app, thread = 9 } ifnull { return }
     @expect(&t, w.kind == desk::NoticeKind::turn{ ended = client::TurnEnded{ turn = 2, end = proto::TurnEnd::done, input_tokens = 30, output_tokens = 5, cost_usd = null } })
-    @expect(&t, desk::get_client{ app = app, server = 0 }.finished.len == 0)
+    @expect(&t, desk::get_client{ app, server = 0 }.finished.len == 0)
     list::clear{ list = &app.wanted }
     // a new list with thread 8's approvals risen to 2, thread 9 asking for its first
     set_approvals{ &app, thread = 8, count = 2 }
@@ -69,7 +69,7 @@ fn wants_a_turns_end_and_an_approval_one_a_thread { mut t: Test, mut mem: Mem } 
 }
 
 fn set_asked { mut app: desk::App, thread: u64, approvals: u32, asked: u32 } {
-    for &th in list::items{ list = desk::get_client{ app = app, server = 0 }.threads } {
+    for &th in list::items{ list = desk::get_client{ app, server = 0 }.threads } {
         if th.id == thread {
             th.approvals = approvals
             th.asked = asked
@@ -131,7 +131,7 @@ fn wants_nothing_with_the_setting_off { mut t: Test, mut mem: Mem } -> ! {
     desk::find_client{ app = &app, server = 0 }.listings = 2
     try desk::collect_notices{ &app }
     // none wanted, what came dropped all the same (turned on again, it is not shown late)
-    @expect(&t, app.wanted.len == 0 and desk::get_client{ app = app, server = 0 }.finished.len == 0)
+    @expect(&t, app.wanted.len == 0 and desk::get_client{ app, server = 0 }.finished.len == 0)
     app.settings.notify = true
     try desk::collect_notices{ &app }
     @expect(&t, app.wanted.len == 0)
@@ -231,8 +231,8 @@ fn reads_back_a_threads_tag { mut t: Test, mut mem: Mem } -> ! {
 }
 
 // Frames of window `root`'s interface on the scripted driver.
-fn step_window { mut ui: ui::Ui, mut d: ui_test::Driver, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, mut windows: ui::DockWindows, root: u8, count: u32 } {
-    for _ in 0..count { ui_test::step_frame{ &d, &ui, show = desk::show_window{ &app, &mailbox, &mem, root, windows = &windows, active = true, _ } } }
+fn step_window { mut ui: ui::Ui, mut d: ui_test::Driver, mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, mut windows: ui::DockWindows, root: u8, count: u32 } {
+    for _ in 0..count { ui_test::step_frame{ &d, &ui, show = desk::show_window{ &app, mailbox, &mem, root, windows = &windows, active = true, _ } } }
 }
 
 #test
@@ -240,22 +240,23 @@ fn a_click_shows_its_threads_tab_in_its_window { mut t: Test, mut mem: Mem, mut 
     let mut h = heap::new{ &mem }
     let mut app = try make_notice_app{ heap = &h }
     desk::find_client{ app = &app, server = 0 }.listings = 1
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut ui = try make_transcript_ui{ heap = &h }
     let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 900, height = 600, scale = 1.0, dt = 0.125, clipboard = 4096 }
     let mut windows = ui::DockWindows{ .. }
-    step_window{ &ui, &d, &app, &mailbox, &mem, &windows, root = 0, count = 3 }
+    step_window{ &ui, &d, &app, mailbox, &mem, &windows, root = 0, count = 3 }
     // a tag that names no listed thread does nothing
-    @expect(&t, not desk::take_notice_click{ &app, &mailbox, &mem, tag = "thread-77" } and not desk::take_notice_click{ &app, &mailbox, &mem, tag = "gallery-1" })
+    @expect(&t, not desk::take_notice_click{ &app, mailbox, &mem, tag = "thread-77" } and not desk::take_notice_click{ &app, mailbox, &mem, tag = "gallery-1" })
     @expect(&t, app.want == 0 and app.raise == null)
     // thread 9's: its tab opened in the main window, shown, wanted focused, that window raised
     let mut tag: [64]u8
     let n = desk::write_notice_tag{ app, thread = desk::ThreadRef{ id = 9, .. }, into = &tag }
-    @require(&t, desk::take_notice_click{ &app, &mailbox, &mem, tag = tag[..n] })
+    @require(&t, desk::take_notice_click{ &app, mailbox, &mem, tag = tag[..n] })
     let tab = desk::find_thread_tab{ tabs = app.tabs, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     let group = ui::find_dock_group{ layout = app.layouts.layout, tab } ifnull { return }
     @expect(&t, app.layouts.layout.nodes[group].shown == tab and app.want == tab and app.raise == 0)
-    step_window{ &ui, &d, &app, &mailbox, &mem, &windows, root = 0, count = 3 }
+    step_window{ &ui, &d, &app, mailbox, &mem, &windows, root = 0, count = 3 }
     // the dock focused it: the thread followed is 9
     @expect(&t, app.want == 0 and desk::find_followed_thread{ app } == desk::ThreadRef{ id = 9, .. })
     // thread 8's tab floating in a window of its own, behind: a click shows it there and raises that window
@@ -264,9 +265,9 @@ fn a_click_shows_its_threads_tab_in_its_window { mut t: Test, mut mem: Mem, mut 
     let root = ui::float_dock_tab{ layout = &app.layouts.layout, tab = other, place = ui::Placement{ width = 300.0, height = 200.0, .. } } ifnull { return }
     app.raise = null
     let m = desk::write_notice_tag{ app, thread = desk::ThreadRef{ id = 8, .. }, into = &tag }
-    @require(&t, desk::take_notice_click{ &app, &mailbox, &mem, tag = tag[..m] })
+    @require(&t, desk::take_notice_click{ &app, mailbox, &mem, tag = tag[..m] })
     @expect(&t, app.want == other and app.raise == root)
-    step_window{ &ui, &d, &app, &mailbox, &mem, &windows, root, count = 3 }
+    step_window{ &ui, &d, &app, mailbox, &mem, &windows, root, count = 3 }
     @expect(&t, app.want == 0)
     @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
 }

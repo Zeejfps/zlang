@@ -460,8 +460,6 @@ namespace rvk {
 
     // A kind's instances (their bytes, `count` of the kind's stride) into the slot's buffer, made
     // larger (doubling, as ZGF's EnsureInstanceCapacity) when they don't fit; the bytes written.
-    // Bytes, not a generic T: what a generic fn copies may hold pointers, so the escape check
-    // would take the slot to keep the Staged's arrays (engine/slice/friction/ui_backend.md).
     fn write_ui_instances { mut vk: vk::Vk, d: *Device, mut s: UiSlot, kind: usize, bytes: []u8, count: u32 } -> !u64 {
         let stride = @as(usize, find_ui_stride{ kind })
         let n = @as(u32, @min(@as(usize, count), bytes.len / stride))

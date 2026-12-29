@@ -689,16 +689,17 @@ namespace ckpt {
 
     // Checkpoints the turns that end, and finishes reverts a stop left, until it is cancelled. A
     // failure is the thread's: its job is tried again after `retry_ns`, and no other waits for it.
-    fn keep_all { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), retry_ns: u64 } -> ! {
+    fn keep_all { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, hub: sync::Guarded(hub::Hub), retry_ns: u64 } -> ! {
         while true {
-            let claimed = sync::when{ &threads, guarded = &hub, ready = has_due{ _ }, run = claim_due{ &mem, _ } }
-            let job = claimed iferr err{ error } {
+            let claimed = sync::when{ &threads, guarded = hub, ready = has_due{ _ }, run = claim_due{ &mem, _ } }
+            let owned = claimed iferr err{ error } {
                 if error is task::cancelled { return error }
                 thread::sleep{ &threads, nanoseconds = retry_ns }
                 continue
             }
+            let job = sync::take{ owned }
             defer free_job{ &mem, job }
-            let done = do_job{ &threads, &proc, &fs, &mem, &clock, &hub, job }
+            let done = do_job{ &threads, &proc, &fs, &mem, &clock, hub, job }
             if done is err{ error } {
                 if error is task::cancelled { return error }
                 thread::sleep{ &threads, nanoseconds = retry_ns }
@@ -706,15 +707,15 @@ namespace ckpt {
         }
     }
 
-    fn do_job { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), job: Job } -> ! {
-        if job.recheck { return try finish_stopped_revert{ &threads, &proc, &fs, &mem, &clock, &hub, job } }
-        try save_turn{ &proc, &fs, &mem, &clock, &hub, job }
+    fn do_job { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, hub: sync::Guarded(hub::Hub), job: Job } -> ! {
+        if job.recheck { return try finish_stopped_revert{ &threads, &proc, &fs, &mem, &clock, hub, job } }
+        try save_turn{ &proc, &fs, &mem, &clock, hub, job }
     }
 
     // Waits until the checkpoint of the thread's last turn, if one is due, is in its log: an
     // archive or a revert right after a turn's end goes on from it.
-    fn wait_saved { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64 } -> ! {
-        try sync::when{ &threads, guarded = &hub, ready = is_saved{ thread, _ }, run = pool::nothing{ _ } }
+    fn wait_saved { mut threads: Threads, hub: sync::Guarded(hub::Hub), thread: u64 } -> ! {
+        try sync::when{ &threads, guarded = hub, ready = is_saved{ thread, _ }, run = pool::nothing{ _ } }
     }
 
     fn is_saved { value: hub::Hub, thread: u64 } -> bool {
@@ -731,19 +732,19 @@ namespace ckpt {
         return false
     }
 
-    fn claim_due { mut value: hub::Hub, mut mem: Mem } -> !Job {
+    fn claim_due { mut value: hub::Hub, mut mem: Mem } -> !sync::Owned(Job) {
         for &t in list::items{ list = value.threads } {
             if not is_due{ t } { continue }
             t.moving = true
             let repo: []u8 = if let p = hub::find_project{ value, id = t.project } { p.repo } else { "" }
-            return Job{ thread = t.id, turn = t.saving_turn, ended = t.saving_time, last = t.last, recheck = t.recheck, repo = try pool::copy_out{ &mem, bytes = repo }, slot = try pool::copy_out{ &mem, bytes = t.cwd } }
+            return sync::own{ value = Job{ thread = t.id, turn = t.saving_turn, ended = t.saving_time, last = t.last, recheck = t.recheck, repo = try pool::copy_out{ &mem, bytes = repo }, slot = try pool::copy_out{ &mem, bytes = t.cwd } } }
         }
         @panic("ckpt::claim_due: no checkpoint is due")
     }
 
     // The job's checkpoint taken, and its event written: a `checkpoint` event that says why
     // where it failed. Its thread's slot is free to change again either way.
-    fn save_turn { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), job: Job } -> ! {
+    fn save_turn { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, hub: sync::Guarded(hub::Hub), job: Job } -> ! {
         let mut h = heap::new{ &mem }
         let mut names = list::new(u8){ realloc = heap::alloc, heap = &h }
         defer list::free{ list = &names }
@@ -767,7 +768,7 @@ namespace ckpt {
             }
         }
         let time = agent::read_time{ &clock }
-        try sync::with{ guarded = &hub, run = finish_save{ &fs, &mem, thread = job.thread, turn = job.turn, time, event, _ } }
+        try sync::with{ guarded = hub, run = finish_save{ &fs, &mem, thread = job.thread, turn = job.turn, time, event, _ } }
     }
 
     struct Listed { saved: Saved, count: u32 }
@@ -852,19 +853,19 @@ namespace ckpt {
     // What a `changes` request is about: turn `turn`'s checkpoint and its base, or (turn 0) the
     // thread: live, its slot claimed (`moving`) so no archive or revert changes whose it is until
     // release_slot; archived, up to its last checkpoint.
-    fn begin_changes { mut value: hub::Hub, mut mem: Mem, thread: u64, turn: u32 } -> !Look {
+    fn begin_changes { mut value: hub::Hub, mut mem: Mem, thread: u64, turn: u32 } -> !sync::Owned(Look) {
         let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
         if t.host != 0 { return hub::in_host_slot{ host = t.host } }
         if turn > 0 {
             let c = find_ckpt{ t, turn } ifnull { return no_checkpoint{ turn } }
-            return try make_look{ value, &mem, t, from = c.base, to = c.commit }
+            return sync::own{ value = try make_look{ value, &mem, t, from = c.base, to = c.commit } }
         }
         let look = try make_look{ value, &mem, t, from = Oid{ .. }, to = t.last }
         if look.live {
-            let u = hub::find{ value, id = thread } ifnull { return look }
+            let u = hub::find{ value, id = thread } ifnull { return sync::own{ value = look } }
             u.moving = true
         }
-        return look
+        return sync::own{ value = look }
     }
 
     fn release_slot { mut value: hub::Hub, thread: u64 } {
@@ -884,15 +885,15 @@ namespace ckpt {
     }
 
     // The answer to a `changes` request, as the header says, written into `writer`.
-    fn write_changes { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), request: u32, thread: u64, turn: u32, first: u32, mut writer: json::Writer(heap::Heap), mut said: slot::Said } -> ! {
-        let look = try sync::when{ &threads, guarded = &hub, ready = is_free{ thread, _ }, run = begin_changes{ &mem, thread, turn, _ } }
+    fn write_changes { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), request: u32, thread: u64, turn: u32, first: u32, mut writer: json::Writer(heap::Heap), mut said: slot::Said } -> ! {
+        let look = sync::take{ owned = try sync::when{ &threads, guarded = hub, ready = is_free{ thread, _ }, run = begin_changes{ &mem, thread, turn, _ } } }
         defer free_look{ &mem, look }
         let mut from = look.from
         let mut to = look.to
         if turn == 0 {
             if look.live {
                 let snapped = snap_all{ &proc, &fs, &mem, look, thread, &said }
-                sync::with{ guarded = &hub, run = release_slot{ thread, _ } }
+                sync::with{ guarded = hub, run = release_slot{ thread, _ } }
                 let pair = try snapped
                 from = pair.from
                 to = pair.to
@@ -903,7 +904,7 @@ namespace ckpt {
                 if to.len == 0 { to = from }
                 if from.len == 0 { return no_checkpoint{ turn } }
             }
-            try sync::with{ guarded = &hub, run = note_all{ thread, from, to, _ } }
+            try sync::with{ guarded = hub, run = note_all{ thread, from, to, _ } }
         }
         let mut h = heap::new{ &mem }
         let mut names = list::new(u8){ realloc = heap::alloc, heap = &h }
@@ -933,17 +934,17 @@ namespace ckpt {
         return false
     }
 
-    fn begin_file_diff { mut value: hub::Hub, mut mem: Mem, thread: u64, from: []u8, to: []u8 } -> !Look {
+    fn begin_file_diff { mut value: hub::Hub, mut mem: Mem, thread: u64, from: []u8, to: []u8 } -> !sync::Owned(Look) {
         let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
         let a = make_oid{ text = from }
         let b = make_oid{ text = to }
         if not is_known{ t, oid = a } or not is_known{ t, oid = b } { return unknown_state }
-        return try make_look{ value, &mem, t, from = a, to = b }
+        return sync::own{ value = try make_look{ value, &mem, t, from = a, to = b } }
     }
 
     // The answer to a `file_diff` request, its page from byte `at`, written into `writer`.
-    fn write_file { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), request: u32, thread: u64, from: []u8, to: []u8, path: []u8, old: []u8, at: u64, mut writer: json::Writer(heap::Heap), mut said: slot::Said } -> ! {
-        let look = try sync::with{ guarded = &hub, run = begin_file_diff{ &mem, thread, from, to, _ } }
+    fn write_file { mut proc: Proc, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), request: u32, thread: u64, from: []u8, to: []u8, path: []u8, old: []u8, at: u64, mut writer: json::Writer(heap::Heap), mut said: slot::Said } -> ! {
+        let look = sync::take{ owned = try sync::with{ guarded = hub, run = begin_file_diff{ &mem, thread, from, to, _ } } }
         defer free_look{ &mem, look }
         if at >= proto::DIFF_SHOWN_MOST { return diff_too_large }
         let mut h = heap::new{ &mem }
@@ -951,13 +952,13 @@ namespace ckpt {
         defer list::free{ list = &text }
         // The diff is read from git once for its pages, kept in the hub while they are read.
         let mut diff = Diff{ size = 0, binary = false, .. }
-        if let kept = try sync::with{ guarded = &hub, run = take_kept_page{ thread, from = look.from, to = look.to, path, old, at, into = &text, _ } } {
+        if let kept = try sync::with{ guarded = hub, run = take_kept_page{ thread, from = look.from, to = look.to, path, old, at, into = &text, _ } } {
             diff = kept
         } else {
             let binary = try read_patch{ &proc, &fs, dir = look.repo, from = look.from, to = look.to, path, old, &text, &said }
             let whole: []mut u8 = list::items{ list = text }
             // Kept if the hub has room; a diff not kept is read again for its next page.
-            _ = sync::with{ guarded = &hub, run = keep_patch{ thread, from = look.from, to = look.to, path, old, text = whole, binary, _ } } iferr {}
+            _ = sync::with{ guarded = hub, run = keep_patch{ thread, from = look.from, to = look.to, path, old, text = whole, binary, _ } } iferr {}
             let page = take_page{ whole, at, page = @as(usize, proto::DIFF_MOST), shown_most = @as(usize, proto::DIFF_SHOWN_MOST) }
             for i in page.from..page.end { whole[i - page.from] = whole[i] }
             text.len = page.end - page.from
@@ -982,7 +983,7 @@ namespace ckpt {
     // A revert of `thread` to turn `turn`, or (`undo` not 0) an undo of the revert whose
     // `reverted` event is numbered `undo`, checked, as the header says, and, if `sure`, its slot
     // claimed (`moving`) and its agents' processes, where any run, told to end.
-    fn begin_revert { mut value: hub::Hub, mut mem: Mem, thread: u64, turn: u32, undo: u64, sure: bool } -> !Claimed {
+    fn begin_revert { mut value: hub::Hub, mut mem: Mem, thread: u64, turn: u32, undo: u64, sure: bool } -> !sync::Owned(Claimed) {
         let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
         if t.archived { return hub::archived_thread{ thread } }
         if t.moving { return hub::thread_moving{ thread } }
@@ -1009,13 +1010,13 @@ namespace ckpt {
         let closing = hub::has_process{ t = t.* }
         let look = try make_look{ value, &mem, t, from = Oid{ .. }, to }
         if sure {
-            let u = hub::find{ value, id = thread } ifnull { return Claimed{ look, turn = at_turn, closing } }
+            let u = hub::find{ value, id = thread } ifnull { return sync::own{ value = Claimed{ look, turn = at_turn, closing } } }
             u.moving = true
             // Its agents' processes closed, and what they started ended (agent.ctx's
             // watch_process).
             hub::close_all{ t = u }
         }
-        return Claimed{ look, turn = at_turn, closing }
+        return sync::own{ value = Claimed{ look, turn = at_turn, closing } }
     }
 
     // Whether the revert whose event is numbered `n` is the thread's last revert, with no turn
@@ -1041,27 +1042,27 @@ namespace ckpt {
     // says, its `reverted` event at `time`, once its last turn's checkpoint is in and its agents'
     // processes have ended. Without `sure`, only checks that it can: false (the client asks, and
     // sends it again sure). True once it is done.
-    fn revert_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), thread: u64, turn: u32, sure: bool, time: u64, mut said: slot::Said } -> !bool {
-        return try undo_thread{ &threads, &proc, &fs, &mem, &hub, thread, turn, undo = 0, sure, time, &said }
+    fn revert_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), thread: u64, turn: u32, sure: bool, time: u64, mut said: slot::Said } -> !bool {
+        return try undo_thread{ &threads, &proc, &fs, &mem, hub, thread, turn, undo = 0, sure, time, &said }
     }
 
-    fn undo_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), thread: u64, turn: u32, undo: u64, sure: bool, time: u64, mut said: slot::Said } -> !bool {
+    fn undo_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), thread: u64, turn: u32, undo: u64, sure: bool, time: u64, mut said: slot::Said } -> !bool {
         if not sure {
-            try check_revert{ &threads, &proc, &fs, &mem, &hub, thread, turn, undo, &said }
+            try check_revert{ &threads, &proc, &fs, &mem, hub, thread, turn, undo, &said }
             return false
         }
-        let claimed = try claim_revert{ &threads, &mem, &hub, thread, turn, undo }
+        let claimed = try claim_revert{ &threads, &mem, hub, thread, turn, undo }
         defer free_look{ &mem, look = claimed.look }
-        try wait_closed{ &threads, &hub, thread }
-        try finish_thread_revert{ &proc, &fs, &mem, &hub, claimed, thread, undo, time, tell = tell_nothing{ _ }, &said }
+        try wait_closed{ &threads, hub, thread }
+        try finish_thread_revert{ &proc, &fs, &mem, hub, claimed, thread, undo, time, tell = tell_nothing{ _ }, &said }
         return true
     }
 
     // Whether the revert can be made now, as begin_revert says (and, to the base, whether the
     // thread has one), claiming nothing.
-    fn check_revert { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), thread: u64, turn: u32, undo: u64, mut said: slot::Said } -> ! {
-        try wait_saved{ &threads, &hub, thread }
-        let claimed = try sync::with{ guarded = &hub, run = begin_revert{ &mem, thread, turn, undo, sure = false, _ } }
+    fn check_revert { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), thread: u64, turn: u32, undo: u64, mut said: slot::Said } -> ! {
+        try wait_saved{ &threads, hub, thread }
+        let claimed = sync::take{ owned = try sync::with{ guarded = hub, run = begin_revert{ &mem, thread, turn, undo, sure = false, _ } } }
         defer free_look{ &mem, look = claimed.look }
         if undo == 0 and turn == 0 {
             let mut rb: [64]u8
@@ -1072,29 +1073,29 @@ namespace ckpt {
     // A sure revert's first step: its last turn's checkpoint waited for, then the revert checked
     // and the thread's slot claimed, its agents' processes told to end. The caller frees the
     // look (free_look) and goes on with wait_closed and finish_thread_revert.
-    fn claim_revert { mut threads: Threads, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), thread: u64, turn: u32, undo: u64 } -> !Claimed {
-        try wait_saved{ &threads, &hub, thread }
-        return try sync::with{ guarded = &hub, run = begin_revert{ &mem, thread, turn, undo, sure = true, _ } }
+    fn claim_revert { mut threads: Threads, mut mem: Mem, hub: sync::Guarded(hub::Hub), thread: u64, turn: u32, undo: u64 } -> !Claimed {
+        try wait_saved{ &threads, hub, thread }
+        return sync::take{ owned = try sync::with{ guarded = hub, run = begin_revert{ &mem, thread, turn, undo, sure = true, _ } } }
     }
 
     // Waits until no process of the claimed thread's agents runs; the slot let go if the wait
     // fails.
-    fn wait_closed { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64 } -> ! {
-        let waited = sync::when{ &threads, guarded = &hub, ready = has_no_process{ thread, _ }, run = pool::nothing{ _ } }
+    fn wait_closed { mut threads: Threads, hub: sync::Guarded(hub::Hub), thread: u64 } -> ! {
+        let waited = sync::when{ &threads, guarded = hub, ready = has_no_process{ thread, _ }, run = pool::nothing{ _ } }
         if waited is err{ error } {
-            sync::with{ guarded = &hub, run = release_slot{ thread, _ } }
+            sync::with{ guarded = hub, run = release_slot{ thread, _ } }
             return error
         }
     }
 
     // A claimed revert made: the files saved and written (`tell` told of each), its event
     // written, the slot let go, the marker gone.
-    fn finish_thread_revert { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), claimed: Claimed, thread: u64, undo: u64, time: u64, tell: &fn{ doing: proto::RevertStep }, mut said: slot::Said } -> ! {
+    fn finish_thread_revert { mut proc: Proc, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), claimed: Claimed, thread: u64, undo: u64, time: u64, tell: &fn{ doing: proto::RevertStep }, mut said: slot::Said } -> ! {
         let done = revert_to{ &proc, &fs, &mem, look = claimed.look, thread, turn = claimed.turn, undo, tell, &said } iferr err{ error } {
-            sync::with{ guarded = &hub, run = release_slot{ thread, _ } }
+            sync::with{ guarded = hub, run = release_slot{ thread, _ } }
             return error
         }
-        try sync::with{ guarded = &hub, run = finish_revert{ &fs, &mem, thread, time, turn = claimed.turn, undo, done, _ } }
+        try sync::with{ guarded = hub, run = finish_revert{ &fs, &mem, thread, time, turn = claimed.turn, undo, done, _ } }
         try finish_marker{ &proc, &fs, slot = claimed.look.slot, thread, &said }
     }
 
@@ -1124,26 +1125,26 @@ namespace ckpt {
     // they are saved first, then the marker's turn's files, its event and the marker gone. A
     // thread with no marker has nothing to finish; one whose revert fails again says why in its
     // log, and keeps its marker.
-    fn finish_stopped_revert { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), job: Job } -> ! {
+    fn finish_stopped_revert { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, hub: sync::Guarded(hub::Hub), job: Job } -> ! {
         let mut said: slot::Said
         let time = agent::read_time{ &clock }
         let finished = finish_marked{ &proc, &fs, &mem, job, &said }
         match finished {
             ok{ value } => {
                 if let done = value {
-                    try sync::with{ guarded = &hub, run = finish_revert{ &fs, &mem, thread = job.thread, time, turn = done.turn, undo = done.undo, done = done.done, _ } }
+                    try sync::with{ guarded = hub, run = finish_revert{ &fs, &mem, thread = job.thread, time, turn = done.turn, undo = done.undo, done = done.done, _ } }
                     try finish_marker{ &proc, &fs, slot = job.slot, thread = job.thread, &said }
                     return
                 }
-                sync::with{ guarded = &hub, run = end_recheck{ thread = job.thread, _ } }
+                sync::with{ guarded = hub, run = end_recheck{ thread = job.thread, _ } }
             }
             err{ error } => {
                 let mut wb: [4096]u8
                 let mut tb: [4300]u8
                 let n = slot::write_why{ error, said, into = wb[..] }
                 let text = slot::write_fmt{ into = tb[..], text = @fmt("a revert the server's stop left part way couldn't be finished: {}", wb[..n]) } iferr { tb[..0] }
-                sync::with{ guarded = &hub, run = end_recheck{ thread = job.thread, _ } }
-                _ = try sync::with{ guarded = &hub, run = hub::record{ &fs, &mem, thread = job.thread, agent = null, time, event = proto::Event::error{ text }, _ } }
+                sync::with{ guarded = hub, run = end_recheck{ thread = job.thread, _ } }
+                _ = try sync::with{ guarded = hub, run = hub::record{ &fs, &mem, thread = job.thread, agent = null, time, event = proto::Event::error{ text }, _ } }
             }
         }
     }

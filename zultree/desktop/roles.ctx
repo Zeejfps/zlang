@@ -187,7 +187,7 @@ namespace desk {
     // read_role followed: what came copied (the latest brief, the compared one), and the next
     // read asked: the role's latest version while the panel hasn't its brief, then the version
     // compared. A read that failed is asked again only for another role or version.
-    fn follow_role_read { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role } {
+    fn follow_role_read { mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role } {
         let p = app.roles.project
         let key = get_role_key{ p, r }
         take_role_read{ &app, r }
@@ -200,7 +200,7 @@ namespace desk {
         let w = want ifnull { return }
         if app.roles.failed and app.roles.asked_of.server == w.server and app.roles.asked_of.project == w.project and app.roles.asked_of.role == w.role { return }
         let version: ?u64 = if w.version == r.latest.n { null } else { w.version }
-        client::ask_read_role{ client = find_client{ &app, server = p.server }, &mailbox, &mem, project = p.id, role = r.id, version } iferr { return }
+        client::ask_read_role{ client = find_client{ &app, server = p.server }, mailbox, &mem, project = p.id, role = r.id, version } iferr { return }
         app.roles.asked = get_client{ app, server = p.server }.role_read.request
         // The latest asked for by none: any version the reply says is the latest then.
         app.roles.asked_of = RoleKey{ server = w.server, project = w.project, role = w.role, version = version ifnull 0 }
@@ -345,7 +345,7 @@ namespace desk {
 
     // ---- the panel
 
-    fn show_roles_panel { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, followed: ThreadRef } {
+    fn show_roles_panel { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, followed: ThreadRef } {
         let t = ui.theme
         let lang = ui.lang
         // Beside the list where the panel is wide enough, a combo over the details where it
@@ -379,15 +379,15 @@ namespace desk {
         let picked = pick_panel_role{ &app }
         if let r = picked {
             follow_role_draft{ &app, r }
-            follow_role_read{ &app, &mailbox, &mem, r }
+            follow_role_read{ &app, mailbox, &mem, r }
         }
         let body = ui::begin_element{ &ui, id = ui::NO_ID, axis = if wide { ui::Axis::row } else { ui::Axis::column }, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
         if wide { show_role_list{ &ui, &app, project } } else { show_role_picker{ &ui, &app, &mem, project } }
         if let r = picked {
-            show_role_detail{ &ui, &app, &mailbox, &mem, r, wide }
+            show_role_detail{ &ui, &app, mailbox, &mem, r, wide }
         }
         ui::end{ &ui, scope = body }
-        if let r = picked { show_role_foot{ &ui, &app, &mailbox, &mem, r } }
+        if let r = picked { show_role_foot{ &ui, &app, mailbox, &mem, r } }
         ui::end{ &ui, scope = col }
         _ = t
     }
@@ -561,7 +561,7 @@ namespace desk {
 
     // ---- a role's details
 
-    fn show_role_detail { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role, wide: bool } {
+    fn show_role_detail { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role, wide: bool } {
         let t = ui.theme
         let lang = ui.lang
         let p = app.roles.project
@@ -572,7 +572,7 @@ namespace desk {
             ui::end{ &ui, scope = detail }
             return
         }
-        show_role_rows{ &ui, &app, &mailbox, &mem, r, wide }
+        show_role_rows{ &ui, &app, mailbox, &mem, r, wide }
         ui::end{ &ui, scope = detail }
         _ = t
         _ = lang
@@ -590,7 +590,7 @@ namespace desk {
 
     // The details as a row list: only the rows in view are recorded (a role may have 10,000
     // versions), each row's height kept by the panel's cache, made again when its version moves.
-    fn show_role_rows { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role, wide: bool } {
+    fn show_role_rows { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role, wide: bool } {
         let t = ui.theme
         let lang = ui.lang
         let p = app.roles.project
@@ -643,7 +643,7 @@ namespace desk {
                 let n = key - ROLE_ROW_VERSION
                 let mut found: ?client::RoleVersion = null
                 for v in versions { if v.n == n { found = v } }
-                if let v = found { show_version_row{ &ui, &app, &mailbox, &mem, r, v, cols, free } }
+                if let v = found { show_version_row{ &ui, &app, mailbox, &mem, r, v, cols, free } }
             }
             ui::end{ &ui, scope = item.scope }
         }
@@ -652,7 +652,7 @@ namespace desk {
 
     // A version's row: its number, who saved it and what it did, when, and Compare and Restore
     // (the current one says so).
-    fn show_version_row { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role, v: client::RoleVersion, cols: VersionColumns, free: bool } {
+    fn show_version_row { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role, v: client::RoleVersion, cols: VersionColumns, free: bool } {
         let t = ui.theme
         let lang = ui.lang
         let p = app.roles.project
@@ -674,7 +674,7 @@ namespace desk {
                 app.roles.changes = app.roles.changes +% 1
             }
             if add_table_icon{ &ui, name = "restore", icon = ui::lucide::history, tip = tr::roles_restore{ lang }, enabled = free } {
-                restore_role_version{ &app, &mailbox, &mem, r, version = v.n }
+                restore_role_version{ &app, mailbox, &mem, r, version = v.n }
             }
         }
         ui::end{ &ui, scope = actions }
@@ -752,7 +752,7 @@ namespace desk {
         {
             let field = begin_field{ &ui, label = tr::roles_model{ lang }, width = model_part }
             let mut model = ui::TextBuf{ bytes = d.model[..], len = d.model_len }
-            _ = add_model_picker{ &ui, app = app, name = "role model", server = p.server, program = get_draft_program{ panel = d.* }, text = &model, typing = &d.model_typing, enabled, tip = "" }
+            _ = add_model_picker{ &ui, app, name = "role model", server = p.server, program = get_draft_program{ panel = d.* }, text = &model, typing = &d.model_typing, enabled, tip = "" }
             d.model_len = model.len
             ui::end{ &ui, scope = field }
         }
@@ -766,7 +766,7 @@ namespace desk {
             defer list::free{ list = &efforts }
             list::push{ list = &efforts, item = tr::roles_none{ lang } } iferr {}
             let program = get_draft_program{ panel = d.* } ifnull proto::Agent::claude
-            if d.program != 0 { list_efforts{ app = app, server = p.server, program, model = trim{ text = d.model[..d.model_len] }, into = &efforts } iferr {} }
+            if d.program != 0 { list_efforts{ app, server = p.server, program, model = trim{ text = d.model[..d.model_len] }, into = &efforts } iferr {} }
             // The draft's effort, where the program's list hasn't it (a role saved by an agent).
             let now: []u8 = d.effort[..d.effort_len]
             let mut value: i32 = 0
@@ -988,7 +988,7 @@ namespace desk {
     // ---- the foot
 
     // The bar at the panel's foot (above): its words, Revert and Save.
-    fn show_role_foot { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role } {
+    fn show_role_foot { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role } {
         let t = ui.theme
         let lang = ui.lang
         let p = app.roles.project
@@ -1074,7 +1074,7 @@ namespace desk {
         let can = free and changes > 0 and not empty and not bad_model and has_link{ app, server = p.server } and has_brief
         let label = if app.roles.wait == RoleWait::save { save_labels[1] } else if moved { save_labels[2] } else { save_labels[0] }
         if ui::add_primary_button{ &ui, label, opts = ui::Opts{ id = "save role", enabled = can, box = ui::Box{ width = ui::fix{ size = measure_form_button{ &ui, labels = save_labels[..] } }, .. }, .. } } {
-            save_role_draft{ &app, &mailbox, &mem, r, over = moved }
+            save_role_draft{ &app, mailbox, &mem, r, over = moved }
         }
         ui::end{ &ui, scope = bar }
     }
@@ -1083,14 +1083,14 @@ namespace desk {
     // latest's), its suggestions, naming the version it was made from (the server refuses it
     // once the role's latest is another); with `over`, the latest the panel sees, which the bar
     // said it goes over.
-    fn save_role_draft { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role, over: bool } {
+    fn save_role_draft { mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role, over: bool } {
         let k = app.roles.draft_of
         let d = app.roles
         let brief: []u8 = if d.editing { ui::get_edit_text{ edit = d.edit } } else { list::items{ list = d.brief } }
         let model = trim{ text = d.model[..d.model_len] }
         let effort: []u8 = d.effort[..d.effort_len]
         let base = if over { r.latest.n } else { k.version }
-        let request = client::ask_save_role{ client = find_client{ &app, server = k.server }, &mailbox, &mem, project = k.project, role = k.role, name = list::items{ list = r.latest.name }, brief,
+        let request = client::ask_save_role{ client = find_client{ &app, server = k.server }, mailbox, &mem, project = k.project, role = k.role, name = list::items{ list = r.latest.name }, brief,
             agent = get_draft_program{ panel = d }, model = if model.len > 0 { model } else { null }, effort = if effort.len > 0 { effort } else { null }, mode = get_draft_mode{ panel = d }, base } iferr { return }
         app.roles.wait = RoleWait::save
         app.roles.request = request
@@ -1099,9 +1099,9 @@ namespace desk {
     }
 
     // Version `version` of `r` restored, as a new version.
-    fn restore_role_version { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role, version: u64 } {
+    fn restore_role_version { mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role, version: u64 } {
         let p = app.roles.project
-        let request = client::ask_restore_role{ client = find_client{ &app, server = p.server }, &mailbox, &mem, project = p.id, role = r.id, version } iferr { return }
+        let request = client::ask_restore_role{ client = find_client{ &app, server = p.server }, mailbox, &mem, project = p.id, role = r.id, version } iferr { return }
         app.roles.wait = RoleWait::restore
         app.roles.request = request
         app.roles.wait_of = RoleKey{ server = p.server, project = p.id, role = r.id, version }
@@ -1354,7 +1354,7 @@ namespace desk {
     fn follow_role_dialog { mut app: App } {
         let d = &app.roles
         if d.dialog_request == 0 { return }
-        if not is_server_live{ app = app, server = d.dialog_role.server } {
+        if not is_server_live{ app, server = d.dialog_role.server } {
             d.dialog_request = 0
             return
         }
@@ -1372,7 +1372,7 @@ namespace desk {
     }
 
     // Whichever of the panel's dialogs is open (in the main window).
-    fn show_role_dialogs { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn show_role_dialogs { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         if app.roles.dialog == RoleDialog::none { return }
         follow_role_dialog{ &app }
         let r = find_dialog_role{ app } ifnull {
@@ -1380,9 +1380,9 @@ namespace desk {
             return
         }
         match app.roles.dialog {
-            rename => { show_rename_role{ &ui, &app, &mailbox, &mem, r } }
-            copy => { show_copy_role{ &ui, &app, &mailbox, &mem, r } }
-            delete => { show_delete_role{ &ui, &app, &mailbox, &mem, r } }
+            rename => { show_rename_role{ &ui, &app, mailbox, &mem, r } }
+            copy => { show_copy_role{ &ui, &app, mailbox, &mem, r } }
+            delete => { show_delete_role{ &ui, &app, mailbox, &mem, r } }
             none => {}
         }
     }
@@ -1424,7 +1424,7 @@ namespace desk {
 
     // Rename: the name, the line, Cancel and Rename (Enter). Saved as a new version with the
     // role's brief and suggestions as they are.
-    fn show_rename_role { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role } {
+    fn show_rename_role { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role } {
         let lang = ui.lang
         let k = app.roles.dialog_role
         ui::write_fmt{ &ui, text = tr::roles_rename_title{ lang, role = list::items{ list = r.latest.name }, _ } }
@@ -1477,7 +1477,7 @@ namespace desk {
                 let v = r.latest
                 let model: []u8 = list::items{ list = v.model }
                 let effort: []u8 = list::items{ list = v.effort }
-                let request = client::ask_save_role{ client = find_client{ &app, server = k.server }, &mailbox, &mem, project = k.project, role = r.id, name, brief = list::items{ list = app.roles.brief },
+                let request = client::ask_save_role{ client = find_client{ &app, server = k.server }, mailbox, &mem, project = k.project, role = r.id, name, brief = list::items{ list = app.roles.brief },
                     agent = v.agent, model = if model.len > 0 { model } else { null }, effort = if effort.len > 0 { effort } else { null }, mode = v.mode, base = k.version } iferr { 0 }
                 if request != 0 {
                     app.roles.dialog_request = request
@@ -1489,7 +1489,7 @@ namespace desk {
     }
 
     // Delete: what it does, the line, Cancel and Delete (the danger's).
-    fn show_delete_role { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role } {
+    fn show_delete_role { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role } {
         let t = ui.theme
         let lang = ui.lang
         let k = app.roles.dialog_role
@@ -1522,7 +1522,7 @@ namespace desk {
             let go = add_danger_button{ &ui, label = if waiting { tr::roles_deleting{ lang } } else { tr::button_delete{ lang } }, id = "delete role go", enabled = not waiting and linked, icon = ui::lucide::trash_2, filled = true, width = DangerWidth::dialog }
             ui::end{ &ui, scope = buttons }
             if go {
-                let request = client::ask_delete_role{ client = find_client{ &app, server = k.server }, &mailbox, &mem, project = k.project, role = r.id } iferr { 0 }
+                let request = client::ask_delete_role{ client = find_client{ &app, server = k.server }, mailbox, &mem, project = k.project, role = r.id } iferr { 0 }
                 if request != 0 {
                     app.roles.dialog_request = request
                     app.roles.dialog_refused = 0
@@ -1535,7 +1535,7 @@ namespace desk {
     // Copy to project: the project it goes to (the server's others), the name there, what it
     // does; the line (a role there of that name, which the copy adds a version to, or what is
     // wrong); Cancel and Copy, or Add as vN.
-    fn show_copy_role { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role } {
+    fn show_copy_role { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role } {
         let t = ui.theme
         let lang = ui.lang
         let k = app.roles.dialog_role
@@ -1627,7 +1627,7 @@ namespace desk {
             if (go or entered) and can {
                 if let p = target {
                     let own = name == list::items{ list = r.latest.name }
-                    let request = client::ask_copy_role{ client = find_client{ &app, server = k.server }, &mailbox, &mem, project = k.project, role = r.id, version = k.version, to = p.id, name = if own { null } else { name } } iferr { 0 }
+                    let request = client::ask_copy_role{ client = find_client{ &app, server = k.server }, mailbox, &mem, project = k.project, role = r.id, version = k.version, to = p.id, name = if own { null } else { name } } iferr { 0 }
                     if request != 0 {
                         app.roles.dialog_request = request
                         app.roles.dialog_refused = 0

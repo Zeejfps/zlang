@@ -74,26 +74,28 @@ namespace std {
         // A wait's time that has no end: get_time_left's without a deadline.
         const FOREVER: u64 = 18446744073709551615
 
-        fn start(R) { mut threads: Threads, mut task: Task(R), run: &thread fn{} -> R into task }
-        fn start_concurrent(R) { mut threads: Threads, mut task: Task(R), run: &thread fn{} -> R into task } -> out_of_resources!
-        fn start_blocking(R) { mut threads: Threads, mut task: Task(R), run: &thread fn{} -> R into task } -> out_of_resources!
-        fn wait(R) { mut threads: Threads, mut task: Task(R) ends } -> R from task
+        fn start(R) { mut threads: Threads, mut task: Task(R), run: &thread fn{} -> R }
+        fn start_concurrent(R) { mut threads: Threads, mut task: Task(R), run: &thread fn{} -> R } -> out_of_resources!
+        fn start_blocking(R) { mut threads: Threads, mut task: Task(R), run: &thread fn{} -> R } -> out_of_resources!
+        fn wait(R) { mut threads: Threads, mut task: Task(R) } -> R
         fn wait_for(R) { mut threads: Threads, mut task: Task(R), nanoseconds: u64 } -> bool
-        fn cancel(R) { mut threads: Threads, mut task: Task(R) ends } -> R from task
-        fn end(R) { mut threads: Threads, mut task: Task(R) ends }
+        fn cancel(R) { mut threads: Threads, mut task: Task(R) } -> R
+        fn end(R) { mut threads: Threads, mut task: Task(R) }
 
-        fn start_in { mut threads: Threads, mut group: Group, run: &thread fn{} -> ! into group }
-        fn start_concurrent_in { mut threads: Threads, mut group: Group, run: &thread fn{} -> ! into group } -> out_of_resources!
-        fn start_blocking_in { mut threads: Threads, mut group: Group, run: &thread fn{} -> ! into group } -> out_of_resources!
-        fn wait_all { mut threads: Threads, mut group: Group ends } -> error! from group
+        fn start_in { mut threads: Threads, mut group: Group, run: &thread fn{} -> ! }
+        fn start_concurrent_in { mut threads: Threads, mut group: Group, run: &thread fn{} -> ! } -> out_of_resources!
+        fn start_blocking_in { mut threads: Threads, mut group: Group, run: &thread fn{} -> ! } -> out_of_resources!
+        fn wait_all { mut threads: Threads, mut group: Group } -> error!
         fn wait_all_for { mut threads: Threads, mut group: Group, nanoseconds: u64 } -> bool
-        fn cancel_all { mut threads: Threads, mut group: Group ends }
-        fn wait_failure { mut threads: Threads, mut group: Group } -> Stopped!?error from group
-        fn wait_all_failures(S) { mut threads: Threads, mut group: Group ends, realloc: alloc::Fn(S), mut heap: S } -> alloc::out_of_memory![]mut error from group and heap
+        fn cancel_all { mut threads: Threads, mut group: Group }
+        fn wait_failure { mut threads: Threads, mut group: Group } -> Stopped!?error
+        fn wait_all_failures(S) { mut threads: Threads, mut group: Group, realloc: alloc::Fn(S), mut heap: S } -> alloc::out_of_memory![]mut error
         fn count_dropped { mut threads: Threads, mut group: Group } -> u64
 
+        fn each(T, E: error) { mut threads: Threads, items: []mut T, run: &parallel fn{ mut item: T } -> E! } -> E!
+
         fn check_cancelled { mut threads: Threads } -> Stopped!
-        fn run_within(T, E: error) { mut cancel: Cancel, nanoseconds: u64, run: &fn{} -> E!T } -> E!T from run
+        fn run_within(T, E: error) { mut cancel: Cancel, nanoseconds: u64, run: &fn{} -> E!T } -> E!T
         fn set_limit { mut threads: Threads, workers: u32 }
         fn set_stack { mut threads: Threads, bytes: usize }
 
@@ -125,9 +127,9 @@ namespace std {
         fn sleep { mut threads: Threads, nanoseconds: u64 }
         fn yield_now { mut threads: Threads }
         fn current_id { mut threads: Threads } -> u64
-        fn spawn(R) { mut threads: Threads, mut handle: Handle(R), run: &thread fn{} -> R into handle } -> out_of_resources!
-        fn join(R) { mut threads: Threads, mut handle: Handle(R) ends } -> R
-        fn end(R) { mut threads: Threads, mut handle: Handle(R) ends }
+        fn spawn(R) { mut threads: Threads, mut handle: Handle(R), run: &thread fn{} -> R } -> out_of_resources!
+        fn join(R) { mut threads: Threads, mut handle: Handle(R) } -> R
+        fn end(R) { mut threads: Threads, mut handle: Handle(R) }
 
         // The platform layer's first call on a thread it started (os::thread_create): a task's
         // worker or a spawned thread, as `start`'s first field says.
@@ -160,62 +162,64 @@ namespace std {
         fn free { mut condition: Condition }
     }
 
-    // What several tasks and their starter use at once, checked (spec §15, Tasks, rules 12 to
-    // 18): a value under a lock, and atomics (sync.ctx).
+    // What several tasks and their starter use at once (sync.ctx): a value under a lock, and
+    // atomics. Each is a handle, copied like a number, to a value that std keeps: any task may
+    // be given one (spec §15, Tasks), and one whose value was freed panics where it is used.
     namespace sync {
-        // A T under a lock, which tasks and their starter share: reached only through `with`,
-        // `when`, `get` and `swap`, each under the lock.
         #shared
         type Guarded(T)
 
-        // What `with` runs on the value, under the lock: it may keep the value's place, or a part
-        // of it, in the value, and what it captures in the value.
-        type Action(T, R) = &fn{ mut value: T &into value } -> R captures into value
-
-        fn make(T) { mut threads: Threads, value: T } -> Guarded(T) from value
-        fn with(T, R) { mut guarded: Guarded(T) &into guarded, run: Action(T, R) into guarded } -> R from run
-        fn when(T, R, E: error) { mut threads: Threads, mut guarded: Guarded(T) &into guarded, ready: &fn{ value: T } -> bool, run: &fn{ mut value: T &into value } -> E!R captures into value into guarded } -> error(E, task::cancelled, task::deadline_passed)!R from run
-        fn get(T) { mut guarded: Guarded(T) } -> T from guarded
-        fn swap(T) { mut guarded: Guarded(T), next: T into guarded } -> T from guarded and next
-
-        // A T that tasks read and write at once, each access atomic (spec §13, Atomics): an
-        // integer, a bool, an enum or a pointer. What its stores keep is checked as any store's
-        // (`into atomic`); the atomic access guards a pointer itself, not what it points to.
         #shared
         type Atomic(T)
 
-        fn atomic(T) { value: T } -> Atomic(T) from value
+        // A value handed over: what it points to is its holder's alone, or is only read while
+        // several hold it. The one way to give another task memory it may write, unchecked.
+        #shared
+        type Owned(T)
 
-        fn load(T) { mut atomic: Atomic(T) } -> T from atomic
-        fn load_relaxed(T) { mut atomic: Atomic(T) } -> T from atomic
-        fn load_acquire(T) { mut atomic: Atomic(T) } -> T from atomic
+        fn make(T) { mut threads: Threads, value: T } -> alloc::out_of_memory!Guarded(T)
+        fn free(T) { guarded: Guarded(T) }
+        fn with(T, R: sent) { guarded: Guarded(T), run: &fn{ mut value: T } -> R } -> R
+        fn when(T, R: sent, E: error) { mut threads: Threads, guarded: Guarded(T), ready: &fn{ value: T } -> bool, run: &fn{ mut value: T } -> E!R } -> error(E, task::cancelled, task::deadline_passed)!R
+        fn get(T: sent) { guarded: Guarded(T) } -> T
+        fn swap(T: sent) { guarded: Guarded(T), next: T } -> T
 
-        fn store(T) { mut atomic: Atomic(T), value: T into atomic }
-        fn store_relaxed(T) { mut atomic: Atomic(T), value: T into atomic }
-        fn store_release(T) { mut atomic: Atomic(T), value: T into atomic }
+        fn own(T) { value: T } -> Owned(T)
+        fn take(T) { owned: Owned(T) } -> T
 
-        fn exchange(T) { mut atomic: Atomic(T), value: T into atomic } -> T from atomic and value
-        fn exchange_relaxed(T) { mut atomic: Atomic(T), value: T into atomic } -> T from atomic and value
-        fn exchange_acquire(T) { mut atomic: Atomic(T), value: T into atomic } -> T from atomic and value
-        fn exchange_release(T) { mut atomic: Atomic(T), value: T into atomic } -> T from atomic and value
-        fn exchange_acquire_release(T) { mut atomic: Atomic(T), value: T into atomic } -> T from atomic and value
+        fn atomic(T: sent) { mut threads: Threads, value: T } -> alloc::out_of_memory!Atomic(T)
+        fn free_atomic(T: sent) { atomic: Atomic(T) }
 
-        fn compare_exchange(T) { mut atomic: Atomic(T), expected: T, desired: T into atomic } -> ?T from atomic and desired
-        fn compare_exchange_relaxed(T) { mut atomic: Atomic(T), expected: T, desired: T into atomic } -> ?T from atomic and desired
-        fn compare_exchange_acquire(T) { mut atomic: Atomic(T), expected: T, desired: T into atomic } -> ?T from atomic and desired
-        fn compare_exchange_release(T) { mut atomic: Atomic(T), expected: T, desired: T into atomic } -> ?T from atomic and desired
-        fn compare_exchange_acquire_release(T) { mut atomic: Atomic(T), expected: T, desired: T into atomic } -> ?T from atomic and desired
+        fn load(T: sent) { atomic: Atomic(T) } -> T
+        fn load_relaxed(T: sent) { atomic: Atomic(T) } -> T
+        fn load_acquire(T: sent) { atomic: Atomic(T) } -> T
 
-        fn add(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
-        fn add_relaxed(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
-        fn add_acquire(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
-        fn add_release(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
-        fn add_acquire_release(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
+        fn store(T: sent) { atomic: Atomic(T), value: T }
+        fn store_relaxed(T: sent) { atomic: Atomic(T), value: T }
+        fn store_release(T: sent) { atomic: Atomic(T), value: T }
 
-        fn subtract(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
-        fn subtract_relaxed(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
-        fn subtract_acquire(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
-        fn subtract_release(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
-        fn subtract_acquire_release(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
+        fn exchange(T: sent) { atomic: Atomic(T), value: T } -> T
+        fn exchange_relaxed(T: sent) { atomic: Atomic(T), value: T } -> T
+        fn exchange_acquire(T: sent) { atomic: Atomic(T), value: T } -> T
+        fn exchange_release(T: sent) { atomic: Atomic(T), value: T } -> T
+        fn exchange_acquire_release(T: sent) { atomic: Atomic(T), value: T } -> T
+
+        fn compare_exchange(T: sent) { atomic: Atomic(T), expected: T, desired: T } -> ?T
+        fn compare_exchange_relaxed(T: sent) { atomic: Atomic(T), expected: T, desired: T } -> ?T
+        fn compare_exchange_acquire(T: sent) { atomic: Atomic(T), expected: T, desired: T } -> ?T
+        fn compare_exchange_release(T: sent) { atomic: Atomic(T), expected: T, desired: T } -> ?T
+        fn compare_exchange_acquire_release(T: sent) { atomic: Atomic(T), expected: T, desired: T } -> ?T
+
+        fn add(T: sent) { atomic: Atomic(T), value: T } -> T
+        fn add_relaxed(T: sent) { atomic: Atomic(T), value: T } -> T
+        fn add_acquire(T: sent) { atomic: Atomic(T), value: T } -> T
+        fn add_release(T: sent) { atomic: Atomic(T), value: T } -> T
+        fn add_acquire_release(T: sent) { atomic: Atomic(T), value: T } -> T
+
+        fn subtract(T: sent) { atomic: Atomic(T), value: T } -> T
+        fn subtract_relaxed(T: sent) { atomic: Atomic(T), value: T } -> T
+        fn subtract_acquire(T: sent) { atomic: Atomic(T), value: T } -> T
+        fn subtract_release(T: sent) { atomic: Atomic(T), value: T } -> T
+        fn subtract_acquire_release(T: sent) { atomic: Atomic(T), value: T } -> T
     }
 }

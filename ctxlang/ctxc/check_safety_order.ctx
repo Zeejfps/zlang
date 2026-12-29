@@ -177,10 +177,6 @@ namespace check {
     // Braces e, of a call, a bind or a literal, while its body is checked: kept for order_post
     // if a part may change a place another reads or changes.
     fn check_order { mut c: Checker, e: syntax::Expr, callee: syntax::Expr, items: []syntax::Item } {
-        if not c.borrow_ready {
-            late{ &c, x = Late::order{ e, callee, items } }
-            return
-        }
         let mut quiet = calm{ e = callee }
         let mut i: usize = 0
         while i < items.len and quiet {

@@ -73,9 +73,10 @@ namespace pins_tests {
         let text = try write_text{ &h, settings = back.settings, layouts = back.layouts }
         @expect(&t, not links_tests::has_part{ text, part = "pin" } and not links_tests::has_part{ text, part = PIN })
         // The link's job carries it.
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-        desk::link_server{ app = &back, &mailbox, server = 1 }
-        let job = sync::with{ guarded = &mailbox, run = get_job{ link = 1, _ } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
+        desk::link_server{ app = &back, mailbox, server = 1 }
+        let job = sync::with{ guarded = mailbox, run = get_job{ link = 1, _ } }
         @expect(&t, job.kind == client::JobKind::remote and job.pin[..job.pin_len] == PIN)
         // A server added with a pin that isn't one has none.
         let k = desk::add_server{ &app, new = desk::NewServer{ address = "100.64.0.20:7421", token = "x", pin = "short", .. }, link = 3 } ifnull { return std::alloc::out_of_memory }
@@ -148,29 +149,30 @@ namespace pins_tests {
     fn a_servers_row_says_to_pair_again { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try servers_tests::make_two{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut f = try servers_tests::make_frame{ heap = &h }
         desk::find_client{ &app, server = 1 }.state = client::State::changed
-        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        servers_tests::step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "certificate changed" } and has_shape{ ui = f.ui, text = "The server's certificate changed: pair again" })
         @expect(&t, desk::get_standing{ s = list::items{ list = app.servers }[1] } == desk::Standing::changed and not desk::can_retry{ s = list::items{ list = app.servers }[1] })
-        @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "Pair again…" })
+        @require(&t, servers_tests::click{ &f, &app, mailbox, &mem, label = "Pair again…" })
         @expect(&t, app.pair.open and app.pair.again == 1)
         app.pair.open = false
         desk::find_client{ &app, server = 1 }.state = client::State::unpinned
-        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        servers_tests::step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "encrypted now" } and has_shape{ ui = f.ui, text = "This server now encrypts its connections: pair again" })
-        @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "Pair again…" })
+        @require(&t, servers_tests::click{ &f, &app, mailbox, &mem, label = "Pair again…" })
         @expect(&t, app.pair.open and app.pair.again == 1)
         @expect(&t, f.ui.stats.problems == 0 and f.ui.stats.dropped == 0)
     }
 
     // What the link or code field holds, typed over what it held.
-    fn type_code { mut f: servers_tests::Frame, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, text: []u8 } {
+    fn type_code { mut f: servers_tests::Frame, mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, text: []u8 } {
         _ = ui_test::tap_key{ ui = &f.ui, key = ui::Key::a, mods = ui::MOD_CTRL }
-        servers_tests::step{ &f, &app, &mailbox, &mem, count = 1 }
+        servers_tests::step{ &f, &app, mailbox, &mem, count = 1 }
         _ = ui_test::type_text{ ui = &f.ui, text }
-        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        servers_tests::step{ &f, &app, mailbox, &mem, count = 2 }
     }
 
     // Add a server and a link's pin: none, to an address that isn't loopback, or one that isn't a
@@ -183,58 +185,59 @@ namespace pins_tests {
     fn the_add_server_dialog_takes_a_links_pin { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try servers_tests::make_two{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut f = try servers_tests::make_frame{ heap = &h }
         desk::open_add_server{ &app }
-        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
-        @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "pairing code" })
-        type_code{ &f, &app, &mailbox, &mem, text = "zultree://100.64.0.12:7421/pair?code=ABCDE-FGHJK" }
+        servers_tests::step{ &f, &app, mailbox, &mem, count = 2 }
+        @require(&t, servers_tests::click{ &f, &app, mailbox, &mem, label = "pairing code" })
+        type_code{ &f, &app, mailbox, &mem, text = "zultree://100.64.0.12:7421/pair?code=ABCDE-FGHJK" }
         @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "This link has no pin=" } and not is_enabled{ ui = f.ui, label = "connect" })
-        type_code{ &f, &app, &mailbox, &mem, text = "zultree://100.64.0.12:7421/pair?code=ABCDE-FGHJK&pin=nope" }
+        type_code{ &f, &app, mailbox, &mem, text = "zultree://100.64.0.12:7421/pair?code=ABCDE-FGHJK&pin=nope" }
         @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "This link's pin= isn't a certificate's fingerprint." } and not is_enabled{ ui = f.ui, label = "connect" })
-        type_code{ &f, &app, &mailbox, &mem, text = "zultree://127.0.0.1:7500/pair?code=ABCDE-FGHJK" }
+        type_code{ &f, &app, mailbox, &mem, text = "zultree://127.0.0.1:7500/pair?code=ABCDE-FGHJK" }
         @expect(&t, is_enabled{ ui = f.ui, label = "connect" })
         // A code alone, an address that isn't loopback typed (Codex's C5): no pin needed (the
         // certificate is pinned as it pairs); the job goes to that address with none, its second
         // step proving the code (C4).
-        type_code{ &f, &app, &mailbox, &mem, text = "ABCDE-FGHJK" }
-        @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "server address" })
-        type_code{ &f, &app, &mailbox, &mem, text = "100.64.0.12:7421" }
+        type_code{ &f, &app, mailbox, &mem, text = "ABCDE-FGHJK" }
+        @require(&t, servers_tests::click{ &f, &app, mailbox, &mem, label = "server address" })
+        type_code{ &f, &app, mailbox, &mem, text = "100.64.0.12:7421" }
         @expect(&t, is_enabled{ ui = f.ui, label = "connect" })
-        @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "connect" })
-        let typed = sync::with{ guarded = &mailbox, run = get_job{ link = 2, _ } }
+        @require(&t, servers_tests::click{ &f, &app, mailbox, &mem, label = "connect" })
+        let typed = sync::with{ guarded = mailbox, run = get_job{ link = 2, _ } }
         @expect(&t, typed.kind == client::JobKind::pair and typed.pin_len == 0 and typed.code[..typed.code_len] == "ABCDE-FGHJK")
         @expect(&t, typed.address == try std::net::parse_address{ text = "100.64.0.12:7421" } and not app.pair.linked)
-        sync::with{ guarded = &mailbox, run = set_step{ link = 2, step = 2, _ } }
-        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        sync::with{ guarded = mailbox, run = set_step{ link = 2, step = 2, _ } }
+        servers_tests::step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "2 of 3 · proving the code" })
         // The code typed, unproven: the advice is the link.
-        sync::with{ guarded = &mailbox, run = fail_with{ link = 2, failure = client::PairFailure::unproven, _ } }
-        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        sync::with{ guarded = mailbox, run = fail_with{ link = 2, failure = client::PairFailure::unproven, _ } }
+        servers_tests::step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, devices_tests::has_joined{ ui = f.ui, text = "Pair with the link instead", sep = " " })
-        @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "pairing code" })
+        @require(&t, servers_tests::click{ &f, &app, mailbox, &mem, label = "pairing code" })
         let mut tl: [256]u8
         let link = write_link{ into = tl[..], address = "100.64.0.12:7421", pin = PIN }
-        type_code{ &f, &app, &mailbox, &mem, text = link }
+        type_code{ &f, &app, mailbox, &mem, text = link }
         @expect(&t, is_enabled{ ui = f.ui, label = "connect" })
-        @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "connect" })
-        let job = sync::with{ guarded = &mailbox, run = get_job{ link = 2, _ } }
+        @require(&t, servers_tests::click{ &f, &app, mailbox, &mem, label = "connect" })
+        let job = sync::with{ guarded = mailbox, run = get_job{ link = 2, _ } }
         @expect(&t, job.kind == client::JobKind::pair and job.pin[..job.pin_len] == PIN)
         // The pin a pairing failed on, said so; then one paired.
-        sync::with{ guarded = &mailbox, run = fail_with{ link = 2, failure = client::PairFailure::pin_mismatch, _ } }
-        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        sync::with{ guarded = mailbox, run = fail_with{ link = 2, failure = client::PairFailure::pin_mismatch, _ } }
+        servers_tests::step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "The server's certificate isn't the one" })
-        @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "connect" })
-        sync::with{ guarded = &mailbox, run = fail_with{ link = 2, failure = client::PairFailure::unproven, _ } }
-        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        @require(&t, servers_tests::click{ &f, &app, mailbox, &mem, label = "connect" })
+        sync::with{ guarded = mailbox, run = fail_with{ link = 2, failure = client::PairFailure::unproven, _ } }
+        servers_tests::step{ &f, &app, mailbox, &mem, count = 2 }
         // After a link, the advice isn't the link again.
         @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "The server didn't prove it knows" })
         @expect(&t, devices_tests::has_joined{ ui = f.ui, text = "paste its new link", sep = " " } and not devices_tests::has_joined{ ui = f.ui, text = "Pair with the link instead", sep = " " })
-        @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "connect" })
-        sync::with{ guarded = &mailbox, run = end_with_pin{ link = 2, pin = PIN, _ } }
-        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        @require(&t, servers_tests::click{ &f, &app, mailbox, &mem, label = "connect" })
+        sync::with{ guarded = mailbox, run = end_with_pin{ link = 2, pin = PIN, _ } }
+        servers_tests::step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, not app.pair.open and app.servers.len == 3 and get_pin{ app, server = 2 } == PIN)
-        let linked = sync::with{ guarded = &mailbox, run = get_job{ link = 2, _ } }
+        let linked = sync::with{ guarded = mailbox, run = get_job{ link = 2, _ } }
         @expect(&t, linked.kind == client::JobKind::remote and linked.pin[..linked.pin_len] == PIN)
         // Its pin goes to tokens.json with its token.
         let change = std::list::items{ list = app.token_changes }[0]
@@ -244,25 +247,25 @@ namespace pins_tests {
         // place.
         // The build box has no pin: its Pair again's line as before, the dialog's size to compare.
         desk::open_pair_again{ &app, server = 1 }
-        servers_tests::step{ &f, &app, &mailbox, &mem, count = 3 }
+        servers_tests::step{ &f, &app, mailbox, &mem, count = 3 }
         @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "On build box's machine run zultree-server pair" })
         let first = devices_tests::get_dialog_rect{ ui = f.ui }
         app.pair.open = false
-        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        servers_tests::step{ &f, &app, mailbox, &mem, count = 2 }
         desk::open_pair_again{ &app, server = 2 }
-        servers_tests::step{ &f, &app, &mailbox, &mem, count = 3 }
+        servers_tests::step{ &f, &app, mailbox, &mem, count = 3 }
         // Its certificate pinned (the review's R2): the line says a link is the safer way, and
         // that a certificate that changed can mean someone in between; the dialog its size.
         @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "Paste the link zultree-server pair" })
         @expect(&t, devices_tests::has_joined{ ui = f.ui, text = "a code alone takes any certificate", sep = " " })
         @expect(&t, devices_tests::get_dialog_rect{ ui = f.ui } == first)
         let again = write_link{ into = tl[..], address = "100.64.0.12:7421", pin = OTHER_PIN }
-        type_code{ &f, &app, &mailbox, &mem, text = again }
-        @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "connect" })
-        let asked = sync::with{ guarded = &mailbox, run = get_job{ link = 2, _ } }
+        type_code{ &f, &app, mailbox, &mem, text = again }
+        @require(&t, servers_tests::click{ &f, &app, mailbox, &mem, label = "connect" })
+        let asked = sync::with{ guarded = mailbox, run = get_job{ link = 2, _ } }
         @expect(&t, asked.kind == client::JobKind::pair and asked.pin[..asked.pin_len] == OTHER_PIN)
-        sync::with{ guarded = &mailbox, run = end_with_pin{ link = 2, pin = OTHER_PIN, _ } }
-        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        sync::with{ guarded = mailbox, run = end_with_pin{ link = 2, pin = OTHER_PIN, _ } }
+        servers_tests::step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, not app.pair.open and app.servers.len == 3 and get_pin{ app, server = 2 } == OTHER_PIN)
         @expect(&t, f.ui.stats.problems == 0 and f.ui.stats.dropped == 0)
     }

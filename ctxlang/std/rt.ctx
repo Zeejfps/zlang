@@ -79,11 +79,13 @@ namespace std {
             ends_set{ &io, ends = thread_ends }
             os::start{ &io, &proc, argv }
             let here: u8 = 0
-            let at = @addr(&here)
+            // A checked program's `here` is in memory of its own.
+            let at = if checked::ON { checked::find_stack{} } else { @addr(&here) }
             let size = stack_size{ &proc }
             stack.limit = if at > size { at - size } else { 0 }
             let code = main{ args = os::args{ &mem, argc, argv } }
             io::flush{ &io }
+            if checked::ON { io::write{ &io, to = io::Stream::err, bytes = checked::list_left{} } }
             return code
         }
 

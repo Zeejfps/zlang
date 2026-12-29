@@ -1,8 +1,8 @@
 // The sound device: SDL's queued audio, kept topped up from a mix::Mixer, either by a task of
 // its own (`start`) or by the program once a frame (`update`).
 //
-//   let mut dev = try audio::open{ &sdl, rate = 44100, latency_ms = 60 }
-//   let m = try mix::make{ realloc, &heap, rate = dev.rate, voices_2d = 24, voices_3d = 16 }
+//   let mut dev = try audio::open{ &sdl, &threads, rate = 44100, latency_ms = 60 }
+//   let m = try mix::make{ &threads, realloc, &heap, rate = dev.rate, voices_2d = 24, voices_3d = 16 }
 //   let mut pump: task::Task(!)
 //   try audio::start{ &sdl, &threads, &dev, m, &pump }    // the mixer's task keeps the queue full
 //   defer audio::close{ &sdl, &dev }
@@ -24,35 +24,40 @@
 // `fill` can queue more, so music keeps playing over it. `update`, `brace` and `fill` do
 // nothing while the task runs.
 
-use std::{Threads, task, thread}
+use std::{Threads, sync, task, thread}
 
 namespace audio {
     struct Device {
         out: sdl::AudioOut,
         rate: u32,              // the device's: the mixer must run at it
         ahead: u32,             // frames to keep queued at the least (latency_ms); the task keeps this
-        underruns: u32,         // top-ups that found the queue empty (the sound stuttered); atomic: `underruns` reads it
+        underruns: sync::Atomic(u32),   // top-ups that found the queue empty (the sound stuttered), the task's too
         slow: f64,              // the longest gap between updates lately, in seconds (decaying)
         last: u64,              // the performance counter at the last update (0: none yet)
         want: u32,              // frames the last update kept queued
         started: bool,
         buf: [2048]i16,         // a mix::BLOCK of stereo frames on its way to SDL
-        mixer: ?*mut mix::Mixer,        // what the task mixes
-        pumping: u32,                   // atomic: 1 while the mixer's task runs; 0: `update` tops up once a frame
+        mixer: ?mix::Shared,            // what the task mixes
+        pumping: bool,                  // while the mixer's task runs; else `update` tops up once a frame
     }
 
     // Opens the default output, stereo 16-bit, at `rate` Hz or whatever rate the device wants
     // (dev.rate says which).
-    fn open { mut sdl: sdl::Sdl, rate: u32, latency_ms: u32 } -> !Device {
+    fn open { mut sdl: sdl::Sdl, mut threads: Threads, rate: u32, latency_ms: u32 } -> !Device {
         try init_subsystem{ &sdl }
         let out = sdl::open_audio{ &sdl, freq = @as(i32, rate), channels = 2, samples = 1024 } iferr err{ error } {
             sdl::SDL_QuitSubSystem{ &sdl, flags = sdl::INIT_AUDIO }
             return error
         }
         let actual = @as(u32, out.freq)
+        let underruns = sync::atomic(u32){ &threads, value = 0 } iferr err{ error } {
+            sdl::close_audio{ &sdl, out }
+            sdl::SDL_QuitSubSystem{ &sdl, flags = sdl::INIT_AUDIO }
+            return error
+        }
         let mut dev = Device{
-            out, rate = actual, ahead = 0, underruns = 0, slow = 0.0, last = 0, want = 0, started = false, buf = [0; 2048],
-            mixer = null, pumping = 0,
+            out, rate = actual, ahead = 0, underruns, slow = 0.0, last = 0, want = 0, started = false, buf = [0; 2048],
+            mixer = null, pumping = false,
         }
         set_latency{ &dev, latency_ms }
         return dev
@@ -65,6 +70,7 @@ namespace audio {
     // Closes the device; its mixer's task, if it had one, must have been stopped.
     fn close { mut sdl: sdl::Sdl, mut dev: Device } {
         sdl::close_audio{ &sdl, out = dev.out }
+        sync::free_atomic{ atomic = dev.underruns }
         sdl::SDL_QuitSubSystem{ &sdl, flags = sdl::INIT_AUDIO }
     }
 
@@ -73,38 +79,39 @@ namespace audio {
     const PUMP_SLEEP_NS: u64 = 4000000  // between the task's looks at the queue: a few ms, far under the 23 ms the device takes at a time
 
     // Starts the task that keeps the queue `ahead` frames full from `m`, into the caller's
-    // handle `pump`. `dev` and `m` must stay where they are until `stop`. It must run alongside
+    // handle `pump`, with a Device of its own, a copy of `dev`. It must run alongside
     // the game, so it fails if it can't (task::start_concurrent); `update` then still works.
-    fn start { mut sdl: sdl::Sdl, mut threads: Threads, mut dev: Device, m: *mut mix::Mixer, mut pump: task::Task(!) } -> ! {
-        if @atomic_load_acquire(&dev.pumping) != 0 { return }
+    fn start { mut sdl: sdl::Sdl, mut threads: Threads, mut dev: Device, m: mix::Shared, mut pump: task::Task(!) } -> ! {
+        if dev.pumping { return }
         dev.mixer = m
         dev.want = dev.ahead
-        try task::start_concurrent{ &threads, task = &pump, run = pumping{ &sdl, &threads, dev = &dev, _ } }
-        @atomic_store_release(&dev.pumping, 1)
+        try task::start_concurrent{ &threads, task = &pump, run = pumping{ &sdl, &threads, dev, _ } }
+        dev.pumping = true
     }
 
     // Cancels the mixer's task and waits for it: after this nothing renders until `update`.
     fn stop { mut threads: Threads, mut dev: Device, mut pump: task::Task(!) } {
         task::end{ &threads, task = &pump }
-        @atomic_store_release(&dev.pumping, 0)
+        dev.pumping = false
     }
 
     // The task: tops the queue up to `ahead`, sleeps a little, and again, until `stop` cancels
     // it, which ends its sleep at once. It holds the mixer's lock only while `mix::render` mixes
     // a block, never across SDL's calls or a sleep, and prints nothing (the game reads
-    // `underruns`). `dev` is shared with the game, which reads `pumping` and `underruns`.
-    fn pumping { mut sdl: sdl::Sdl, mut threads: Threads, dev: *mut Device } -> ! {
+    // `underruns`).
+    fn pumping { mut sdl: sdl::Sdl, mut threads: Threads, dev: Device } -> ! {
+        let mut own = dev
         let m = dev.mixer ifnull { return }
         while true {
             try task::check_cancelled{ &threads }
-            top_up{ &sdl, dev, m, frames = dev.ahead } iferr {}
+            top_up{ &sdl, dev = &own, m, frames = own.ahead } iferr {}
             thread::sleep{ &threads, nanoseconds = PUMP_SLEEP_NS }
         }
     }
 
     // How often the queue ran dry, from any thread.
     fn underruns { dev: *Device } -> u32 {
-        return @atomic_load_relaxed(&dev.underruns)
+        return sync::load_relaxed{ atomic = dev.underruns }
     }
 
     // ---- topping up once a frame (no thread)
@@ -125,8 +132,8 @@ namespace audio {
 
     // Mixes what the queue lacks to cover the next frame: `ahead` frames, or the slow gap of late
     // and a margin. Once a frame; nothing while the task runs.
-    fn update { mut sdl: sdl::Sdl, mut dev: Device, m: *mut mix::Mixer } -> ! {
-        if @atomic_load_acquire(&dev.pumping) != 0 { return }
+    fn update { mut sdl: sdl::Sdl, mut dev: Device, m: mix::Shared } -> ! {
+        if dev.pumping { return }
         let now = sdl::counter{ &sdl }
         if dev.last != 0 {
             // A stall longer than the most we would queue (a module loading) can't be covered: it counts as that.
@@ -148,22 +155,22 @@ namespace audio {
 
     // Before slow frames that are known to come (a new area's first ones): queues the most `update`
     // would, and keeps that until frames are seen to be quick again. Nothing while the task runs.
-    fn brace { mut sdl: sdl::Sdl, mut dev: Device, m: *mut mix::Mixer } -> ! {
-        if @atomic_load_acquire(&dev.pumping) != 0 { return }
+    fn brace { mut sdl: sdl::Sdl, mut dev: Device, m: mix::Shared } -> ! {
+        if dev.pumping { return }
         dev.slow = @as(f64, MOST_MS) / 1000.0 - MARGIN_S
         try top_up{ &sdl, &dev, m, frames = dev.rate * MOST_MS / 1000 }
     }
 
     // Mixes until `frames` are queued: more before a known stall. Nothing while the task runs.
-    fn fill { mut sdl: sdl::Sdl, mut dev: Device, m: *mut mix::Mixer, frames: u32 } -> ! {
-        if @atomic_load_acquire(&dev.pumping) != 0 { return }
+    fn fill { mut sdl: sdl::Sdl, mut dev: Device, m: mix::Shared, frames: u32 } -> ! {
+        if dev.pumping { return }
         try top_up{ &sdl, &dev, m, frames }
     }
 
     // Mixes until `frames` are queued, on whichever thread tops the queue up.
-    fn top_up { mut sdl: sdl::Sdl, mut dev: Device, m: *mut mix::Mixer, frames: u32 } -> ! {
+    fn top_up { mut sdl: sdl::Sdl, mut dev: Device, m: mix::Shared, frames: u32 } -> ! {
         let mut have = queued{ &sdl, dev }
-        if have == 0 and dev.started { _ = @atomic_add_relaxed(&dev.underruns, 1) }
+        if have == 0 and dev.started { _ = sync::add_relaxed(u32){ atomic = dev.underruns, value = 1 } }
         while have < frames {
             let want: usize = frames - have
             let n = if want < mix::BLOCK { want } else { mix::BLOCK }
@@ -180,7 +187,7 @@ namespace audio {
     // How far into its sound voice `h` is as heard now: what the mixer has played less what
     // is still queued and the device's own buffer. For lip sync and subtitles timed to
     // voice-over.
-    fn heard { mut sdl: sdl::Sdl, dev: Device, m: *mut mix::Mixer, h: mix::Handle } -> ?f64 {
+    fn heard { mut sdl: sdl::Sdl, dev: Device, m: mix::Shared, h: mix::Handle } -> ?f64 {
         let played = mix::played{ m, h } ifnull { return null }
         let behind = @as(f64, queued{ &sdl, dev } + @as(u32, dev.out.samples)) / @as(f64, dev.rate)
         return if played > behind { played - behind } else { 0.0 }

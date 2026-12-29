@@ -118,31 +118,32 @@ fn refuses_what_is_no_picture_and_past_the_most { mut t: Test, mut mem: Mem } ->
     @expect(&t, draft.attachments.len == desk::MOST_PICTURES)
 }
 
-fn show { mut ui: ui::Ui, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
-    desk::show_composer{ &ui, &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. } }
+fn show { mut ui: ui::Ui, mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    desk::show_composer{ &ui, &app, mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. } }
 }
 
 #test
 fn pastes_a_picture_into_the_composer_and_removes_it { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_test_app{ heap = &h }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut ui = try make_transcript_ui{ heap = &h }
     ui::give_heap{ &ui, heap = &h }
     let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 4096 }
-    for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } } }
+    for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = show{ &app, mailbox, &mem, _ } } }
     let box = ui::find_node{ ui, path = "message" } ifnull { return }
     _ = ui_test::move_pointer{ &ui, x = box.rect.x + 20, y = box.rect.y + box.rect.h / 2 }
     _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
-    ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } }
+    ui_test::step_frame{ &d, &ui, show = show{ &app, mailbox, &mem, _ } }
     _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
-    ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } }
+    ui_test::step_frame{ &d, &ui, show = show{ &app, mailbox, &mem, _ } }
     let p = try make_blend{ heap = &h, width = 120, height = 80, alpha = false }
     let bytes = try encode_png{ heap = &h, p }
     ui_test::set_clipboard{ &d, text = "https://example.com/picture.png" }
     ui_test::set_clipboard_image{ &d, bytes, dib = false }
     _ = ui_test::tap_key{ &ui, key = ui::Key::v, mods = ui::MOD_CTRL }
-    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } } }
+    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = show{ &app, mailbox, &mem, _ } } }
     let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     // The picture, not the text: a chip in the status row, its little picture's texture made.
     @expect(&t, draft.attachments.len == 1)
@@ -150,28 +151,28 @@ fn pastes_a_picture_into_the_composer_and_removes_it { mut t: Test, mut mem: Mem
     @expect(&t, ui::find_node{ ui, path = "#0/picture" } != null)
     @expect(&t, d.images_made == 1)
     // Its remove button removes it and gives the texture back.
-    @require(&t, ui_test::click{ &d, &ui, path = "#0/remove", show = show{ &app, &mailbox, &mem, _ } })
-    ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } }
+    @require(&t, ui_test::click{ &d, &ui, path = "#0/remove", show = show{ &app, mailbox, &mem, _ } })
+    ui_test::step_frame{ &d, &ui, show = show{ &app, mailbox, &mem, _ } }
     @expect(&t, draft.attachments.len == 0)
     @expect(&t, d.images_freed == d.images_made)
     // Pasted again (the editor given the focus back), then Delete on its focused chip.
     let again = ui::find_node{ ui, path = "message" } ifnull { return }
     _ = ui_test::move_pointer{ &ui, x = again.rect.x + 20, y = again.rect.y + again.rect.h / 2 }
     _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
-    ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } }
+    ui_test::step_frame{ &d, &ui, show = show{ &app, mailbox, &mem, _ } }
     _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
-    ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } }
+    ui_test::step_frame{ &d, &ui, show = show{ &app, mailbox, &mem, _ } }
     _ = ui_test::tap_key{ &ui, key = ui::Key::v, mods = ui::MOD_CTRL }
-    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } } }
+    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = show{ &app, mailbox, &mem, _ } } }
     @require(&t, draft.attachments.len == 1)
-    @require(&t, ui_test::click{ &d, &ui, path = "#0/picture", show = show{ &app, &mailbox, &mem, _ } })
+    @require(&t, ui_test::click{ &d, &ui, path = "#0/picture", show = show{ &app, mailbox, &mem, _ } })
     // A click shows it whole; Escape closes the view, Delete removes it.
     @expect(&t, draft.viewing == 0)
     _ = ui_test::tap_key{ &ui, key = ui::Key::escape, mods = 0 }
-    for _ in 0..2 { ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } } }
+    for _ in 0..2 { ui_test::step_frame{ &d, &ui, show = show{ &app, mailbox, &mem, _ } } }
     @expect(&t, draft.viewing == desk::NO_VIEW)
     _ = ui_test::tap_key{ &ui, key = ui::Key::delete, mods = 0 }
-    for _ in 0..2 { ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } } }
+    for _ in 0..2 { ui_test::step_frame{ &d, &ui, show = show{ &app, mailbox, &mem, _ } } }
     @expect(&t, draft.attachments.len == 0)
     @expect(&t, d.images_freed == d.images_made)
     @expect(&t, d.unclean == 0)
@@ -239,25 +240,26 @@ fn keeps_every_note_of_one_drop { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
 fn wraps_the_pictures_to_the_composer_s_width { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_test_app{ heap = &h }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut ui = try make_transcript_ui{ heap = &h }
     ui::give_heap{ &ui, heap = &h }
     let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 600, scale = 1.0, dt = 0.125, clipboard = 4096 }
     let p = try make_blend{ heap = &h, width = 8, height = 8, alpha = false }
     let bytes = try encode_png{ heap = &h, p }
-    for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } } }
+    for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = show{ &app, mailbox, &mem, _ } } }
     let box = ui::find_node{ ui, path = "message" } ifnull { return }
     _ = ui_test::move_pointer{ &ui, x = box.rect.x + 20, y = box.rect.y + box.rect.h / 2 }
     _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
-    ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } }
+    ui_test::step_frame{ &d, &ui, show = show{ &app, mailbox, &mem, _ } }
     _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
-    ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } }
+    ui_test::step_frame{ &d, &ui, show = show{ &app, mailbox, &mem, _ } }
     ui_test::set_clipboard_image{ &d, bytes, dib = false }
     for _ in 0..desk::MOST_PICTURES {
         _ = ui_test::tap_key{ &ui, key = ui::Key::v, mods = ui::MOD_CTRL }
-        for _ in 0..2 { ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } } }
+        for _ in 0..2 { ui_test::step_frame{ &d, &ui, show = show{ &app, mailbox, &mem, _ } } }
     }
-    for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } } }
+    for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = show{ &app, mailbox, &mem, _ } } }
     let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     @require(&t, draft.attachments.len == desk::MOST_PICTURES)
     let last = ui::find_node{ ui, path = "#19/remove" } ifnull { return }

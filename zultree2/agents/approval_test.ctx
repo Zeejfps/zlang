@@ -275,7 +275,7 @@ namespace approval_tests {
     }
 
     // The link's outbox (lines for its agent), joined, and emptied.
-    fn take_outbox { mut value: agents::Link, mut mem: Mem } -> ![]mut u8 {
+    fn take_outbox { mut value: agents::Link, mut mem: Mem } -> ![]u8 {
         let mut h = heap::new{ &mem }
         let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
         while value.outbox.len > 0 {
@@ -305,8 +305,9 @@ namespace approval_tests {
     fn the_link_never_allows_what_it_shouldnt { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let program: [1][]u8 = ["unused"]
-        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = agents::Start{ kind = agents::Kind::claude, id = "test", program = program[..], cwd = "/w", mode = agents::Mode::ask, .. } } }
-        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        let shared = try sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = agents::Start{ kind = agents::Kind::claude, id = "test", program = program[..], cwd = "/w", mode = agents::Mode::ask, .. } } }
+        defer sync::free{ guarded = shared }
+        defer sync::with{ guarded = shared, run = agents::free_link{ _ } }
         let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages }
         let mut scratch = arena::new{ buf = pages }
@@ -317,63 +318,63 @@ namespace approval_tests {
             agents::Event::approval_answered{ approval = 1, answer = agents::Answer::always, message = null, told = true, mode = null, cancel = null },
             agents::Event::approval{ approval = 2, kind = agents::ApprovalKind::command, tool = "Bash", summary = "make", input = json::Raw{ text = "{}" }, patterns = patterns[..0], call = null, why = null, sub_agent = null, root = null },
         ]
-        for e in events { try sync::with{ guarded = &shared, run = agents::replay{ event = e, _ } } }
-        @expect(&t, sync::with{ guarded = &shared, run = count_rules{ _ } } == 1)
+        for e in events { try sync::with{ guarded = shared, run = agents::replay{ event = e, _ } } }
+        @expect(&t, sync::with{ guarded = shared, run = count_rules{ _ } } == 1)
         // Replayed, approval 2 waits for no process: it can't be answered, and is cancelled as
         // the run starts.
-        @expect(&t, sync::with{ guarded = &shared, run = agents::answer{ &fs, &mem, approval = 2, answer = agents::Answer::once, message = null, mode = null, time = 0, _ } } is approval::already_answered)
-        try sync::with{ guarded = &shared, run = agents::cancel_replayed{ &fs, &mem, time = 0, _ } }
+        @expect(&t, sync::with{ guarded = shared, run = agents::answer{ &fs, &mem, approval = 2, answer = agents::Answer::once, message = null, mode = null, time = 0, _ } } is approval::already_answered)
+        try sync::with{ guarded = shared, run = agents::cancel_replayed{ &fs, &mem, time = 0, _ } }
         // A looser mode keeps the rule; a stricter one drops it.
-        try sync::with{ guarded = &shared, run = agents::set_mode{ &fs, &mem, mode = agents::Mode::full, time = 0, _ } }
-        @expect(&t, sync::with{ guarded = &shared, run = count_rules{ _ } } == 1)
-        try sync::with{ guarded = &shared, run = agents::set_mode{ &fs, &mem, mode = agents::Mode::auto_edit, time = 0, _ } }
-        @expect(&t, sync::with{ guarded = &shared, run = count_rules{ _ } } == 0)
-        @expect(&t, sync::with{ guarded = &shared, run = agents::set_mode{ &fs, &mem, mode = agents::Mode::unknown, time = 0, _ } } is agents::bad_mode)
+        try sync::with{ guarded = shared, run = agents::set_mode{ &fs, &mem, mode = agents::Mode::full, time = 0, _ } }
+        @expect(&t, sync::with{ guarded = shared, run = count_rules{ _ } } == 1)
+        try sync::with{ guarded = shared, run = agents::set_mode{ &fs, &mem, mode = agents::Mode::auto_edit, time = 0, _ } }
+        @expect(&t, sync::with{ guarded = shared, run = count_rules{ _ } } == 0)
+        @expect(&t, sync::with{ guarded = shared, run = agents::set_mode{ &fs, &mem, mode = agents::Mode::unknown, time = 0, _ } } is agents::bad_mode)
         // The rule again, then a Stop, then a request the rule allows: refused.
         let again: [_]agents::Event = [
             agents::Event::approval{ approval = 3, kind = agents::ApprovalKind::command, tool = "Bash", summary = "git status", input = json::Raw{ text = "{}" }, patterns = patterns[..], call = null, why = null, sub_agent = null, root = null },
             agents::Event::approval_answered{ approval = 3, answer = agents::Answer::always, message = null, told = true, mode = null, cancel = null },
         ]
-        for e in again { try sync::with{ guarded = &shared, run = agents::replay{ event = e, _ } } }
-        sync::with{ guarded = &shared, run = make_running{ _ } }
-        try sync::with{ guarded = &shared, run = agents::stop{ &fs, &mem, time = 0, _ } }
-        try sync::with{ guarded = &shared, run = approval::take_ask{ &fs, &mem, time = 0, ask = new_command{ request = "r1", command = "git status -s" }, &scratch, _ } }
-        let refused: []u8 = try sync::with{ guarded = &shared, run = take_outbox{ &mem, _ } }
+        for e in again { try sync::with{ guarded = shared, run = agents::replay{ event = e, _ } } }
+        sync::with{ guarded = shared, run = make_running{ _ } }
+        try sync::with{ guarded = shared, run = agents::stop{ &fs, &mem, time = 0, _ } }
+        try sync::with{ guarded = shared, run = approval::take_ask{ &fs, &mem, time = 0, ask = new_command{ request = "r1", command = "git status -s" }, &scratch, _ } }
+        let refused: []u8 = try sync::with{ guarded = shared, run = take_outbox{ &mem, _ } }
         @expect(&t, agent_tests::contains{ text = refused, part = "\"behavior\":\"deny\",\"message\":\"The user stopped the turn.\"" })
         @expect(&t, not agent_tests::contains{ text = refused, part = "\"behavior\":\"allow\"" })
         // The stopped turn ends.
-        try sync::with{ guarded = &shared, run = agents::record{ time = 0, event = agents::Event::turn_ended{ turn = 1, end = agents::TurnEnd::interrupted, usage = agents::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } }, _ } }
+        try sync::with{ guarded = shared, run = agents::record{ time = 0, event = agents::Event::turn_ended{ turn = 1, end = agents::TurnEnd::interrupted, usage = agents::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } }, _ } }
         // A rule's answer, the run's own.
-        try sync::with{ guarded = &shared, run = approval::take_ask{ &fs, &mem, time = 0, ask = new_command{ request = "r9", command = "git status -s" }, &scratch, _ } }
-        let ruled: []u8 = try sync::with{ guarded = &shared, run = take_outbox{ &mem, _ } }
+        try sync::with{ guarded = shared, run = approval::take_ask{ &fs, &mem, time = 0, ask = new_command{ request = "r9", command = "git status -s" }, &scratch, _ } }
+        let ruled: []u8 = try sync::with{ guarded = shared, run = take_outbox{ &mem, _ } }
         @expect(&t, agent_tests::contains{ text = ruled, part = "\"request_id\":\"r9\",\"response\":{\"behavior\":\"allow\"" })
         // A request id used again, then the agent taking it back.
-        try sync::with{ guarded = &shared, run = approval::take_ask{ &fs, &mem, time = 0, ask = new_command{ request = "r2", command = "make" }, &scratch, _ } }
-        try sync::with{ guarded = &shared, run = approval::take_ask{ &fs, &mem, time = 0, ask = new_command{ request = "r2", command = "make all" }, &scratch, _ } }
-        @expect(&t, not sync::with{ guarded = &shared, run = agent_tests::is_waiting{ number = 6, _ } })
-        @expect(&t, sync::with{ guarded = &shared, run = agent_tests::is_waiting{ number = 7, _ } })
-        try sync::with{ guarded = &shared, run = approval::withdraw{ &fs, &mem, time = 0, request = "r2", _ } }
-        @expect(&t, not sync::with{ guarded = &shared, run = agent_tests::is_waiting{ number = 7, _ } })
-        @expect(&t, sync::with{ guarded = &shared, run = agents::answer{ &fs, &mem, approval = 7, answer = agents::Answer::once, message = null, mode = null, time = 0, _ } } is approval::already_answered)
-        @expect(&t, sync::with{ guarded = &shared, run = agents::answer{ &fs, &mem, approval = 99, answer = agents::Answer::once, message = null, mode = null, time = 0, _ } } is approval::no_approval)
-        _ = try sync::with{ guarded = &shared, run = take_outbox{ &mem, _ } }
+        try sync::with{ guarded = shared, run = approval::take_ask{ &fs, &mem, time = 0, ask = new_command{ request = "r2", command = "make" }, &scratch, _ } }
+        try sync::with{ guarded = shared, run = approval::take_ask{ &fs, &mem, time = 0, ask = new_command{ request = "r2", command = "make all" }, &scratch, _ } }
+        @expect(&t, not sync::with{ guarded = shared, run = agent_tests::is_waiting{ number = 6, _ } })
+        @expect(&t, sync::with{ guarded = shared, run = agent_tests::is_waiting{ number = 7, _ } })
+        try sync::with{ guarded = shared, run = approval::withdraw{ &fs, &mem, time = 0, request = "r2", _ } }
+        @expect(&t, not sync::with{ guarded = shared, run = agent_tests::is_waiting{ number = 7, _ } })
+        @expect(&t, sync::with{ guarded = shared, run = agents::answer{ &fs, &mem, approval = 7, answer = agents::Answer::once, message = null, mode = null, time = 0, _ } } is approval::already_answered)
+        @expect(&t, sync::with{ guarded = shared, run = agents::answer{ &fs, &mem, approval = 99, answer = agents::Answer::once, message = null, mode = null, time = 0, _ } } is approval::no_approval)
+        _ = try sync::with{ guarded = shared, run = take_outbox{ &mem, _ } }
 
         // A plan: approved only into Ask, Auto-edit or Full, named.
         let plan = approval::Ask{ kind = agents::ApprovalKind::plan, tool = "ExitPlanMode", summary = "# Plan", input = json::Raw{ text = "{}" }, paths = slice::empty([]u8){}, request = "r4", reply = approval::Reply::claude_plan, rule = false, call = "", .. }
-        try sync::with{ guarded = &shared, run = approval::take_ask{ &fs, &mem, time = 0, ask = plan, &scratch, _ } }
-        @expect(&t, sync::with{ guarded = &shared, run = agents::answer{ &fs, &mem, approval = 8, answer = agents::Answer::always, message = null, mode = agents::Mode::full, time = 0, _ } } is approval::bad_answer)
-        @expect(&t, sync::with{ guarded = &shared, run = agents::answer{ &fs, &mem, approval = 8, answer = agents::Answer::once, message = null, mode = null, time = 0, _ } } is approval::bad_answer)
-        @expect(&t, sync::with{ guarded = &shared, run = agents::answer{ &fs, &mem, approval = 8, answer = agents::Answer::once, message = null, mode = agents::Mode::plan, time = 0, _ } } is approval::bad_answer)
-        try sync::with{ guarded = &shared, run = agents::answer{ &fs, &mem, approval = 8, answer = agents::Answer::once, message = null, mode = agents::Mode::full, time = 0, _ } }
-        @expect(&t, sync::with{ guarded = &shared, run = get_mode{ _ } } == agents::Mode::full)
+        try sync::with{ guarded = shared, run = approval::take_ask{ &fs, &mem, time = 0, ask = plan, &scratch, _ } }
+        @expect(&t, sync::with{ guarded = shared, run = agents::answer{ &fs, &mem, approval = 8, answer = agents::Answer::always, message = null, mode = agents::Mode::full, time = 0, _ } } is approval::bad_answer)
+        @expect(&t, sync::with{ guarded = shared, run = agents::answer{ &fs, &mem, approval = 8, answer = agents::Answer::once, message = null, mode = null, time = 0, _ } } is approval::bad_answer)
+        @expect(&t, sync::with{ guarded = shared, run = agents::answer{ &fs, &mem, approval = 8, answer = agents::Answer::once, message = null, mode = agents::Mode::plan, time = 0, _ } } is approval::bad_answer)
+        try sync::with{ guarded = shared, run = agents::answer{ &fs, &mem, approval = 8, answer = agents::Answer::once, message = null, mode = agents::Mode::full, time = 0, _ } }
+        @expect(&t, sync::with{ guarded = shared, run = get_mode{ _ } } == agents::Mode::full)
 
         // Past the last number.
-        sync::with{ guarded = &shared, run = set_last_approval{ n = 4294967295, _ } }
-        try sync::with{ guarded = &shared, run = approval::take_ask{ &fs, &mem, time = 0, ask = new_command{ request = "r5", command = "ls" }, &scratch, _ } }
-        let last: []u8 = try sync::with{ guarded = &shared, run = take_outbox{ &mem, _ } }
+        sync::with{ guarded = shared, run = set_last_approval{ n = 4294967295, _ } }
+        try sync::with{ guarded = shared, run = approval::take_ask{ &fs, &mem, time = 0, ask = new_command{ request = "r5", command = "ls" }, &scratch, _ } }
+        let last: []u8 = try sync::with{ guarded = shared, run = take_outbox{ &mem, _ } }
         @expect(&t, agent_tests::contains{ text = last, part = "\"request_id\":\"r5\",\"response\":{\"behavior\":\"deny\"" })
 
-        let log: []u8 = try sync::with{ guarded = &shared, run = agent_tests::read_events{ &mem, _ } }
+        let log: []u8 = try sync::with{ guarded = shared, run = agent_tests::read_events{ &mem, _ } }
         @expect(&t, agent_tests::contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"process_ended\"}" })
         @expect(&t, agent_tests::contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":4,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"stop\"}" })
         @expect(&t, agent_tests::contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":5,\"answer\":\"rule\",\"told\":true}" })
@@ -389,7 +390,7 @@ namespace approval_tests {
 
     // ---- through fakeagent
 
-    fn get_rules { value: agents::Link, mut mem: Mem } -> ![]mut u8 {
+    fn get_rules { value: agents::Link, mut mem: Mem } -> ![]u8 {
         let mut h = heap::new{ &mem }
         let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
         for r in list::items{ list = value.rules } { try utf8::push_fmt{ &b, text = @fmt("{:?} {} {};", r.kind, list::items{ list = r.tool }, list::items{ list = r.pattern }) } }
@@ -399,19 +400,19 @@ namespace approval_tests {
     fn proc_mode_is { value: agents::Link, mode: agents::Mode } -> bool { return value.proc_mode == mode and value.mode_request.len == 0 }
 
     // Waits until Claude has taken the mode `mode`.
-    fn wait_proc_mode { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mode: agents::Mode } -> ! {
-        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_proc_mode_now{ &threads, &shared, mode, _ } }
+    fn wait_proc_mode { mut threads: Threads, shared: sync::Guarded(agents::Link), mode: agents::Mode } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_proc_mode_now{ &threads, shared, mode, _ } }
     }
 
-    fn wait_proc_mode_now { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mode: agents::Mode } -> ! {
-        try sync::when{ &threads, guarded = &shared, ready = proc_mode_is{ mode, _ }, run = agent_tests::nothing{ _ } }
+    fn wait_proc_mode_now { mut threads: Threads, shared: sync::Guarded(agents::Link), mode: agents::Mode } -> ! {
+        try sync::when{ &threads, guarded = shared, ready = proc_mode_is{ mode, _ }, run = agent_tests::nothing{ _ } }
     }
 
     // What a run of fakeagent gives: its events, what was written to it, and its rules.
     struct Ran { log: []u8, written: []u8, rules: []u8 }
 
     // The steps a test takes while its agent runs.
-    type Steps = &fn{ mut threads: Threads, mut shared: sync::Guarded(agents::Link) &into shared, mut fs: Fs, mut mem: Mem } -> !
+    type Steps = &fn{ mut threads: Threads, shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> !
 
     // Runs an agent of `kind` in `mode`, fakeagent replaying `recording` (or fixtures/`fixture`)
     // after its echo, through `steps`; then closes it.
@@ -426,25 +427,26 @@ namespace approval_tests {
         let fake = try agent_tests::make_fake{ &t, &fs, &mem, &db, &fb, name, recording, fixture, echo = true }
         defer agent_tests::end_fake{ &fs, &mem, fake }
         let command: [2][]u8 = [program, fake.file]
-        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = agent_tests::make_start{ kind, command = command[..], dir = fake.dir, mode } } }
-        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        let shared = try sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = agent_tests::make_start{ kind, command = command[..], dir = fake.dir, mode } } }
+        defer sync::free{ guarded = shared }
+        defer sync::with{ guarded = shared, run = agents::free_link{ _ } }
         let mut run: task::Task(!)
-        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = agent_tests::no_wake{ _ }, _ } }
-        let r = steps{ &threads, &shared, &fs, &mem }
-        agent_tests::finish{ &threads, &shared, &fs, &mem, &run }
+        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, shared, wake = agent_tests::no_wake{ _ }, _ } }
+        let r = steps{ &threads, shared, &fs, &mem }
+        agent_tests::finish{ &threads, shared, &fs, &mem, &run }
         if r is err{ error } { return error }
-        let log = try sync::with{ guarded = &shared, run = agent_tests::read_events{ &mem, _ } }
+        let log = try sync::with{ guarded = shared, run = agent_tests::read_events{ &mem, _ } }
         let written = try agent_tests::read_written{ &fs, &mem, dir = fake.dir }
-        let rules = try sync::with{ guarded = &shared, run = get_rules{ &mem, _ } }
+        let rules = try sync::with{ guarded = shared, run = get_rules{ &mem, _ } }
         return Ran{ log, written, rules }
     }
 
-    fn approve_once { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
-        try agent_tests::send{ &shared, text = "Create notes.txt" }
-        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 1, answer = agents::Answer::once, message = null, mode = null }
-        try agent_tests::wait_turns{ &threads, &shared, n = 1 }
+    fn approve_once { mut threads: Threads, shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
+        try agent_tests::send{ shared, text = "Create notes.txt" }
+        try agent_tests::answer_when{ &threads, shared, &fs, &mem, number = 1, answer = agents::Answer::once, message = null, mode = null }
+        try agent_tests::wait_turns{ &threads, shared, n = 1 }
         // It waits no more.
-        if sync::with{ guarded = &shared, run = agent_tests::is_waiting{ number = 1, _ } } { return approval::bad_answer }
+        if sync::with{ guarded = shared, run = agent_tests::is_waiting{ number = 1, _ } } { return approval::bad_answer }
     }
 
     // fixtures/claude_approve.jsonl's first turn: Write asks, and is allowed once, its input given
@@ -460,13 +462,13 @@ namespace approval_tests {
         @expect(&t, not agent_tests::contains{ text = ran.written, part = "setMode" })
     }
 
-    fn deny_then_always { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
-        try agent_tests::send{ &shared, text = "Run git add notes.txt" }
-        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 1, answer = agents::Answer::deny, message = "Do not stage files in this test.", mode = null }
-        try agent_tests::wait_turns{ &threads, &shared, n = 1 }
-        try agent_tests::send{ &shared, text = "Make art" }
-        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 2, answer = agents::Answer::always, message = null, mode = null }
-        try agent_tests::wait_turns{ &threads, &shared, n = 2 }
+    fn deny_then_always { mut threads: Threads, shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
+        try agent_tests::send{ shared, text = "Run git add notes.txt" }
+        try agent_tests::answer_when{ &threads, shared, &fs, &mem, number = 1, answer = agents::Answer::deny, message = "Do not stage files in this test.", mode = null }
+        try agent_tests::wait_turns{ &threads, shared, n = 1 }
+        try agent_tests::send{ shared, text = "Make art" }
+        try agent_tests::answer_when{ &threads, shared, &fs, &mem, number = 2, answer = agents::Answer::always, message = null, mode = null }
+        try agent_tests::wait_turns{ &threads, shared, n = 2 }
     }
 
     // fixtures/claude_deny.jsonl: a command denied with a message, which Claude is given; then one
@@ -506,14 +508,14 @@ namespace approval_tests {
         \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}"}
         \\
 
-    fn answer_repeats { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
-        try agent_tests::send{ &shared, text = "go" }
-        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 1, answer = agents::Answer::always, message = null, mode = null }
+    fn answer_repeats { mut threads: Threads, shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
+        try agent_tests::send{ shared, text = "go" }
+        try agent_tests::answer_when{ &threads, shared, &fs, &mem, number = 1, answer = agents::Answer::always, message = null, mode = null }
         // 2 is answered by the run; 3 waits.
-        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 3, answer = agents::Answer::deny, message = null, mode = null }
-        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 4, answer = agents::Answer::always, message = null, mode = null }
-        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 6, answer = agents::Answer::once, message = null, mode = null }
-        try agent_tests::wait_turns{ &threads, &shared, n = 1 }
+        try agent_tests::answer_when{ &threads, shared, &fs, &mem, number = 3, answer = agents::Answer::deny, message = null, mode = null }
+        try agent_tests::answer_when{ &threads, shared, &fs, &mem, number = 4, answer = agents::Answer::always, message = null, mode = null }
+        try agent_tests::answer_when{ &threads, shared, &fs, &mem, number = 6, answer = agents::Answer::once, message = null, mode = null }
+        try agent_tests::wait_turns{ &threads, shared, n = 1 }
     }
 
     // An allow for this agent answers what it allows when it comes again, the run itself: the
@@ -532,12 +534,12 @@ namespace approval_tests {
         @expect(&t, agent_tests::contains{ text = ran.written, part = "\"request_id\":\"r5\",\"response\":{\"behavior\":\"allow\",\"updatedInput\":{\"file_path\":" })
     }
 
-    fn approve_plan { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
-        try agent_tests::send{ &shared, text = "Plan hello.txt" }
-        try agent_tests::wait_asked{ &threads, &shared, number = 1 }
-        if not (sync::with{ guarded = &shared, run = agents::answer{ &fs, &mem, approval = 1, answer = agents::Answer::always, message = null, mode = null, time = 0, _ } } is approval::bad_answer) { return approval::bad_answer }
-        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 1, answer = agents::Answer::once, message = null, mode = agents::Mode::auto_edit }
-        try agent_tests::wait_turns{ &threads, &shared, n = 1 }
+    fn approve_plan { mut threads: Threads, shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
+        try agent_tests::send{ shared, text = "Plan hello.txt" }
+        try agent_tests::wait_asked{ &threads, shared, number = 1 }
+        if not (sync::with{ guarded = shared, run = agents::answer{ &fs, &mem, approval = 1, answer = agents::Answer::always, message = null, mode = null, time = 0, _ } } is approval::bad_answer) { return approval::bad_answer }
+        try agent_tests::answer_when{ &threads, shared, &fs, &mem, number = 1, answer = agents::Answer::once, message = null, mode = agents::Mode::auto_edit }
+        try agent_tests::wait_turns{ &threads, shared, n = 1 }
     }
 
     // fixtures/claude_plan.jsonl, in Plan mode: ExitPlanMode's plan, which isn't allowed for this
@@ -559,13 +561,13 @@ namespace approval_tests {
         @expect(&t, allowed < written.len and moded < written.len and allowed < moded)
     }
 
-    fn codex_asks { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
+    fn codex_asks { mut threads: Threads, shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
         let messages: [_][]u8 = ["What is your codename?", "Create a file c.txt.", "Run git add c.txt."]
-        for m in messages { try agent_tests::send{ &shared, text = m } }
-        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 1, answer = agents::Answer::once, message = null, mode = null }
-        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 2, answer = agents::Answer::always, message = null, mode = null }
-        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 3, answer = agents::Answer::deny, message = "no staging", mode = null }
-        try agent_tests::wait_turns{ &threads, &shared, n = 3 }
+        for m in messages { try agent_tests::send{ shared, text = m } }
+        try agent_tests::answer_when{ &threads, shared, &fs, &mem, number = 1, answer = agents::Answer::once, message = null, mode = null }
+        try agent_tests::answer_when{ &threads, shared, &fs, &mem, number = 2, answer = agents::Answer::always, message = null, mode = null }
+        try agent_tests::answer_when{ &threads, shared, &fs, &mem, number = 3, answer = agents::Answer::deny, message = "no staging", mode = null }
+        try agent_tests::wait_turns{ &threads, shared, n = 3 }
     }
 
     // fixtures/codex_main.jsonl's first three turns: its MCP tool's form allowed once, its file
@@ -600,12 +602,12 @@ namespace approval_tests {
         \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"terminal_reason\":\"aborted_streaming\",\"is_error\":false}"}
         \\
 
-    fn stop_while_asked { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
-        try agent_tests::send{ &shared, text = "clean" }
-        try agent_tests::wait_asked{ &threads, &shared, number = 1 }
-        try sync::with{ guarded = &shared, run = agents::stop{ &fs, &mem, time = 0, _ } }
-        try agent_tests::wait_turns{ &threads, &shared, n = 1 }
-        if not (sync::with{ guarded = &shared, run = agents::answer{ &fs, &mem, approval = 1, answer = agents::Answer::once, message = null, mode = null, time = 0, _ } } is approval::already_answered) { return approval::bad_answer }
+    fn stop_while_asked { mut threads: Threads, shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
+        try agent_tests::send{ shared, text = "clean" }
+        try agent_tests::wait_asked{ &threads, shared, number = 1 }
+        try sync::with{ guarded = shared, run = agents::stop{ &fs, &mem, time = 0, _ } }
+        try agent_tests::wait_turns{ &threads, shared, n = 1 }
+        if not (sync::with{ guarded = shared, run = agents::answer{ &fs, &mem, approval = 1, answer = agents::Answer::once, message = null, mode = null, time = 0, _ } } is approval::already_answered) { return approval::bad_answer }
     }
 
     // A Stop while an approval waits cancels it: the agent is told no, then stopped, and the turn
@@ -648,22 +650,22 @@ namespace approval_tests {
         \\{"dir": "out", "line": "{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"id\":\"u-2\",\"status\":\"completed\"}}}"}
         \\
 
-    fn two_turns_claude { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
-        try two_turns{ &threads, &shared, &fs, &mem, claude = true }
+    fn two_turns_claude { mut threads: Threads, shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
+        try two_turns{ &threads, shared, &fs, &mem, claude = true }
     }
 
-    fn two_turns_codex { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
-        try two_turns{ &threads, &shared, &fs, &mem, claude = false }
+    fn two_turns_codex { mut threads: Threads, shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
+        try two_turns{ &threads, shared, &fs, &mem, claude = false }
     }
 
-    fn two_turns { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem, claude: bool } -> ! {
-        try agent_tests::send{ &shared, text = "one" }
-        try agent_tests::wait_turns{ &threads, &shared, n = 1 }
-        try sync::with{ guarded = &shared, run = agents::set_mode{ &fs, &mem, mode = agents::Mode::plan, time = 0, _ } }
+    fn two_turns { mut threads: Threads, shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem, claude: bool } -> ! {
+        try agent_tests::send{ shared, text = "one" }
+        try agent_tests::wait_turns{ &threads, shared, n = 1 }
+        try sync::with{ guarded = shared, run = agents::set_mode{ &fs, &mem, mode = agents::Mode::plan, time = 0, _ } }
         // Claude, idle, takes the mode at once: before any message asks for it.
-        if claude { try wait_proc_mode{ &threads, &shared, mode = agents::Mode::plan } }
-        try agent_tests::send{ &shared, text = "two" }
-        try agent_tests::wait_turns{ &threads, &shared, n = 2 }
+        if claude { try wait_proc_mode{ &threads, shared, mode = agents::Mode::plan } }
+        try agent_tests::send{ shared, text = "two" }
+        try agent_tests::wait_turns{ &threads, shared, n = 2 }
     }
 
     // A mode changed between turns: Claude's is set at once (the process goes on), before your
@@ -705,13 +707,13 @@ namespace approval_tests {
         \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}"}
         \\
 
-    fn full_mid_turn { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
-        try agent_tests::send{ &shared, text = "clean and build" }
-        try agent_tests::wait_asked{ &threads, &shared, number = 1 }
-        try sync::with{ guarded = &shared, run = agents::set_mode{ &fs, &mem, mode = agents::Mode::full, time = 0, _ } }
+    fn full_mid_turn { mut threads: Threads, shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
+        try agent_tests::send{ shared, text = "clean and build" }
+        try agent_tests::wait_asked{ &threads, shared, number = 1 }
+        try sync::with{ guarded = shared, run = agents::set_mode{ &fs, &mem, mode = agents::Mode::full, time = 0, _ } }
         // Answered under the change's own lock: nothing waits.
-        if sync::with{ guarded = &shared, run = agent_tests::is_waiting{ number = 1, _ } } { return approval::bad_answer }
-        try agent_tests::wait_turns{ &threads, &shared, n = 1 }
+        if sync::with{ guarded = shared, run = agent_tests::is_waiting{ number = 1, _ } } { return approval::bad_answer }
+        try agent_tests::wait_turns{ &threads, shared, n = 1 }
     }
 
     // Claude, in Ask, waits on an approval and is switched to Full while its turn runs: the
@@ -746,12 +748,12 @@ namespace approval_tests {
         \\{"dir": "meta", "line": "{\"pause\": 1}"}
         \\
 
-    fn refused_mode { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
-        try agent_tests::send{ &shared, text = "one" }
-        try agent_tests::wait_turns{ &threads, &shared, n = 1 }
-        try sync::with{ guarded = &shared, run = agents::set_mode{ &fs, &mem, mode = agents::Mode::ask, time = 0, _ } }
-        try agent_tests::send{ &shared, text = "two" }
-        try agent_tests::wait_turns{ &threads, &shared, n = 2 }
+    fn refused_mode { mut threads: Threads, shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
+        try agent_tests::send{ shared, text = "one" }
+        try agent_tests::wait_turns{ &threads, shared, n = 1 }
+        try sync::with{ guarded = shared, run = agents::set_mode{ &fs, &mem, mode = agents::Mode::ask, time = 0, _ } }
+        try agent_tests::send{ shared, text = "two" }
+        try agent_tests::wait_turns{ &threads, shared, n = 2 }
     }
 
     #test

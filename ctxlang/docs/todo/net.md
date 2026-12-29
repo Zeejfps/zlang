@@ -474,8 +474,9 @@ holder and so the only task that may read it, takes it with `task::wait_failure`
 accepts, with a deadline of 0, and once a second when no client connects, its accept's deadline.
 This one counts them; a program's would log them.
 `mem` gives pages and never takes them back, so a connection's memory is reused: a handler that ends
-puts its `Connection` on the server's free list, under a mutex. A handler borrows nothing of `serve`'s
-frame: `c` points into pages, which tasks share as threads do (spec §3.1, rule 6). It compiles
+puts its `Connection` on the server's free list, under a mutex. A handler is
+given `c` with `sync::own` (spec §17, `sync`): it is the handler's alone until it gives it back, and the
+server it points to is behind its mutex or atomic. It compiles
 against the built API, with a `serve_requests` of the program's; tests/cases/Net/tcp_group_server
 runs it (Testing 4).
 
@@ -505,7 +506,8 @@ fn take_connection { mut mem: Mem, server: *mut Server } -> ?*mut Connection {
     return @cast(*mut Connection, &page[0])
 }
 
-fn handle { mut net: Net, c: *mut Connection } -> ! {
+fn handle { mut net: Net, connection: sync::Owned(*mut Connection) } -> ! {
+    let c = sync::take{ owned = connection }
     defer give_back{ server = c.server, c }
     defer net::close{ &net, socket = c.socket }
     return serve_requests{ &net, socket = c.socket }    // requests and responses until the peer closes
@@ -532,7 +534,7 @@ fn serve { mut net: Net, mut mem: Mem, mut threads: Threads, server: *mut Server
             continue
         }
         c.* = Connection{ socket, server, next = null }
-        task::start_concurrent_in{ &threads, group = &handlers, run = handle{ &net, c, _ } } iferr err{ error } {
+        task::start_concurrent_in{ &threads, group = &handlers, run = handle{ &net, connection = sync::own{ value = c }, _ } } iferr err{ error } {
             net::close{ &net, socket }
             give_back{ server, c }
             return error

@@ -506,7 +506,7 @@ namespace check {
                     if ab and not eb { return Coercion::fail }
                     // A bound value becomes a `&thread fn` only where it is bound (thread_bind),
                     // which sees what it holds; a `&thread fn` is a `&fn` anywhere.
-                    if et and ab and not at { return Coercion::fail }
+                    if not crosses_as{ from = at, to = et } and ab { return Coercion::fail }
                     return if fn_accepts{ &c, g = x, s = y, thunk = true } { Coercion::same } else { Coercion::fail }
                 }
             }
@@ -529,13 +529,7 @@ namespace check {
                             // An access mode is part of the type (§15, Tasks): a function that needs a
                             // field alone is no value of a type that gives it shared, but one that needs
                             // it only shared is a value of a type that gives it alone.
-                            if h == null or (f.mutable != h.mutable and (f.mutable or not thunk)) or (f.alone and not h.alone) or not types::unify{ s = &c.ty, a = f.ty, b = h.ty } { return false }
-                        }
-                        // What it keeps, the type it becomes must say it may (§14, Escape check).
-                        if types::get{ s = c.ty, id = g } is func{ keeps = gk } {
-                            if types::get{ s = c.ty, id = s } is func{ keeps = sk } {
-                                if not types::keeps_within{ a = gk, b = sk } { return false }
-                            }
+                            if h == null or (f.mutable != h.mutable and (f.mutable or not thunk)) or not types::unify{ s = &c.ty, a = f.ty, b = h.ty } { return false }
                         }
                         return types::unify{ s = &c.ty, a = gr, b = sr } or widens_result{ &c, from = gr, into = sr }
                     }
@@ -590,12 +584,12 @@ namespace check {
         }
         if types::get{ s = c.ty, id = x } is func{ fields = af, bound = ab, external = ae, thread = at } {
             if types::get{ s = c.ty, id = y } is func{ fields = ef, bound = eb, external = ee, thread = et } {
-                if et and ab and not at {
+                if not crosses_as{ from = at, to = et } and ab {
                     try utf8::push_fmt{ &b, text = @fmt("expected ") }
                     try write_type{ c, t = y, &b }
                     try utf8::push_fmt{ &b, text = @fmt(", got ") }
                     try write_type{ c, t = x, &b }
-                    return utf8::push_fmt{ &b, text = @fmt(": only a bind written where a `&thread fn` is expected becomes one, since what a `&fn` value holds can't be seen here") }
+                    return utf8::push_fmt{ &b, text = @fmt(": only a bind written where a `&{} fn` is expected becomes one, since what a `&fn` value holds can't be seen here", if et == syntax::Crossing::parallel { "parallel" } else { "thread" }) }
                 }
                 if ee and not ae {
                     try utf8::push_fmt{ &b, text = @fmt("a ctxlang function can't be passed as a C function pointer (") }
@@ -615,28 +609,6 @@ namespace check {
                             try utf8::push_fmt{ &b, text = @fmt("function needs `{}{}`, which ", m.bytes, f.name) }
                             try write_type{ c, t = y, &b }
                             return utf8::push_fmt{ &b, text = @fmt(" doesn't provide") }
-                        }
-                    }
-                }
-                // What it keeps, which the type it is to be doesn't say it may (§14, Escape check).
-                if types::get{ s = c.ty, id = x } is func{ keeps = ak } {
-                    if types::get{ s = c.ty, id = y } is func{ keeps = ek } {
-                        if not types::keeps_within{ a = ak, b = ek } {
-                            let mut more = list::new(types::Keep){ realloc = arena::alloc, heap = c.heap }
-                            for k in ak { if not k.fresh and not types::has_keep{ xs = ek, k } { try list::push{ list = &more, item = k } } }
-                            let extra = list::items{ list = more }
-                            if extra.len == 0 {
-                                try utf8::push_fmt{ &b, text = @fmt("expected ") }
-                                try write_type{ c, t = y, &b }
-                                try utf8::push_fmt{ &b, text = @fmt(", got ") }
-                                try write_type{ c, t = x, &b }
-                                return utf8::push_fmt{ &b, text = @fmt(": the type expected says its result is fresh memory, which this one doesn't promise, and a call through it goes by that type") }
-                            }
-                            try utf8::push_fmt{ &b, text = @fmt("expected ") }
-                            try write_type{ c, t = y, &b }
-                            try utf8::push_fmt{ &b, text = @fmt(", got ") }
-                            try write_type{ c, t = x, &b }
-                            return utf8::push_fmt{ &b, text = @fmt(": by its type {}, which the type expected doesn't say, and a call through it goes by that type", keeps_effects{ c, keeps = extra }.bytes) }
                         }
                     }
                 }
@@ -900,11 +872,7 @@ namespace check {
             addr{ e = x } => {
                 let t = expr{ &c, e = x.*, exp = types::NO_TYPE }
                 if not check_place{ &c, e = x.* } { return types::ERROR }
-                let m = place_mutable{ c, e = x.* }
-                // A local holding a function value whose address is taken may be given another
-                // value through it, which no assignment here shows (fn_place_given).
-                if m { fn_place_given{ &c, place = x.* } }
-                return types::ptr{ s = &c.ty, elem = t, mutable = m }
+                return types::ptr{ s = &c.ty, elem = t, mutable = place_mutable{ c, e = x.* } }
             }
             ifx{ x } => { return check_if{ &c, x, at = expr_at{ e }, exp, value = true, may_leave = false, drop = false } }
             matchx{ x } => { return check_match{ &c, x, at = expr_at{ e }, exp, value = true, may_leave = false, drop = c.dropping == expr_key{ e } } }
@@ -981,8 +949,6 @@ namespace check {
             error{ &c, at = expr_at{ e }, msg = utf8::view{ b } }
             return ok
         }
-        late{ &c, x = Late::trying{ e, x, errs } }
-        try_escape{ &c, e, x, errs }
         c.conv_at = expr_at{ e }
         if not flows{ &c, from = errs, into = own } {
             let mut b = message{ c }
@@ -1000,94 +966,6 @@ namespace check {
             error{ &c, at = expr_at{ e }, msg = utf8::view{ b } }
         }
         return ok
-    }
-
-    // Like `return`, `try x` can't hand the caller an error that holds the address of a local.
-    fn try_escape { mut c: Checker, e: syntax::Expr, x: syntax::Expr, errs: Id } {
-        if not contains_ptr{ &c, t = errs, seen = no_vars{} } { return }
-        c.borrow_error = true
-        let found = derives_raw{ &c, e = x }
-        c.borrow_error = false
-        if found.len > 0 {
-            let ds = vars_in_order{ c, xs = found }
-            c.borrow_error = true
-            let by_task = comes_from_task{ &c, e = x, v = ds[0] }
-            c.borrow_error = false
-            if by_task {
-                if let m = describe_task_escape{ &c, v = ds[0], part = TASK_ERR, what = "this error", fix = "handle the error here, or give the task data that outlives this function" } {
-                    escape_error{ &c, t = errs, at = expr_at{ e }, msg = m }
-                    return
-                }
-            }
-            note_local{ &c, v = ds[0] }
-            escape_errorf{ &c, t = errs, at = expr_at{ e }, msg = @fmt("`try` would return an error that may hold the address of {}", describe_local{ c, v = ds[0] }.bytes) }
-        }
-    }
-
-    // Whether e's value may hold the address of local v only through what a task returns.
-    fn comes_from_task { mut c: Checker, e: syntax::Expr, v: u32 } -> bool {
-        if map::len{ m = c.task_results } == 0 { return false }
-        c.tasks_off = true
-        let plain = derives_raw{ &c, e }
-        c.tasks_off = false
-        return not has_id{ xs = plain, n = v }
-    }
-
-    // Which part of what a task returns a value of type t is most likely from: an error's,
-    // TASK_ERR; any other value's, TASK_OK.
-    fn value_part { c: Checker, t: Id } -> u32 {
-        return if is_set_type{ c, t } { TASK_ERR } else { TASK_OK }
-    }
-
-    // The message about a value, `what`, that may point into local v through what a task returns
-    // (§14, Escape check, rule 9), of part TASK_OK or TASK_ERR, or either for 0, with the notes
-    // that say where v is and where the task starts, and what to do, fix. Null if no start found v.
-    fn describe_task_escape { mut c: Checker, v: u32, part: u32, what: []u8, fix: []u8 } -> ?utf8::String {
-        let fs = list::items{ list = c.task_found }
-        let mut at = fs.len
-        let mut i = fs.len
-        while i > 0 {
-            i = i - 1
-            if fs[i].local != v { continue }
-            if part == 0 or fs[i].part == part {
-                at = i
-                break
-            }
-            if at == fs.len { at = i }
-        }
-        if at == fs.len { return null }
-        let f = fs[at]
-        let x = get_var{ c, v }
-        let mut b = message{ c }
-        if x.kind == VarKind::literal {
-            try! utf8::push_fmt{ &b, text = @fmt("{} may point into an array literal, which the task read: ", what) }
-        } else {
-            try! utf8::push_fmt{ &b, text = @fmt("{} may point into `{}`, which the task read: ", what, x.name) }
-        }
-        if f.task == NONE {
-            try! utf8::push{ &b, s = utf8::from_literal{ "the task returns it" } }
-        } else if f.started {
-            // A fn that starts the task: what it was given for its field may be returned.
-            let name = get_decl{ c, d = f.task }.name.text
-            if f.through {
-                try! utf8::push_fmt{ &b, text = @fmt("the task `{}` starts may return what its `{}` points to", name, f.field) }
-            } else {
-                try! utf8::push_fmt{ &b, text = @fmt("the task `{}` starts may return its `{}`", name, f.field) }
-            }
-            if f.part == TASK_ERR { try! utf8::push{ &b, s = utf8::from_literal{ " in its error" } } }
-        } else {
-            let name = get_decl{ c, d = f.task }.name.text
-            if f.through {
-                try! utf8::push_fmt{ &b, text = @fmt("`{}` returns what `{}` points to", name, f.field) }
-            } else {
-                try! utf8::push_fmt{ &b, text = @fmt("`{}` returns `{}`", name, f.field) }
-            }
-            if f.part == TASK_ERR { try! utf8::push{ &b, s = utf8::from_literal{ " in its error" } } }
-        }
-        try! utf8::push_fmt{ &b, text = @fmt("; {}", fix) }
-        note_local{ &c, v }
-        note{ &c, at = f.at, msg = utf8::from_literal{ "the task that reads it starts here" } }
-        return utf8::view{ b }
     }
 
     // An array in immutable const storage, including a field or element of a const. This
@@ -1768,19 +1646,15 @@ namespace check {
                 return get_var{ c, v = var }.ty
             }
             func{ decl, targs } => {
-                if map::has{ m = c.lends, key = decl } {
-                    errorf{ &c, at = expr_at{ e }, msg = @fmt("`{}` lends into a loan holder, and is only called: its calls are checked for what the loan holds", path_text{ c, segs }.bytes) }
-                } else if map::has{ m = c.task_from, key = decl } {
-                    errorf{ &c, at = expr_at{ e }, msg = @fmt("`{}` returns what the tasks in a loan holder return, and is only called: its calls are checked for where that points", path_text{ c, segs }.bytes) }
-                } else if is_comptime{ c, d = decl } {
-                    // Compile-time only (§18, Comptime fns, rule 5): a value could be called when
-                    // the program runs.
+                let ct = c_fn_value{ &c, d = decl, exp, at = expr_at{ e } }
+                if ct != types::NO_TYPE { return ct }
+                // Compile-time only (§18, Comptime fns, rule 5): a value could be called when the
+                // program runs.
+                if is_comptime{ c, d = decl } {
                     errorf{ &c, at = expr_at{ e }, msg = @fmt("{} is #comptime, so it is only called, and every call is computed while compiling: as a value it could be called when the program runs", get_decl{ c, d = decl }.qual) }
                     return types::ERROR
                 }
-                let ct = c_fn_value{ &c, d = decl, exp, at = expr_at{ e } }
-                if ct != types::NO_TYPE { return ct }
-                return fn_value_type{ &c, d = decl, targs, exp, at = expr_at{ e }, key = expr_key{ e } }
+                return fn_type{ &c, d = decl, targs }
             }
             constant{ decl } => { return get_decl{ c, d = decl }.ty }
             variant{ ty, index } => {
@@ -1841,51 +1715,19 @@ namespace check {
                     errorf{ &c, at, msg = @fmt("callback `{}` can't have type {}: its field `{}` is capability {}, which {}", x.name.text, tstr{ c, t = want }.bytes, lf.name, tstr{ c, t = lf.ty }.bytes, NO_THUNK) }
                     return types::ERROR
                 }
-                let own = types::func{ s = &c.ty, fields = x.fields, ret = x.ret, bound = false, external = false, keeps = x.keeps, thread = false }
+                let own = types::func{ s = &c.ty, fields = x.fields, ret = x.ret, bound = false, external = false, thread = syntax::Crossing::none }
                 if fn_accepts{ &c, g = own, s = want, thunk = false } { return want }
             }
-            if external { return types::func{ s = &c.ty, fields = x.fields, ret = x.ret, bound = false, external = true, keeps = x.keeps, thread = false } }
+            if external { return types::func{ s = &c.ty, fields = x.fields, ret = x.ret, bound = false, external = true, thread = syntax::Crossing::none } }
         }
         return types::NO_TYPE
     }
 
     fn fn_type { mut c: Checker, d: u32, targs: []Id } -> Id {
         let x = get_decl{ c, d }
-        return fn_type_keeping{ &c, d, targs, keeps = x.keeps }
-    }
-
-    // Whether exp is a function type, or a `?` of one.
-    fn exp_func { c: Checker, exp: Id } -> bool {
-        if exp == types::NO_TYPE { return false }
-        let mut want = types::prune{ s = c.ty, t = exp }
-        if types::get{ s = c.ty, id = want } is opt{ elem } { want = types::prune{ s = c.ty, t = elem } }
-        return types::get{ s = c.ty, id = want } is func
-    }
-
-    // fn_type with contract keeps.
-    fn fn_type_keeping { mut c: Checker, d: u32, targs: []Id, keeps: []types::Keep } -> Id {
-        let x = get_decl{ c, d }
         let fields = subst_fields{ &c, fields = x.fields, decl = d, args = targs }
         let ret = if targs.len == 0 { x.ret } else { types::subst{ s = &c.ty, t = x.ret, decl = d, args = targs } }
-        return types::func{ s = &c.ty, fields, ret, bound = false, external = false, keeps, thread = false }
-    }
-
-    // The type of fn d as a value (§14, Escape check): with its contract if it is held to one,
-    // and otherwise with the contract of the function type exp, the type it is to have, if it
-    // is one, or none; what its body keeps is checked against it once it is known
-    // (check_fn_values).
-    fn fn_value_type { mut c: Checker, d: u32, targs: []Id, exp: Id, at: source::Span, key: u64 } -> Id {
-        let x = get_decl{ c, d }
-        let mut keeps = x.keeps
-        let typed = exp_func{ c, exp }
-        if not x.contract and typed {
-            let mut want = types::prune{ s = c.ty, t = exp }
-            if types::get{ s = c.ty, id = want } is opt{ elem } { want = types::prune{ s = c.ty, t = elem } }
-            if types::get{ s = c.ty, id = want } is func{ keeps = ks } { keeps = ks }
-        }
-        // One that lends into a loan holder is only called, which is reported (path_expr).
-        if c.recording and not map::has{ m = c.lends, key = d } { try! list::push{ list = &c.fn_values, item = FnValue{ key, d, at, bound = slice::empty([]u8){}, callee = types::NO_TYPE, typed = typed or x.contract } } }
-        return fn_type_keeping{ &c, d, targs, keeps }
+        return types::func{ s = &c.ty, fields, ret, bound = false, external = false, thread = syntax::Crossing::none }
     }
 
     fn targs_of { mut c: Checker, seg: syntax::Seg } -> ?[]Id {

@@ -66,6 +66,8 @@ Type errors, where the fix is a choice:
 | `fill{ data = &buf }`, `fill{ data = buf }` for a `mut data: []mut u8` | `data` is a `mut` parameter: the caller passes `&buf`, and `fill` may replace the slice ... | `fn fill { data: []mut u8 }`: a `[]mut` already lets it write the elements |
 | `let mut bs = list::items{ list = xs }` then `bs = view` | expected []mut u8, got []u8 | `let mut bs: []u8 = ...`: say the read-only type (F#22) |
 | `got == "hello"` with `got` a `[]mut u8` | a string literal is read-only | `let s: []u8 = got`, then `s == "hello"` (F#22) |
-| `return a[..]` with `a` a local array | returned value holds the address of local `a` | allocate it (`alloc::make`) or have the caller pass the buffer (§14, Escape check) |
+| `return a[..]` with `a` a local array | returned value holds the address of local `a` | allocate it (`alloc::make`) or have the caller pass the buffer (§14, Addresses of locals) |
+| `run = count{ &total, _ }` in a `task::start` | this bind runs on another thread, and its `total` is a place of this one ... | return it from the task, or share a `sync::Guarded` ([tasks](tasks.md)) |
+| `-> T from a`, `item: T into list` in a signature | a signature doesn't say what memory a function keeps | leave it out; say it in a comment (§14, Addresses of locals) |
 | `h = h * 16777619` in a hash | (compiles, then panics: integer overflow) | `h = h *% 16777619`: wrapping operators (§11, Overflow) |
 | `while i < xs.len { ... }` without `i = i + 1` | (compiles, then hangs) | `for x in xs { ... }` (§11, For) |

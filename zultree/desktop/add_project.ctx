@@ -180,7 +180,7 @@ namespace desk {
         return true
     }
 
-    fn show_add_project { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn show_add_project { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let lang = ui.lang
         // Its request answered: added, the dialog closes; refused, the line says why.
         if app.add_request != 0 {
@@ -292,7 +292,7 @@ namespace desk {
             ui::end{ &ui, scope = buttons }
             if (add or entered) and can {
                 let last = answer.request
-                client::ask_add_project{ client = find_client{ &app, server }, &mailbox, &mem, path = typed } iferr {}
+                client::ask_add_project{ client = find_client{ &app, server }, mailbox, &mem, path = typed } iferr {}
                 let request = client::get_answer{ client = get_client{ app, server }, asked = client::Asked::add_project }.request
                 if request != last {
                     app.add_to = server

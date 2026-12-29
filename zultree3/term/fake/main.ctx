@@ -62,7 +62,7 @@ namespace fake_program {
         } else if name == "storm" {
             system::set_raw{ &proc, on = true }
             let mut writing: task::Task(!)
-            let mut typed = sync::atomic(u64){ value = 0 }
+            let mut typed = sync::atomic(u64){ value = 0, .. }
             task::start_concurrent{ &threads, task = &writing, run = write_storm{ &io, &threads, &typed, _ } } iferr { return 97 }
             let mut buf: [4096]u8
             while true {
