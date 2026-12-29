@@ -166,6 +166,30 @@ fn make_test_box { title: []u8, owner: *mut u8 } -> ui_sdl::FolderBox {
     return box
 }
 
+// For a file: Windows' dialog picks files that are there and no folders, the portal isn't told
+// `directory`, nor zenity.
+#test
+fn asks_for_a_file { mut t: Test } {
+    let mut dialog = make_fake_dialog{}
+    dialog.table = &dialog.methods[0]
+    dialog.show_answer = ui_sdl::ERROR_CANCELLED_RESULT
+    let mut owner: u8 = 0
+    let mut box = make_test_box{ title = "T", owner = &owner }
+    ui_sdl::drive_folder_dialog{ box = &box, dialog = @cast(*mut u8, &dialog), folder = null }
+    @expect(&t, dialog.options & ui_sdl::FOS_PICKFOLDERS != 0)
+    box.files = true
+    dialog.options = 0
+    ui_sdl::drive_folder_dialog{ box = &box, dialog = @cast(*mut u8, &dialog), folder = null }
+    @expect(&t, dialog.options & ui_sdl::FOS_PICKFOLDERS == 0 and dialog.options & ui_sdl::FOS_FILEMUSTEXIST != 0)
+    let mut b: [2048]u8
+    let folder = ui_sdl::write_open_file_call{ serial = 1, parent = "", title = "T", start = "", files = false, token = "t", into = b[..] } ifnull 0
+    let file = ui_sdl::write_open_file_call{ serial = 1, parent = "", title = "T", start = "", files = true, token = "t", into = b[..] } ifnull 0
+    @expect(&t, file > 0 and file < folder)
+    let mut text: [256]u8
+    let args = ui_sdl::list_zenity_args{ title = "T", start = "", files = true, text = text[..] } ifnull { return }
+    @expect(&t, args.count == 3 and is_text{ a = args.words[2], b = "--title=T" })
+}
+
 // Review finding 6: the owner is looked at right before Show: a window the host removed, a handle
 // that names no window, or a window of another process (a handle given to another) is no owner,
 // and the dialog is shown owned by nothing.
@@ -351,16 +375,16 @@ const HANDLE_HEX: []u8 = "6c02000135000000050000001f0000000501750001000040070173
 fn writes_open_file_as_an_independent_implementation_does { mut t: Test } {
     let mut b: [2048]u8
     let mut want: [2048]u8
-    let n = ui_sdl::write_open_file_call{ serial = 0x40000001, parent = "x11:4a00007", title = "Choose a folder", start = "/home/me/src", token = "uisdl_folder_1", into = b[..] } ifnull 0
+    let n = ui_sdl::write_open_file_call{ serial = 0x40000001, parent = "x11:4a00007", title = "Choose a folder", start = "/home/me/src", files = false, token = "uisdl_folder_1", into = b[..] } ifnull 0
     @expect(&t, is_text{ a = b[..n], b = read_hex{ hex = OPEN_HEX, into = want[..] } })
     // no start: no current_folder
-    let bare = ui_sdl::write_open_file_call{ serial = 0x40000002, parent = "", title = "T", start = "", token = "uisdl_folder_2", into = b[..] } ifnull 0
+    let bare = ui_sdl::write_open_file_call{ serial = 0x40000002, parent = "", title = "T", start = "", files = false, token = "uisdl_folder_2", into = b[..] } ifnull 0
     @expect(&t, is_text{ a = b[..bare], b = read_hex{ hex = OPEN_BARE_HEX, into = want[..] } })
     // a call with no body has no signature field
     let close = ui_sdl::write_request_close{ serial = 0x40000003, handle = "/org/freedesktop/portal/desktop/request/1_42/uisdl_folder_1", into = b[..] } ifnull 0
     @expect(&t, is_text{ a = b[..close], b = read_hex{ hex = CLOSE_REQUEST_HEX, into = want[..] } })
     // one byte short of room: none
-    @expect(&t, ui_sdl::write_open_file_call{ serial = 1, parent = "", title = "T", start = "", token = "uisdl_folder_2", into = b[..bare - 1] } == null)
+    @expect(&t, ui_sdl::write_open_file_call{ serial = 1, parent = "", title = "T", start = "", files = false, token = "uisdl_folder_2", into = b[..bare - 1] } == null)
 }
 
 #test
@@ -453,19 +477,19 @@ fn names_the_request_and_its_rule { mut t: Test } {
 #test
 fn passes_zenity_its_text_in_its_own_words { mut t: Test } {
     let mut text: [256]u8
-    let args = ui_sdl::list_zenity_args{ title = "--help me", start = "/home/me/src", text = text[..] } ifnull {
+    let args = ui_sdl::list_zenity_args{ title = "--help me", start = "/home/me/src", files = false, text = text[..] } ifnull {
         @expect(&t, false)
         return
     }
     @expect(&t, args.count == 5)
     @expect(&t, is_text{ a = args.words[0], b = "zenity" } and is_text{ a = args.words[1], b = "--file-selection" } and is_text{ a = args.words[2], b = "--directory" })
     @expect(&t, is_text{ a = args.words[3], b = "--title=--help me" } and is_text{ a = args.words[4], b = "--filename=/home/me/src/" })
-    let none = ui_sdl::list_zenity_args{ title = "T", start = "", text = text[..] } ifnull {
+    let none = ui_sdl::list_zenity_args{ title = "T", start = "", files = false, text = text[..] } ifnull {
         @expect(&t, false)
         return
     }
     @expect(&t, none.count == 4)
-    @expect(&t, ui_sdl::list_zenity_args{ title = "T", start = "/x", text = text[..20] } == null)
+    @expect(&t, ui_sdl::list_zenity_args{ title = "T", start = "/x", files = false, text = text[..20] } == null)
 }
 
 // ---- the records and the portal's messages

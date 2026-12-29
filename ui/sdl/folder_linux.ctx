@@ -181,7 +181,7 @@ namespace ui_sdl {
         if p.handle_len == 0 { return false }
         let mut bytes: [BUS_MESSAGE_MOST]u8
         let serial = take_folder_serial{ &folders }
-        let n = write_open_file_call{ serial, parent, title, start, token = token[..token_len], into = bytes[..] } ifnull { return false }
+        let n = write_open_file_call{ serial, parent, title, start, files = p.files, token = token[..token_len], into = bytes[..] } ifnull { return false }
         if not send_bus_bytes{ &sdl, watch, bytes = bytes[..n] } { return false }
         p.way = LinuxPicker::portal
         p.serial = serial
@@ -245,7 +245,7 @@ namespace ui_sdl {
     }
 
     // OpenFile, whole: the call to the portal with its body (signature "ssa{sv}", above).
-    fn write_open_file_call { serial: u32, parent: []u8, title: []u8, start: []u8, token: []u8, into: []mut u8 } -> ?usize {
+    fn write_open_file_call { serial: u32, parent: []u8, title: []u8, start: []u8, files: bool, token: []u8, into: []mut u8 } -> ?usize {
         let mut b: [BUS_MESSAGE_MOST]u8
         let mut w = BusOut{ into = b[..], at = 0, full = false }
         put_bus_text{ &w, text = parent }
@@ -261,8 +261,10 @@ namespace ui_sdl {
         put_bus_text{ &w, text = token }
         put_option_head{ &w, key = "modal", signature = "b" }
         put_bus_u32{ &w, v = 1 }
-        put_option_head{ &w, key = "directory", signature = "b" }
-        put_bus_u32{ &w, v = 1 }
+        if not files {
+            put_option_head{ &w, key = "directory", signature = "b" }
+            put_bus_u32{ &w, v = 1 }
+        }
         if start.len > 0 {
             put_option_head{ &w, key = "current_folder", signature = "ay" }
             put_bus_u32{ &w, v = @as(u32, start.len + 1) }
@@ -518,16 +520,17 @@ namespace ui_sdl {
 
     // ---- zenity
 
-    // zenity's arguments: the file chooser, folders only, the title and the start (a folder's path
+    // zenity's arguments: the file chooser, folders only unless it is for `files`, the title and the start (a folder's path
     // and a `/`, so it opens inside it) as `--title=` and `--filename=` (each its own word, never
     // read as another option), into `text`; the words' slices. Null when they do not fit.
     struct ZenityArgs { words: [ZENITY_ARGS_MOST][]u8, count: usize }
 
-    fn list_zenity_args { title: []u8, start: []u8, text: []mut u8 } -> ?ZenityArgs from text {
+    fn list_zenity_args { title: []u8, start: []u8, files: bool, text: []mut u8 } -> ?ZenityArgs from text {
         let mut used: usize = 0
         let mut args = ZenityArgs{ words = [""; ZENITY_ARGS_MOST], count = 0 }
         let parts: [4][]u8 = ["zenity", "--file-selection", "--directory", "--title="]
         for p at k in parts {
+            if k == 2 and files { continue }
             let more: []u8 = if k == 3 { title } else { "" }
             if used + p.len + more.len > text.len { return null }
             let from = used
@@ -575,7 +578,7 @@ namespace ui_sdl {
         let close = l.close ifnull { return false }
         if l.read == null or l.poll == null or l.wait == null { return false }
         let mut text: [FOLDER_PATH_MOST + FOLDER_TITLE_MOST + 128]u8
-        let args = list_zenity_args{ title, start, text = text[..] } ifnull { return false }
+        let args = list_zenity_args{ title, start, files = folders.pickers[at].files, text = text[..] } ifnull { return false }
         // Each word NUL-terminated in a buffer of its own.
         let mut words: [FOLDER_PATH_MOST + FOLDER_TITLE_MOST + 160]u8
         let mut argv: [ZENITY_ARGS_MOST + 1]?*u8 = [null; ZENITY_ARGS_MOST + 1]

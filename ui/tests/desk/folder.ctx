@@ -53,8 +53,8 @@ fn a_kept_ask_is_answered_to_its_window { mut t: Test, mut io: Io, mut fs: Fs, m
     @expect(&t, ui_sdl::ask_folder{ &sdl, host = &desk.host, window = main, title = "Choose a folder", start = "C:/dev" } == ui_sdl::FolderAsk::kept)
     let ticket = ui_sdl::get_folder_ticket{ host = desk.host, window = main }
     @expect(&t, ticket != 0)
-    let asked = ui_sdl::find_folder_ask{ host = desk.host, window = main } ifnull ui_sdl::FolderAsked{ title = "", start = "" }
-    @expect(&t, asked.title == "Choose a folder" and asked.start == "C:/dev")
+    let asked = ui_sdl::find_folder_ask{ host = desk.host, window = main } ifnull ui_sdl::FolderAsked{ title = "", start = "", .. }
+    @expect(&t, asked.title == "Choose a folder" and asked.start == "C:/dev" and not asked.files)
     // one at a time
     @expect(&t, ui_sdl::ask_folder{ &sdl, host = &desk.host, window = main, title = "again", start = "" } == ui_sdl::FolderAsk::busy)
     // the answer, to the window that asked, once
@@ -65,7 +65,8 @@ fn a_kept_ask_is_answered_to_its_window { mut t: Test, mut io: Io, mut fs: Fs, m
     @expect(&t, answers.count == 1 and answers.picked and got == "C:/dev/notes" and answers.window == main and answers.ticket == ticket)
     @expect(&t, ui_sdl::get_folder_ticket{ host = desk.host, window = main } == 0)
     // asked again and cancelled: an answer with no folder
-    @expect(&t, ui_sdl::ask_folder{ &sdl, host = &desk.host, window = main, title = "Choose a folder", start = "" } == ui_sdl::FolderAsk::kept)
+    @expect(&t, ui_sdl::ask_file{ &sdl, host = &desk.host, window = main, title = "Choose a file", start = "" } == ui_sdl::FolderAsk::kept)
+    @expect(&t, (ui_sdl::find_folder_ask{ host = desk.host, window = main } ifnull ui_sdl::FolderAsked{ title = "", start = "", .. }).files)
     @expect(&t, ui_sdl::answer_folder{ host = &desk.host, window = main, path = null })
     for _ in 0..3 { _ = ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = 0, program = take_answer_turn{ &answers, _ } } }
     @expect(&t, answers.count == 2 and not answers.picked)

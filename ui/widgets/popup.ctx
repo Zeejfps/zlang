@@ -9,7 +9,8 @@
 // beginning it in a frame (the core closes a popup no frame begins).
 //
 // The combo (`add_combo`) shows the chosen item of a list and opens the list below itself, as
-// wide as itself, on a click or on Enter or Space while it has the focus:
+// wide as itself, on a click or on Space while it has the focus. Enter is left to the view it is in, whose
+// main button it may be:
 //
 //  - Shut and focused, Up and Down choose the item before or after without opening the list.
 //  - Open, the list shows up to COMBO_ROWS rows and scrolls past them. The pointer, or Up, Down,
@@ -89,7 +90,8 @@ namespace ui {
                 }
                 if it.pressed { open = false }
             } else {
-                let keyed = take_activation{ &ui, it }
+                // Space alone opens it by the keys: Enter is its view's, as a dialog's main button.
+                let keyed = it.focused and take_key{ &ui, key = Key::space, mods = 0 }
                 if it.pressed or keyed {
                     open = true
                     lit = @clamp(value, 0, @max(count - 1, 0))

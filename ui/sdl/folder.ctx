@@ -1,4 +1,5 @@
-// ui_sdl: the OS's own folder picker (plan section 12.20). A program asks for a folder for one of
+// ui_sdl: the OS's own folder picker, and its file picker (plan section 12.20): `ask_file` is `ask_folder`
+// for one file that is there, and all that is said here of the one holds for the other. A program asks for a folder for one of
 // its windows (`ask_folder`: a title, and the folder to start in), its frames go on, and the answer
 // comes later as `Event::folder_answered{ ticket, path }` to that window: the folder picked, or
 // null when the user cancelled (or the OS's picker could not open after it was asked for). The
@@ -47,6 +48,7 @@ namespace ui_sdl {
     // macOS's box (a reference held), Linux's portal request or zenity.
     struct Picker {
         window: Window = Window{ .. }, ticket: u32 = 0, state: FolderState = FolderState::free, kept: bool = false,
+        files: bool = false,                       // a file is asked for, not a folder
         title: [FOLDER_TITLE_MOST]u8 = [0; FOLDER_TITLE_MOST], title_len: usize = 0,
         start: [FOLDER_PATH_MOST]u8 = [0; FOLDER_PATH_MOST], start_len: usize = 0,
         picked: bool = false, path: [FOLDER_PATH_MOST]u8 = [0; FOLDER_PATH_MOST], path_len: usize = 0,
@@ -71,8 +73,9 @@ namespace ui_sdl {
         linux: LinuxFolders = LinuxFolders{ .. },
     }
 
-    // What a kept ask asked: its title and the folder it starts in (empty: the OS's choice).
-    struct FolderAsked { title: []u8, start: []u8 }
+    // What a kept ask asked: its title, the folder it starts in (empty: the OS's choice), and whether it was
+    // for a file.
+    struct FolderAsked { title: []u8, start: []u8, files: bool = false }
 
     // ---- the program's calls
 
@@ -81,7 +84,12 @@ namespace ui_sdl {
     // blocks the window's thread: the picker runs on a thread of its own (Windows), as a sheet the
     // run loop drives (macOS), or in another process (Linux), and `folder_answered` comes to the
     // window when the user is done. Only a folder of this machine can be picked.
-    fn ask_folder { mut sdl: Sdl, mut host: Host, window: Window, title: []u8, start: []u8 } -> FolderAsk {
+    fn ask_folder { mut sdl: Sdl, mut host: Host, window: Window, title: []u8, start: []u8 } -> FolderAsk { return ask_path{ &sdl, &host, window, title, start, files = false } }
+
+    // The same for a file that is there, of any kind: its path comes as `folder_answered` too.
+    fn ask_file { mut sdl: Sdl, mut host: Host, window: Window, title: []u8, start: []u8 } -> FolderAsk { return ask_path{ &sdl, &host, window, title, start, files = true } }
+
+    fn ask_path { mut sdl: Sdl, mut host: Host, window: Window, title: []u8, start: []u8, files: bool } -> FolderAsk {
         let f = host.folders
         if find_slot{ host, window } == null {
             f.refused = f.refused +% 1
@@ -106,6 +114,7 @@ namespace ui_sdl {
         let ticket = take_folder_ticket{ folders = f }
         let p = &f.pickers[at]
         begin_folder_ask{ picker = p, window, ticket, title, start }
+        p.files = files
         if host.offscreen or f.keep {
             p.kept = true
             f.kept = f.kept +% 1
@@ -161,7 +170,7 @@ namespace ui_sdl {
         let at = find_picker{ folders = host.folders.*, window } ifnull { return null }
         let p = &host.folders.pickers[at]
         if p.state != FolderState::asking or not p.kept { return null }
-        return FolderAsked{ title = p.title[..p.title_len], start = p.start[..p.start_len] }
+        return FolderAsked{ title = p.title[..p.title_len], start = p.start[..p.start_len], files = p.files }
     }
 
     // What the host counted: pickers opened, asks kept, asks refused as busy, asks refused, and
