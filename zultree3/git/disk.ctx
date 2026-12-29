@@ -4,12 +4,68 @@
 //   delete_tree     a folder with all in it, as far as it can: a link in it goes, never what it
 //                   points to
 //   find_obstacle   what is where a file is to be written, and would be lost
+//   join_path       a file's path in full, for std's calls to find just that file
 
-use std::{Fs, Proc, alloc, fs, heap, list, task}
+use std::{Fs, Os, Proc, alloc, fs, heap, list, target, task}
 
 namespace git {
     // Something at this path couldn't be deleted: another program has it open, most often.
     error left_behind
+
+    // `dir/path`, in `into` (emptied first). Windows reads some names as others, though a file can have
+    // them: without the dots and blanks at their ends, or as a device (`nul`). A path with one is
+    // written the way that is taken as it is, `\\?\C:\x`; `dir` must be absolute then.
+    fn join_path { dir: []u8, path: []u8, mut into: Text } -> ! {
+        list::clear{ list = &into }
+        let base = trim_separators{ path = dir }
+        let plain: []u8 = "\\\\?\\"
+        let odd = target::OS == Os::windows and (starts_with{ text = base, prefix = plain } or has_odd_name{ path })
+        if not odd { return try push_fmt{ &into, text = @fmt("{}/{}", base, path) } }
+        if not starts_with{ text = base, prefix = plain } {
+            if not fs::is_absolute{ path = base } or has_step{ path = base } { return bad_path }
+            _ = try add_text{ text = &into, bytes = plain }
+            // `//host/share` is `UNC\host\share` there.
+            let share = base[0] == '/' or base[0] == '\\'
+            if share { _ = try add_text{ text = &into, bytes = "UNC" } }
+            _ = try add_text{ text = &into, bytes = if share { base[1..] } else { base } }
+        } else { _ = try add_text{ text = &into, bytes = base } }
+        try push_fmt{ &into, text = @fmt("\\{}", path) }
+        for &c in list::items{ list = into } { if c == '/' { c = '\\' } }
+    }
+
+    fn is_step { name: []u8 } -> bool { return name == "." or name == ".." }
+
+    fn has_step { path: []u8 } -> bool {
+        let mut from: usize = 0
+        for i in 0..path.len + 1 {
+            if i < path.len and path[i] != '/' and path[i] != '\\' { continue }
+            if is_step{ name = path[from..i] } { return true }
+            from = i + 1
+        }
+        return false
+    }
+
+    // Whether a part of `path` is a name that Windows takes for another.
+    fn has_odd_name { path: []u8 } -> bool {
+        let mut from: usize = 0
+        for i in 0..path.len + 1 {
+            if i < path.len and path[i] != '/' and path[i] != '\\' { continue }
+            if is_odd_name{ name = path[from..i] } { return true }
+            from = i + 1
+        }
+        return false
+    }
+
+    fn is_odd_name { name: []u8 } -> bool {
+        if name.len == 0 or is_step{ name } { return false }
+        let last = name[name.len - 1]
+        if last == '.' or last == ' ' { return true }
+        let stem = trim_end{ text = name[..find_byte{ text = name, byte = '.' } ifnull name.len] }
+        for device in ["con", "prn", "aux", "nul", "conin$", "conout$"] { if stem.len == device.len and starts_with_any_case{ text = stem, prefix = device } { return true } }
+        if stem.len < 4 { return false }
+        for port in ["com", "lpt"] { if starts_with_any_case{ text = stem, prefix = port } and (stem.len == 4 and stem[3] is '0'..='9' or stem[3] == 0xC2) { return true } }
+        return false
+    }
 
     // Deletes what is at `path`, a folder with all in it. It can't be taken back.
     fn delete_path { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, path: []u8 } -> ! {
@@ -47,8 +103,7 @@ namespace git {
         let mut path = make_text{ heap }
         defer list::free{ list = &path }
         for e in entries {
-            list::clear{ list = &path }
-            try push_fmt{ into = &path, text = @fmt("{}/{}", dir, e.name) }
+            try join_path{ dir, path = e.name, into = &path }
             let own = list::items{ list = path }
             match e.kind {
                 directory => { if not try delete_tree{ &fs, heap, dir = own, &left } { all = false } }
@@ -76,8 +131,7 @@ namespace git {
         defer list::free{ list = &full }
         for i in 0..path.len + 1 {
             if i < path.len and path[i] != '/' { continue }
-            list::clear{ list = &full }
-            try push_fmt{ into = &full, text = @fmt("{}/{}", trim_separators{ path = dir }, path[..i]) }
+            try join_path{ dir, path = path[..i], into = &full }
             let own = list::items{ list = full }
             let kind = fs::get_kind{ &fs, path = own } iferr err{ error } {
                 if error is fs::not_found | fs::not_directory { return false }
@@ -93,6 +147,23 @@ namespace git {
         return false
     }
 
+    // The first folder on the way to `path` (from `dir`, with `/`) that is none, a file or a link: null
+    // where all are, or aren't there.
+    fn find_detour { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, path: []u8 } -> !?usize {
+        let mut full = make_text{ heap }
+        defer list::free{ list = &full }
+        for c at i in path {
+            if c != '/' { continue }
+            try join_path{ dir, path = path[..i], into = &full }
+            let kind = fs::get_kind{ &fs, path = list::items{ list = full } } iferr err{ error } {
+                if error is fs::not_found | fs::not_directory { return null }
+                return error
+            }
+            if kind != fs::Kind::directory { return i }
+        }
+        return null
+    }
+
     // Whether there is nothing in the folder `dir` but folders of the same sort.
     fn is_hollow { mut fs: Fs, heap: *mut heap::Heap, dir: []u8 } -> !bool {
         let entries = try fs::list_entries{ &fs, heap, realloc = heap::alloc, path = dir }
@@ -101,7 +172,7 @@ namespace git {
             if e.kind != fs::Kind::directory { return false }
             let mut path = make_text{ heap }
             defer list::free{ list = &path }
-            try push_fmt{ into = &path, text = @fmt("{}/{}", dir, e.name) }
+            try join_path{ dir, path = e.name, into = &path }
             if not try is_hollow{ &fs, heap, dir = list::items{ list = path } } { return false }
         }
         return true

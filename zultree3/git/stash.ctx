@@ -7,7 +7,7 @@
 // may have changed since the list was read. git drops by the place alone, so a drop looks the place
 // up, and then looks at which stash git says it dropped.
 
-use std::{Fs, Proc, fs, heap, list, map}
+use std::{Fs, Proc, heap, list, map}
 
 namespace git {
     // `untracked`: untracked files go with it. `keep_index`: what is staged is stashed and stays
@@ -15,11 +15,15 @@ namespace git {
     // `untracked`.
     struct StashOptions { message: []u8 = "", untracked: bool = false, keep_index: bool = false, paths: [][]u8 = [] }
 
-    // `nothing`: there was nothing to stash.
-    union Stashed { done{ oid: Oid }, nothing }
+    // `nothing`: there was nothing to stash. `not_cleared`: the stash is made and has it all, but some
+    // files couldn't be put back, as another program has them open: the words say which.
+    //
+    // Files in the way of those put back, that the stash wouldn't have, make it fail with would_lose.
+    union Stashed { done{ oid: Oid }, nothing, not_cleared{ oid: Oid } }
 
     fn create_stash { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, options: StashOptions } -> !Stashed {
         let heap = said.heap
+        try guard_stash{ &proc, &fs, &said, dir, options }
         let before = try ask_commit{ &proc, &fs, said, dir, name = "refs/stash" }
         let mut args = make_args{ heap }
         defer list::free{ list = &args }
@@ -46,10 +50,69 @@ namespace git {
         if code != 0 {
             // git reads any number of paths, and then gives them to another git as arguments: past a
             // command line's length it has made the stash and gone no further.
-            if options.paths.len == 0 or not says{ said, parts = ["too long"] } { return git_failed{ step = "stash the changes" } }
-            try clear_stashed{ &proc, &fs, &said, dir, oid = after, options }
+            if options.paths.len == 0 or not says{ said, parts = ["too long"] } { return Stashed::not_cleared{ oid = after } }
+            clear_stashed{ &proc, &fs, &said, dir, oid = after, options } iferr err{ error } {
+                if not (error is git_failed | locked) { return error }
+                return Stashed::not_cleared{ oid = after }
+            }
         }
         return Stashed::done{ oid = after }
+    }
+
+    // Fails where stashing would lose what the stash doesn't have: git puts the index and the files back
+    // to HEAD by a hard reset, and deletes the untracked files it has saved by their paths, through a
+    // junction too.
+    fn guard_stash { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, options: StashOptions } -> ! {
+        let heap = said.heap
+        if try ask_commit{ &proc, &fs, said, dir, name = "HEAD" } == null { return }
+        let mut asked = make_text{ heap }
+        defer list::free{ list = &asked }
+        try write_paths{ &proc, paths = options.paths, into = &asked }
+        let mut wanted = map::make([]u8, bool){ realloc = heap::alloc, heap }
+        defer map::free{ m = &wanted }
+        let mut paths = make_args{ heap }
+        defer list::free{ list = &paths }
+        let mut names = Fields{ text = list::items{ list = asked }, .. }
+        while true {
+            let span = next_field{ fields = &names } ifnull { break }
+            try map::put{ m = &wanted, key = cut{ text = names.text, span }, value = true }
+            try list::push{ list = &paths, item = cut{ text = names.text, span } }
+        }
+        let mut reach = make_reach{ heap }
+        defer free_reach{ &reach }
+        try reach_tree{ &proc, &fs, said, dir, target = "HEAD", &reach }
+        try reach_disk{ &proc, &fs, said, dir, &reach }
+        if options.paths.len > 0 {
+            let all = list::items{ list = reach.all }
+            let mut kept: usize = 0
+            for i in 0..all.len {
+                if not is_wanted{ wanted, path = view{ text = reach.text, span = all[i].path } } { continue }
+                all[kept] = all[i]
+                kept = kept + 1
+            }
+            reach.all.len = kept
+        }
+        if options.untracked and is_windows{ &proc } {
+            // To be deleted: only the links on the way to them count.
+            let from = reach.text.len
+            let args: [_][]u8 = ["ls-files", "--others", "--exclude-standard", "-z"]
+            if options.paths.len == 0 {
+                if try ask{ &proc, &fs, said, dir, call = Call{ args = args[..], .. }, out = &reach.text } != 0 { return git_failed{ step = "list the untracked files" } }
+            } else { try list_files{ &proc, &fs, said, dir, args = args[..], paths = list::items{ list = paths }, folds = false, into = &reach.text } }
+            let mut fields = Fields{ text = list::items{ list = reach.text }, at = from }
+            while true {
+                let path = next_field{ &fields } ifnull { break }
+                try list::push{ list = &reach.all, item = Reached{ path, writes = false, known = false, link = false, module = false, target = null } }
+            }
+        }
+        _ = try guard_files{ &proc, &fs, &said, dir, reach, keeper = if options.untracked { Keeper::stash } else { Keeper::nobody }, prefix = "" }
+    }
+
+    // Whether `path`, or a folder it is in, is among `wanted`.
+    fn is_wanted { wanted: map::Map([]u8, bool, heap::Heap), path: []u8 } -> bool {
+        if map::has{ m = wanted, key = path } { return true }
+        for c at i in path { if c == '/' and map::has{ m = wanted, key = path[..i] } { return true } }
+        return false
     }
 
     // Takes the changes of `options.paths` out of the index and the files, now that the stash `oid`
@@ -79,9 +142,16 @@ namespace git {
         if not (r is done) { return git_failed{ step = "take the stashed changes out" } }
     }
 
-    // An Away for clear_stashed: `top` is where a path from the top folder begins in one in full.
+    // An Away for clear_stashed: `top` is where a path from the top folder begins in one in full, unless
+    // join_path has written that the longer way.
     fn delete_saved { heap: *mut heap::Heap, saved: map::Map([]u8, bool, heap::Heap), top: usize, mut proc: Proc, mut fs: Fs, path: []u8 } -> bool {
-        return not map::has{ m = saved, key = path[top..] } or delete_for_good{ heap, &proc, &fs, path }
+        let mut own = make_text{ heap }
+        defer list::free{ list = &own }
+        _ = add_text{ text = &own, bytes = path } iferr { return false }
+        let text = list::items{ list = own }
+        if is_windows{ &proc } { for &c in text { if c == '\\' { c = '/' } } }
+        let from = if starts_with{ text, prefix = "//?/UNC/" } { top + 6 } else if starts_with{ text, prefix = "//?/" } { top + 4 } else { top }
+        return not map::has{ m = saved, key = text[from..] } or delete_for_good{ heap, &proc, &fs, path }
     }
 
     // The place in the list of the stash `oid`, and git's text for it, added to `text`; null when it
@@ -104,7 +174,8 @@ namespace git {
 
     // `gone`: the stash isn't in the list any more. `index_conflicts`: what it had staged doesn't
     // fit what is staged now; without `index` it may still apply. After either, nothing is done.
-    union StashApplied { applied{ how: Merged }, gone, index_conflicts }
+    // `not_dropped`, of a pop: it is applied, and couldn't be dropped, so it is in the list still.
+    union StashApplied { applied{ how: Merged }, gone, index_conflicts, not_dropped }
 
     // Brings back the changes of the stash `oid`, which stays; `index` stages again what was staged.
     fn apply_stash { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, oid: Oid, index: bool } -> !StashApplied {
@@ -116,6 +187,13 @@ namespace git {
         let mut hex: [HEX_MOST]u8
         let name = format_oid{ oid, into = hex[..] }
         if try finds_untracked{ &proc, &fs, &said, dir, name } { return StashApplied::applied{ how = Merged::would_overwrite } }
+        let mut reach = make_reach{ heap = said.heap }
+        defer free_reach{ &reach }
+        let mut base = make_text{ heap = said.heap }
+        defer list::free{ list = &base }
+        try push_fmt{ into = &base, text = @fmt("{}^1", name) }
+        try reach_raw{ &proc, &fs, said, dir, args = ["diff-tree", "-r", "--raw", "-z", "--no-renames", "--abbrev=64", "--ignore-submodules=none", list::items{ list = base }, name, "--"], sort = RawSort::done, &reach }
+        if not try guard_files{ &proc, &fs, &said, dir, reach, keeper = Keeper::git, prefix = "" } { return StashApplied::applied{ how = Merged::would_overwrite } }
         let mut args = make_args{ heap = said.heap }
         defer list::free{ list = &args }
         try add_args{ &args, more = ["stash", "apply", "--quiet"] }
@@ -130,8 +208,9 @@ namespace git {
         return git_failed{ step = "apply the stash" }
     }
 
-    // Whether a file is on disk where the stash `name` has an untracked one: git finds that out only
-    // once it has brought the tracked ones back. The Said's words are then such files, a line each.
+    // Whether something is on disk where the stash `name` has an untracked file, or where one of its
+    // folders goes: git finds that out only once it has brought the tracked ones back. The Said's words are
+    // then what is in the way, a line each.
     fn finds_untracked { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8 } -> !bool {
         let heap = said.heap
         let mut third = make_text{ heap }
@@ -149,12 +228,16 @@ namespace git {
         let mut fields = Fields{ text = list::items{ list = names }, .. }
         while true {
             let path = next_field{ &fields } ifnull { break }
-            try join_path{ dir, path = cut{ text = fields.text, span = path }, into = &full }
-            _ = fs::get_kind{ &fs, path = list::items{ list = full } } iferr err{ error } {
-                if error is fs::not_found | fs::not_directory { continue }
-                return error
+            let own = cut{ text = fields.text, span = path }
+            if let end = try find_detour{ &fs, heap, dir, path = own } {
+                // Once for all that goes there.
+                let last = trim_end{ text = list::items{ list = found } }
+                if not ends_with{ text = last, suffix = own[..end] } { try push_fmt{ into = &found, text = @fmt("{}\n", own[..end]) } }
+                continue
             }
-            try push_fmt{ into = &found, text = @fmt("{}\n", cut{ text = fields.text, span = path }) }
+            try join_path{ dir, path = own, into = &full }
+            if try look_at{ &fs, path = list::items{ list = full } } == null { continue }
+            try push_fmt{ into = &found, text = @fmt("{}\n", own) }
         }
         if found.len == 0 { return false }
         try say{ &said, words = list::items{ list = found } }
@@ -164,7 +247,11 @@ namespace git {
     // apply_stash, and the stash dropped if it applied with no conflict.
     fn pop_stash { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, oid: Oid, index: bool } -> !StashApplied {
         let applied = try apply_stash{ &proc, &fs, &said, dir, oid, index }
-        if applied is applied{ how } { if how is done { _ = try drop_stash{ &proc, &fs, &said, dir, oid } } }
+        if not (applied is applied{ how == Merged::done }) { return applied }
+        _ = drop_stash{ &proc, &fs, &said, dir, oid } iferr err{ error } {
+            if not (error is git_failed | locked | bad_output) { return error }
+            return StashApplied::not_dropped
+        }
         return applied
     }
 
@@ -215,7 +302,8 @@ namespace git {
     }
 
     // Gives the stash `oid` another message: false when it isn't there any more. git can only store
-    // it again, so it becomes the first of the list.
+    // it again, so it becomes the first of the list. It is in the list all the while: one that is
+    // stopped half way may leave it there twice, or a copy of it.
     fn rename_stash { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, oid: Oid, message: []u8 } -> !bool {
         let mut text = make_text{ heap = said.heap }
         defer list::free{ list = &text }
@@ -230,23 +318,64 @@ namespace git {
         }
         _ = try add_text{ text = &new, bytes = message }
         let label = list::items{ list = new }
-        if place.index > 0 {
-            // Stored first and dropped after, so that it is in the list all the while.
-            try store_stash{ &proc, &fs, &said, dir, oid, message = label }
-            // The old one is one further down now, unless the list has changed; then both stay.
-            let again = place.index + 1
-            let mut name = make_text{ heap = said.heap }
-            defer list::free{ list = &name }
-            try push_fmt{ into = &name, text = @fmt("stash@{{{}}}", again) }
-            if try ask_commit{ &proc, &fs, said, dir, name = list::items{ list = name } } == oid { _ = try drop_at{ &proc, &fs, &said, dir, index = again, oid } }
-            return true
-        }
-        // git stores nothing when the first is that commit already, so this one is dropped first.
-        if not try drop_at{ &proc, &fs, &said, dir, index = 0, oid } { return git_failed{ step = "rename the stash" } }
-        store_stash{ &proc, &fs, &said, dir, oid, message = label } iferr {
-            try store_stash{ &proc, &fs, &said, dir, oid, message = old }
-            return git_failed{ step = "rename the stash" }
+        // git stores nothing when the first of the list is that commit already: a copy goes before it.
+        let copy: ?Oid = if place.index == 0 { try copy_stash{ &proc, &fs, &said, dir, oid, message = label } } else { null }
+        if let other = copy { try store_stash{ &proc, &fs, &said, dir, oid = other, message = label } }
+        try store_stash{ &proc, &fs, &said, dir, oid, message = label }
+        // The older ones, each found by its commit; one that another program has dropped is no matter.
+        if let other = copy { _ = try drop_stash{ &proc, &fs, &said, dir, oid = other } }
+        for _ in 0..DROP_TRIES {
+            let mut again = make_text{ heap = said.heap }
+            defer list::free{ list = &again }
+            let old_place = try find_older{ &proc, &fs, said, dir, oid, text = &again } ifnull { return true }
+            if try drop_at{ &proc, &fs, &said, dir, index = old_place, oid } { return true }
         }
         return true
+    }
+
+    // The place of the stash `oid` after its first; null when it is there once.
+    fn find_older { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, oid: Oid, mut text: Text } -> !?usize {
+        if try ask{ &proc, &fs, said, dir, call = Call{ args = ["stash", "list", "-z", "--format=%H"], .. }, out = &text } != 0 { return git_failed{ step = "list the stashes" } }
+        let mut fields = Fields{ text = list::items{ list = text }, .. }
+        let mut index: usize = 0
+        let mut seen = false
+        while true {
+            let hash = next_field{ &fields } ifnull { return null }
+            if read_oid{ text = cut{ text = fields.text, span = hash } } == oid {
+                if seen { return index }
+                seen = true
+            }
+            index = index + 1
+        }
+        return null
+    }
+
+    // A commit with what the stash `oid` has, and another hash.
+    fn copy_stash { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, oid: Oid, message: []u8 } -> !Oid {
+        let heap = said.heap
+        let step: strlit = "rename the stash"
+        let mut hex: [HEX_MOST]u8
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+        if try ask{ &proc, &fs, said, dir, call = Call{ args = ["log", "-1", "--no-walk", "--format=%T %P", format_oid{ oid, into = hex[..] }, "--"], .. }, &out } != 0 { return git_failed{ step } }
+        let words = trim_end{ text = list::items{ list = out } }
+        let space = find_byte{ text = words, byte = ' ' } ifnull { return bad_output{ step } }
+        let mut args = make_args{ heap }
+        defer list::free{ list = &args }
+        try add_args{ &args, more = ["commit-tree", words[..space]] }
+        let mut at = space + 1
+        while at < words.len {
+            let len = find_byte{ text = words[at..], byte = ' ' } ifnull (words.len - at)
+            try add_args{ &args, more = ["-p", words[at..at + len]] }
+            at = at + len + 1
+        }
+        let mut stdin = make_text{ heap }
+        defer list::free{ list = &stdin }
+        let mut own: [HEX_MOST]u8
+        try push_fmt{ into = &stdin, text = @fmt("{}\n\nA copy of {}\n", message, format_oid{ oid, into = own[..] }) }
+        let mut made = make_text{ heap }
+        defer list::free{ list = &made }
+        if try act{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, stdin = list::items{ list = stdin }, .. }, out = &made } != 0 { return git_failed{ step } }
+        return read_oid{ text = trim_end{ text = list::items{ list = made } } } ifnull { return bad_output{ step } }
     }
 }

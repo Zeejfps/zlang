@@ -39,6 +39,8 @@ namespace git {
         }
         let result = clone_into{ &proc, &fs, &said, url, folder, options, &made, tell }
         if result is ok{ value } { if value is done { return value } }
+        // Not while git still writes there.
+        settle{ &proc, &fs, &threads, &said, dir = "" }
         // A thread is no part of the task, so its files can still be reached.
         let mut clearing: thread::Handle(bool)
         thread::spawn{ &threads, handle = &clearing, run = clear_made{ &fs, heap, made, folder, _ } } iferr {
@@ -156,11 +158,23 @@ namespace git {
 
     // Makes a repository in the folder `path`, in full, which is made if it isn't there; files in it
     // stay, untracked. `branch` is its first, empty for the user's own choice. False if there is one
-    // already, which is left as it is.
+    // already, which is left as it is. One that fails or is stopped goes again.
     fn init { mut proc: Proc, mut fs: Fs, mut said: Said, path: []u8, branch: []u8 } -> !bool {
         try check_full_path{ path }
         if branch.len > 0 { try check_branch_name{ name = branch } }
         let folder = trim_separators{ path }
+        forget_undos{ &said }
+        try note_folders{ &fs, &said, folder }
+        let result = init_in{ &proc, &fs, &said, folder, branch }
+        if result is ok{ value } {
+            forget_undos{ &said }
+            return value
+        }
+        undo_noted{ &proc, &fs, &said } iferr {}
+        return try result
+    }
+
+    fn init_in { mut proc: Proc, mut fs: Fs, mut said: Said, folder: []u8, branch: []u8 } -> !bool {
         let mut made = Made{ text = make_text{ heap = said.heap }, folders = list::new(Span){ realloc = heap::alloc, heap = said.heap }, filled = false }
         defer {
             list::free{ list = &made.text }
@@ -168,6 +182,10 @@ namespace git {
         }
         _ = try make_folders{ &fs, folder, &made }
         if try has_note{ &fs, heap = said.heap, git_dir = folder, name = ".git" } { return false }
+        let mut own = make_text{ heap = said.heap }
+        defer list::free{ list = &own }
+        try join_path{ dir = folder, path = ".git", into = &own }
+        try note_undo{ &said, undo = Undo::folder{ stays = false }, dir = "", path = list::items{ list = own } }
         if branch.len > 0 {
             try act_well{ &proc, &fs, &said, dir = folder, doing = "make the repository", call = Call{ args = ["init", "--quiet", "--initial-branch", branch], .. } }
         } else {

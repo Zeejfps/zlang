@@ -24,7 +24,7 @@ namespace work {
 
     // `no_git`: there is no git on PATH. `locked`: another git has the lock file whose path is in the
     // `lock` beside this (Action::remove_lock). `bad_name`: a name or a path git would take for
-    // something else. `stopped`: it was cancelled.
+    // something else, or one that a tag and a branch both have. `stopped`: it was cancelled.
     union Fault { git_failed, no_git, locked, needs_sign_in{ why: git::SignIn }, bad_name, stopped, other }
 
     fn free_failure { mut failure: Failure } {
@@ -60,7 +60,7 @@ namespace work {
                 out.fault = Fault::needs_sign_in{ why }
                 return out
             }
-            git::bad_name | git::bad_path => { out.fault = Fault::bad_name }
+            git::bad_name | git::bad_path | git::ambiguous_name => { out.fault = Fault::bad_name }
             std::proc::not_found => { out.fault = Fault::no_git }
             std::task::cancelled => { out.fault = Fault::stopped }
             else => {}
@@ -216,13 +216,20 @@ namespace work {
 
     // ---- the rest
 
-    // `message` is what git has prepared for the merge's commit.
+    // `message` is what git has prepared for the merge's commit. `operation.aside`, once it says that
+    // changes left aside were put in the list of stashes, stays: tell the user once for each stash. While
+    // an action runs one that is `left` may be that action's.
     struct Ongoing { operation: git::Operation, message: ?git::Span }
 
     fn free_ongoing { mut ongoing: Ongoing } { git::free_operation{ operation = &ongoing.operation } }
 
+    // Only the read that puts them there finds them.
+    fn carry_aside { from: *Ongoing, mut into: Ongoing } {
+        if from.operation.aside is kept and into.operation.aside is none { into.operation.aside = from.operation.aside }
+    }
+
     fn is_same_ongoing { a: *Ongoing, b: *Ongoing } -> bool {
-        return is_same_text{ a = a.operation.text, b = b.operation.text } and a.operation.doing == b.operation.doing and a.operation.conflicts == b.operation.conflicts and a.message == b.message
+        return is_same_text{ a = a.operation.text, b = b.operation.text } and a.operation.doing == b.operation.doing and a.operation.conflicts == b.operation.conflicts and a.operation.aside == b.operation.aside and a.message == b.message
     }
 
     // Who git commits as there by its own settings, and the URL of its remote `origin`, or its first;

@@ -19,22 +19,72 @@ namespace git {
 
     // `done`: it is there; `warned` when a hook or a submodule failed after that, and the words say
     // which. `not_empty`: there is something at the path. `branch_exists`: there is a branch of the
-    // new one's name. `in_worktree`: the branch is checked out at `path`.
+    // new one's name. `in_worktree`: the branch is checked out at `path`. After any end but `done` the
+    // folder, the branch and what git knows of them are as they were; one that was stopped settle
+    // undoes.
     union WorktreeAdded { done{ warned: bool }, not_empty, branch_exists, in_worktree{ path: Span } }
 
     fn add_worktree { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, options: WorktreeOptions, tell: &fn{ progress: Progress } } -> !WorktreeAdded {
         try check_full_path{ path }
-        try check_rev{ rev = options.start }
+        try check_exact{ &proc, &fs, said, dir, name = options.start }
+        if options.branch.len > 0 {
+            try check_branch_name{ name = options.branch }
+            if try has_twin{ &proc, &fs, said, dir, prefix = "refs/heads/", name = options.branch } { return WorktreeAdded::branch_exists }
+        }
         let folder = trim_separators{ path }
+        try note_worktree{ &proc, &fs, &said, dir, folder, options }
+        let result = make_worktree{ &proc, &fs, &said, dir, folder, options, tell }
+        if result is ok{ value } {
+            if value is done {
+                forget_undos{ &said }
+                return value
+            }
+        }
+        undo_noted{ &proc, &fs, &said } iferr {}
+        return try result
+    }
+
+    // Notes what adding a worktree is about to make, and nothing that is there already.
+    fn note_worktree { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, folder: []u8, options: WorktreeOptions } -> ! {
+        forget_undos{ &said }
+        if options.branch.len > 0 and not try has_branch{ &proc, &fs, said, dir, name = options.branch } {
+            if let at = try ask_commit{ &proc, &fs, said, dir, name = options.start } { try note_undo{ &said, undo = Undo::branch{ at }, dir, path = options.branch } }
+        }
+        try note_folders{ &fs, &said, folder }
+        // Its own line in git's list goes before its folder's.
+        if try find_registered{ &proc, &fs, said, dir, path = folder } == null { try note_undo{ &said, undo = Undo::worktree, dir, path = folder } }
+    }
+
+    // Notes `folder`, and those on the way to it, as far as they aren't there. One that is there with
+    // something in it is let be.
+    fn note_folders { mut fs: Fs, mut said: Said, folder: []u8 } -> ! {
+        for i in 1..folder.len {
+            if folder[i] != '/' and folder[i] != '\\' { continue }
+            let own = folder[..i]
+            // A drive (`C:`), a share's parts, or two separators together.
+            if own[i - 1] == ':' or own[i - 1] == '/' or own[i - 1] == '\\' { continue }
+            if try look_at{ &fs, path = own } == null { try note_undo{ &said, undo = Undo::empty, dir = "", path = own } }
+        }
+        let kind = try look_at{ &fs, path = folder } ifnull {
+            try note_undo{ &said, undo = Undo::folder{ stays = false }, dir = "", path = folder }
+            return
+        }
+        if kind != fs::Kind::directory { return }
+        let entries = try fs::list_entries{ &fs, heap = said.heap, realloc = heap::alloc, path = folder }
+        let empty = entries.len == 0
+        fs::free_entries{ heap = said.heap, realloc = heap::alloc, entries }
+        if empty { try note_undo{ &said, undo = Undo::folder{ stays = true }, dir = "", path = folder } }
+    }
+
+    fn make_worktree { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, folder: []u8, options: WorktreeOptions, tell: &fn{ progress: Progress } } -> !WorktreeAdded {
         let mut args = make_args{ heap = said.heap }
         defer list::free{ list = &args }
         try add_args{ &args, more = ["worktree", "add", "--no-guess-remote"] }
         if options.force { try list::push{ list = &args, item = "--force" } }
-        if options.branch.len > 0 {
-            try check_branch_name{ name = options.branch }
-            try add_args{ &args, more = ["--no-track", "-b", options.branch] }
-        }
-        try add_args{ &args, more = ["--", folder, options.start] }
+        // git checks a branch out only by its short name.
+        let mut start = options.start
+        if options.branch.len > 0 { try add_args{ &args, more = ["--no-track", "-b", options.branch] } } else if starts_with{ text = start, prefix = "refs/heads/" } { start = start["refs/heads/".len..] }
+        try add_args{ &args, more = ["--", folder, start] }
         let mut out = make_text{ heap = said.heap }
         defer list::free{ list = &out }
         let mut warned = false
@@ -84,11 +134,13 @@ namespace git {
     //
     //   `not_one`          git has no worktree at that path, or it is the main one
     //   `locked`           unlock it first
-    //   `changed`          files in it are changed or untracked, and would be lost: `force`
+    //   `changed`          files in it are changed or untracked, and would be lost: `force`. Ignored ones
+    //                      go without a word: list_ignored says which there are (losses.ctx)
     //   `has_submodules`   git removes one with submodules only by `force`
     union WorktreeRemoved { done, left{ path: Span }, not_one, locked, changed, has_submodules }
 
-    // Removes the worktree at `path`; its branch stays.
+    // Removes the worktree at `path`; its branch stays. One on no branch, at a commit that no branch or
+    // tag has, fails with would_lose, that commit in the losses, by `force` too.
     //
     // On Windows git deletes through a junction, and empties the folder it points to, so every link
     // in the worktree that git doesn't track goes first, as a link. git also gives up its delete at
@@ -112,10 +164,12 @@ namespace git {
                 if not force {
                     let mut out = make_text{ heap }
                     defer list::free{ list = &out }
-                    try run{ &proc, &fs, &said, dir = folder, doing = "look for changes in the worktree", call = Call{ args = ["status", "--porcelain", "-z", "--ignore-submodules=none"], .. }, &out }
+                    try run{ &proc, &fs, &said, dir = folder, doing = "look for changes in the worktree", call = Call{ args = ["status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none"], .. }, &out }
                     if out.len > 0 { return WorktreeRemoved::changed }
                     if has_mode{ files = list::items{ list = tracked }, mode = "160000 " } { return WorktreeRemoved::has_submodules }
                 }
+                if let commit = try read_detached{ &fs, heap, dir = folder } { try guard_commit{ &proc, &fs, &said, dir, oid = commit, except = [] } }
+                if has_mode{ files = list::items{ list = tracked }, mode = "160000 " } { try guard_module_repos{ &proc, &fs, &said, dir = folder } }
                 if is_windows{ &proc } { try drop_links{ &fs, heap, top = folder, dir = folder, tracked = list::items{ list = tracked } } }
             }
         }
@@ -135,6 +189,26 @@ namespace git {
         if fs::get_kind{ &fs, path = folder } is err or try delete_tree{ &fs, heap, dir = folder, &left } { return WorktreeRemoved::done }
         try say{ &said, words = list::items{ list = left } }
         return WorktreeRemoved::left{ path = Span{ at = 0, len = left.len } }
+    }
+
+    // Fails where a submodule of the worktree at `dir` has commits that no remote's branch has: its
+    // repository is that worktree's own, and goes with it, branches and all.
+    fn guard_module_repos { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8 } -> ! {
+        let mut modules = try find_modules{ &proc, &fs, said, dir, paths = [] }
+        defer free_modules{ &modules }
+        let mut losses = make_losses{ heap = said.heap }
+        defer free_losses{ &losses }
+        for m in list::items{ list = modules.all } {
+            let path = view{ text = modules.text, span = m.path }
+            let mut full = make_text{ heap = said.heap }
+            defer list::free{ list = &full }
+            try join_path{ dir, path, into = &full }
+            let mut out = make_text{ heap = said.heap }
+            defer list::free{ list = &out }
+            let own = try ask_line{ &proc, &fs, said, dir = list::items{ list = full }, args = ["rev-list", "--max-count=1", "--branches", "--tags", "HEAD", "--not", "--remotes"], into = &out }
+            if let commit = read_oid{ text = view{ text = out, span = own } } { try add_loss{ &losses, kind = LossKind::submodule, name = path, commit } }
+        }
+        try refuse_losses{ &said, losses }
     }
 
     // Whether `git ls-files --stage -z`'s `files` have one of `mode`.
@@ -174,8 +248,22 @@ namespace git {
         return false
     }
 
-    // Makes git forget the worktrees whose folders are gone, but for locked ones.
+    // Makes git forget the worktrees whose folders are gone, but for locked ones. Fails with would_lose
+    // where one was on no branch, at a commit that no branch or tag has: only git's own note of that
+    // worktree names it.
     fn prune_worktrees { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8 } -> ! {
+        let mut trees = make_worktrees{ heap = said.heap }
+        defer free_worktrees{ worktrees = &trees }
+        try read_worktrees{ &proc, &fs, &said, dir, worktrees = &trees }
+        let mut losses = make_losses{ heap = said.heap }
+        defer free_losses{ &losses }
+        for tree in list::items{ list = trees.all } {
+            let detached{ commit } = tree.checkout else { continue }
+            if tree.prunable == null or tree.locked != null or try is_held{ &proc, &fs, said, dir, oid = commit, except = [] } { continue }
+            let mut hex: [HEX_MOST]u8
+            try add_loss{ &losses, kind = LossKind::commit, name = format_oid{ oid = commit, into = hex[..] }, commit }
+        }
+        try refuse_losses{ &said, losses }
         try act_well{ &proc, &fs, &said, dir, doing = "prune the worktrees", call = Call{ args = ["worktree", "prune"], .. } }
     }
 

@@ -8,8 +8,8 @@
 //
 // Left out, as they are written without anything having changed that is shown: lock files, objects,
 // logs (but the stashes'), FETCH_HEAD, ORIG_HEAD, and what a submodule's or a nested repository's git
-// folder has but for where its HEAD is. The index is in: this package's reads never write it
-// (jobs.ctx, make_read_env), or each would set off the next.
+// folder has but for where its HEAD is. The index is in: reads never write it, or each would set off
+// the next (git::READ_CONFIG).
 
 use std::ascii
 
@@ -83,7 +83,7 @@ namespace work {
         if path == "index" { note{ &changes, sort = Sort::index, at } }
         if path == "config.worktree" { note{ &changes, sort = Sort::config, at } }
         if path == "info/sparse-checkout" { note{ &changes, sort = Sort::files, at } }
-        for name in ["MERGE_HEAD", "MERGE_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer"] {
+        for name in ["MERGE_HEAD", "MERGE_MSG", "MERGE_AUTOSTASH", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer"] {
             if is_at_or_below{ path, folder = name } { note{ &changes, sort = Sort::operation, at } }
         }
     }

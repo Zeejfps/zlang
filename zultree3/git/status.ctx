@@ -32,6 +32,8 @@ namespace git {
     // The mode of a submodule's entry (160000), and of a symbolic link (120000).
     const MODE_SUBMODULE: u32 = 0xE000
     const MODE_LINK: u32 = 0xA000
+    // A plain file's (100644): not one that can be run (100755).
+    const MODE_FILE: u32 = 0x81A4
 
     fn is_submodule { file: File } -> bool {
         return file.old_mode == MODE_SUBMODULE or file.new_mode == MODE_SUBMODULE
@@ -259,8 +261,7 @@ namespace git {
         let mut path = make_text{ heap = said.heap }
         defer list::free{ list = &path }
         for &file in unstaged[tracked..] {
-            list::clear{ list = &path }
-            try push_fmt{ into = &path, text = @fmt("{}/{}", trim_separators{ path = dir }, cut{ text, span = file.path }) }
+            try join_path{ dir, path = cut{ text, span = file.path }, into = &path }
             file.lines = try count_file{ &fs, path = list::items{ list = path } }
         }
     }

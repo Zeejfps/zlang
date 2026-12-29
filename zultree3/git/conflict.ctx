@@ -53,13 +53,13 @@ namespace git {
         defer list::free{ list = &own }
         let name = try make_git_path{ &proc, path, into = &own }
         let sides = try find_sides{ &proc, &fs, &said, dir, path = name } ifnull { return Resolved::not_conflicted }
-        return try settle{ &proc, &fs, &said, dir, path = name, version = if side == Side::us { sides.ours } else { sides.theirs } }
+        return try put_version{ &proc, &fs, &said, dir, path = name, version = if side == Side::us { sides.ours } else { sides.theirs }, side }
     }
 
-    // Makes `version` the file at `path`, in the index and on disk.
-    fn settle { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, version: ?Version } -> !Resolved {
+    // Makes `version`, which is `side`'s, the file at `path`: on disk first, and then in the index, so that
+    // it is in conflict still where the file couldn't be written.
+    fn put_version { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, version: ?Version, side: Side } -> !Resolved {
         let heap = said.heap
-        let step: strlit = "resolve the conflict"
         let mut at = make_text{ heap }
         defer list::free{ list = &at }
         let on_disk = version != null and version.mode != MODE_SUBMODULE
@@ -67,20 +67,21 @@ namespace git {
             try say{ &said, words = list::items{ list = at } }
             return Resolved::in_the_way{ path = Span{ at = 0, len = at.len } }
         }
+        if version == null { try remove_file{ &fs, heap, dir, path } }
+        if on_disk { try write_files{ &proc, &fs, &said, dir, paths = [path], stage = if side == Side::us { "--stage=2" } else { "--stage=3" } } }
+        try enter{ &proc, &fs, &said, dir, path, version }
+        return Resolved::done
+    }
+
+    // Puts `version`, or nothing, in the index for the conflicted file at `path`.
+    fn enter { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, version: ?Version } -> ! {
         let width = try ask_width{ &proc, &fs, said, dir }
-        let mut entry = make_text{ heap }
+        let mut entry = make_text{ heap = said.heap }
         defer list::free{ list = &entry }
         try push_entry{ into = &entry, version = null, width, path }
         if version != null { try push_entry{ into = &entry, version, width, path } }
-        try act_well{ &proc, &fs, &said, dir, doing = step, call = Call{ args = ["update-index", "--replace", "-z", "--index-info"], stdin = list::items{ list = entry }, .. } }
-        if version == null { try remove_file{ &fs, heap, dir, path } }
-        if not on_disk { return Resolved::done }
-        try clear_link{ &fs, heap, dir, path }
-        let mut input = make_text{ heap }
-        defer list::free{ list = &input }
-        try push_fmt{ into = &input, text = @fmt("{}\0", path) }
-        try act_well{ &proc, &fs, &said, dir, doing = step, call = Call{ args = ["checkout-index", "--force", "--index", "-z", "--stdin"], stdin = list::items{ list = input }, .. } }
-        return Resolved::done
+        try act_well{ &proc, &fs, &said, dir, doing = "resolve the conflict", call = Call{ args = ["update-index", "--replace", "-z", "--index-info"], stdin = list::items{ list = entry }, .. } }
+        if version != null { try refresh_index{ &proc, &fs, said, dir } }
     }
 
     // The most bytes of a side that take_both puts together.
@@ -94,8 +95,8 @@ namespace git {
         defer list::free{ list = &own }
         let name = try make_git_path{ &proc, path, into = &own }
         let sides = try find_sides{ &proc, &fs, &said, dir, path = name } ifnull { return Resolved::not_conflicted }
-        let ours = sides.ours ifnull { return try settle{ &proc, &fs, &said, dir, path = name, version = sides.theirs } }
-        let theirs = sides.theirs ifnull { return try settle{ &proc, &fs, &said, dir, path = name, version = ours } }
+        let ours = sides.ours ifnull { return try put_version{ &proc, &fs, &said, dir, path = name, version = sides.theirs, side = Side::them } }
+        let theirs = sides.theirs ifnull { return try put_version{ &proc, &fs, &said, dir, path = name, version = ours, side = Side::us } }
         for mode in [ours.mode, theirs.mode] { if mode == MODE_SUBMODULE or mode == MODE_LINK { return Resolved::no_text } }
         let mut bytes = make_text{ heap }
         defer list::free{ list = &bytes }
@@ -123,15 +124,41 @@ namespace git {
         let code = try act{ &proc, &fs, &said, dir, call = Call{ args = ["merge-file", "--union", "--object-id", format_oid{ oid = ours.oid, into = hexes[1][..] }, list::items{ list = base }, format_oid{ oid = theirs.oid, into = hexes[2][..] }], .. }, &out }
         if code == 0 {
             let oid = read_oid{ text = trim_end{ text = list::items{ list = out } } } ifnull { return bad_output{ step } }
-            return try settle{ &proc, &fs, &said, dir, path = name, version = Version{ mode = ours.mode, oid } }
+            // As git would write it, with the ends of lines and the filters the file has there.
+            let mut hex: [HEX_MOST]u8
+            let mut merged = make_text{ heap }
+            defer list::free{ list = &merged }
+            let mut place = make_text{ heap }
+            defer list::free{ list = &place }
+            try push_fmt{ into = &place, text = @fmt("--path={}", name) }
+            if try ask{ &proc, &fs, said, dir, call = Call{ args = ["cat-file", "--filters", list::items{ list = place }, format_oid{ oid, into = hex[..] }], .. }, out = &merged } != 0 { return git_failed{ step } }
+            if let blocked = try find_blocked{ &fs, &said, dir, path = name } { return blocked }
+            // For its mode, which a file written over keeps.
+            if ours.mode != MODE_FILE { try write_files{ &proc, &fs, &said, dir, paths = [name], stage = "--stage=2" } }
+            try write_bytes{ &proc, &fs, heap, dir, path = name, bytes = list::items{ list = merged } }
+            try enter{ &proc, &fs, &said, dir, path = name, version = Version{ mode = ours.mode, oid } }
+            return Resolved::done
         }
         // 129: a git before 2.43 has no --object-id. The markers it wrote say the same.
         if code != 129 { return git_failed{ step } }
-        return try join_on_disk{ &proc, &fs, &said, dir, path = name }
+        let mut sides_of = SideTexts{ ours = "", theirs = "", .. }
+        if versions.base is bytes{ span } { sides_of.base = view{ text = bytes, span } }
+        if versions.ours is bytes{ span } { sides_of.ours = view{ text = bytes, span } }
+        if versions.theirs is bytes{ span } { sides_of.theirs = view{ text = bytes, span } }
+        return try join_on_disk{ &proc, &fs, &said, dir, path = name, sides = sides_of }
+    }
+
+    // Whether something else is where the file at `path` goes: how that ends.
+    fn find_blocked { mut fs: Fs, mut said: Said, dir: []u8, path: []u8 } -> !?Resolved {
+        let mut at = make_text{ heap = said.heap }
+        defer list::free{ list = &at }
+        if not try find_obstacle{ &fs, heap = said.heap, dir, path, &at } { return null }
+        try say{ &said, words = list::items{ list = at } }
+        return Resolved::in_the_way{ path = Span{ at = 0, len = at.len } }
     }
 
     // take_both from the markers in the file on disk.
-    fn join_on_disk { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8 } -> !Resolved {
+    fn join_on_disk { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, sides: SideTexts } -> !Resolved {
         let heap = said.heap
         let mut bytes = make_text{ heap }
         defer list::free{ list = &bytes }
@@ -139,8 +166,8 @@ namespace git {
         let mut parts = list::new(FilePart){ realloc = heap::alloc, heap }
         defer list::free{ list = &parts }
         let text: []u8 = list::items{ list = bytes }
-        let count = try split_conflicts{ text, &parts }
-        if count == 0 { return Resolved::no_text }
+        let count = try split_by_sides{ text, sides, &parts }
+        if count == 0 or has_tangled{ parts = list::items{ list = parts } } { return Resolved::no_text }
         let mut choices = list::new(Pick){ realloc = heap::alloc, heap }
         defer list::free{ list = &choices }
         for _ in 0..count { try list::push{ list = &choices, item = Pick::ours_then_theirs } }
@@ -157,27 +184,27 @@ namespace git {
         defer list::free{ list = &own }
         let name = try make_git_path{ &proc, path, into = &own }
         if try find_sides{ &proc, &fs, &said, dir, path = name } == null { return Resolved::not_conflicted }
-        let mut at = make_text{ heap }
-        defer list::free{ list = &at }
-        if try find_obstacle{ &fs, heap, dir, path = name, &at } {
-            try say{ &said, words = list::items{ list = at } }
-            return Resolved::in_the_way{ path = Span{ at = 0, len = at.len } }
-        }
+        if let blocked = try find_blocked{ &fs, &said, dir, path = name } { return blocked }
+        try write_bytes{ &proc, &fs, heap, dir, path = name, bytes }
+        try stage{ &proc, &fs, &said, dir, paths = [name] }
+        return Resolved::done
+    }
+
+    // Writes `bytes` as the file at `path`, where nothing is in the way.
+    fn write_bytes { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, dir: []u8, path: []u8, bytes: []u8 } -> ! {
         // Not through a link: what it points to isn't this file.
-        try clear_link{ &fs, heap, dir, path = name }
+        try clear_link{ &fs, heap, dir, path }
         let mut full = make_text{ heap }
         defer list::free{ list = &full }
-        for c at i in name {
+        for c at i in path {
             if c != '/' { continue }
-            try join_path{ dir, path = name[..i], into = &full }
+            try join_path{ dir, path = path[..i], into = &full }
             fs::make_dir{ &fs, path = list::items{ list = full } } iferr err{ error } { if not (error is fs::exists) { return error } }
         }
-        try join_path{ dir, path = name, into = &full }
+        try join_path{ dir, path, into = &full }
         // An empty folder where the file goes.
         if fs::get_kind{ &fs, path = list::items{ list = full } } is ok{ value == fs::Kind::directory } { try delete_path{ &proc, &fs, heap, path = list::items{ list = full } } }
         _ = try fs::write_all{ &fs, path = list::items{ list = full }, bytes }
-        try stage{ &proc, &fs, &said, dir, paths = [name] }
-        return Resolved::done
     }
 
     // Stages the conflicted file as it is on disk; deleted, if it isn't there. Whether markers are

@@ -51,18 +51,6 @@ namespace change_tests {
     }
 
     #test
-    fn reads_settings_after_the_users { mut t: Test, mut proc: Proc, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
-        let mut keep = work::make_keep{ heap = &h }
-        let env = try work::make_read_env{ &proc, keep = &keep, env = ["A=1", "GIT_CONFIG_COUNT=2"] }
-        @require(&t, env.len == 4)
-        @expect(&t, env[1] == "GIT_CONFIG_COUNT=3")
-        @expect(&t, env[2] == "GIT_CONFIG_KEY_2=diff.autoRefreshIndex")
-        @expect(&t, env[3] == "GIT_CONFIG_VALUE_2=false")
-        work::free_keep{ keep = &keep }
-    }
-
-    #test
     fn gives_what_it_kept_back { mut t: Test, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let before = heap::count_live{ mem }

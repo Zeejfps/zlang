@@ -24,7 +24,7 @@ namespace trash {
     fn throw_away { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, path: []u8 } -> ! {
         if not fs::is_absolute{ path } { return refused }
         if target::OS == Os::windows {
-            try recycle{ &fs, heap, path }
+            if git::starts_with{ text = path, prefix = VERBATIM } { try recycle_odd{ &fs, heap, path } } else { try recycle{ &fs, heap, path } }
         } else if target::OS == Os::macos {
             try ask_finder{ &proc, &fs, heap, path }
         } else {
@@ -33,6 +33,53 @@ namespace trash {
     }
 
     // ---- Windows
+
+    // How a path starts that has a name in it which Windows reads as another (git::join_path).
+    const VERBATIM: []u8 = "\\\\?\\"
+
+    // A file whose name, or a folder's on the way, ends in a dot or a blank, or is a device's (`nul`). The
+    // shell would take `foo.` for `foo` and throw that away. So the file is given a plain name first, in
+    // the last folder on the way that has one, and is in the bin by that; or it is given its own back.
+    fn recycle_odd { mut fs: Fs, heap: *mut heap::Heap, path: []u8 } -> ! {
+        let mut place = git::make_text{ heap }
+        defer list::free{ list = &place }
+        for k in 1..10000 {
+            try write_plain{ path, k, into = &place }
+            let own: []u8 = list::items{ list = place }
+            if not (fs::get_kind{ &fs, path = own } is fs::not_found) { continue }
+            try fs::rename{ &fs, from = path, to = own }
+            recycle{ &fs, heap, path = own } iferr {
+                fs::rename{ &fs, from = own, to = path } iferr {}
+                return refused
+            }
+            return
+        }
+        return refused
+    }
+
+    // Where recycle_odd puts the file at `path`, a verbatim one, in `into` (emptied first): `foo~1`.
+    fn write_plain { path: []u8, k: i32, mut into: git::Text } -> ! {
+        list::clear{ list = &into }
+        let share: []u8 = "UNC\\"
+        let mut rest = path[VERBATIM.len..]
+        if git::starts_with{ text = rest, prefix = share } {
+            _ = try git::add_text{ text = &into, bytes = "\\\\" }
+            rest = rest[share.len..]
+        }
+        let mut from: usize = 0
+        let mut last: usize = 0
+        let mut plain = true
+        for c at i in rest {
+            if c != '\\' { continue }
+            if plain and git::is_odd_name{ name = rest[from..i] } { plain = false }
+            if plain { last = i + 1 }
+            from = i + 1
+        }
+        _ = try git::add_text{ text = &into, bytes = rest[..last] }
+        let mut name = rest[from..]
+        while name.len > 0 and (name[name.len - 1] == '.' or name[name.len - 1] == ' ') { name = name[..name.len - 1] }
+        try git::push_fmt{ &into, text = @fmt("{}~{}", if name.len > 0 { name } else { "file" }, k) }
+    }
 
     struct Guid { a: u32, b: u16, c: u16, d: [8]u8 }
 

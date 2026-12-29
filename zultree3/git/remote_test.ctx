@@ -36,9 +36,9 @@ namespace git_remote_tests {
         @expect(&t, not try git::add_remote{ &proc, &fs, said = &s.said, dir = s.dir, name = "fork", url = "https://example.com/c.git" })
         @expect(&t, git::add_remote{ &proc, &fs, said = &s.said, dir = s.dir, name = "x", url = "--upload-pack=calc" } is git::bad_name)
         @expect(&t, git::add_remote{ &proc, &fs, said = &s.said, dir = s.dir, name = "-f", url = "https://example.com/c.git" } is git::bad_name)
-        @expect(&t, not try git::edit_remote{ &proc, &fs, said = &s.said, dir = s.dir, name = "fork", new = "origin", url = "https://example.com/c.git" })
+        @expect(&t, try git::edit_remote{ &proc, &fs, said = &s.said, dir = s.dir, name = "fork", new = "origin", url = "https://example.com/c.git" } is exists)
         @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["remote", "get-url", "fork"] } == "https://example.com/a/b.git")
-        @expect(&t, try git::edit_remote{ &proc, &fs, said = &s.said, dir = s.dir, name = "origin", new = "base", url = "git@example.com:a/b.git" })
+        @expect(&t, try git::edit_remote{ &proc, &fs, said = &s.said, dir = s.dir, name = "origin", new = "base", url = "git@example.com:a/b.git" } is done)
         @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["remote", "get-url", "base"] } == "git@example.com:a/b.git")
         @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["rev-parse", "--abbrev-ref", "main@{u}"] } == "base/main")
         try git::remove_remote{ &proc, &fs, said = &s.said, dir = s.dir, name = "base" }
@@ -214,6 +214,20 @@ namespace git_remote_tests {
         let fresh = try scene::join{ heap = &h, a = s.root, b = "in/it" }
         @expect(&t, try git::init{ &proc, &fs, said = &s.said, path = fresh, branch = "trunk" })
         @expect(&t, not try git::init{ &proc, &fs, said = &s.said, path = fresh, branch = "other" })
+        // One git can't make (its settings are no settings) leaves nothing, and what was there.
+        let broken = try scene::join{ heap = &h, a = s.root, b = "broken/it" }
+        let env = s.said.env
+        let bad = try scene::join{ heap = &h, a = s.root, b = "bad.config" }
+        _ = try fs::write_all{ &fs, path = bad, bytes = "[init\n" }
+        let mut entries = git::make_args{ heap = &h }
+        try git::add_args{ args = &entries, more = env }
+        try git::set_env{ env = &entries, entry = try scene::concat{ heap = &h, a = "GIT_CONFIG_GLOBAL=", b = bad } }
+        s.said.env = list::items{ list = entries }
+        @expect(&t, git::init{ &proc, &fs, said = &s.said, path = broken, branch = "" } is git::git_failed)
+        @expect(&t, git::init{ &proc, &fs, said = &s.said, path = there, branch = "" } is git::git_failed)
+        s.said.env = env
+        @expect(&t, fs::get_kind{ &fs, path = try scene::join{ heap = &h, a = s.root, b = "broken" } } is fs::not_found)
+        @expect(&t, fs::get_kind{ &fs, path = there } is ok)
         @expect(&t, try scene::ask_in{ &proc, &fs, &t, &s, dir = fresh, args = ["symbolic-ref", "HEAD"] } == "refs/heads/trunk")
     }
 

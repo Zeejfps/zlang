@@ -84,7 +84,7 @@ namespace git {
             if s.state is conflicted { continue }
             let mut full = make_text{ heap }
             defer list::free{ list = &full }
-            try push_fmt{ into = &full, text = @fmt("{}/{}", trim_separators{ path = dir }, cut{ text, span = s.path }) }
+            try join_path{ dir, path = cut{ text, span = s.path }, into = &full }
             let folder = list::items{ list = full }
             let mut link = make_text{ heap }
             defer list::free{ list = &link }

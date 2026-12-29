@@ -69,9 +69,9 @@ namespace git_memory_tests {
         try scene::write{ &fs, &s, path = "new", bytes = "3\n" }
         let git_dir = try scene::join{ heap = &h, a = s.dir, b = ".git" }
         let nowhere = try scene::join{ heap = &h, a = s.root, b = "nowhere" }
+        let before = heap::count_live{ mem }
         let mut said = git::make_said{ heap = &h }
         said.env = s.said.env
-        let before = heap::count_live{ mem }
         try read_everything{ &proc, &fs, heap = &h, &said, dir = s.dir, git_dir }
         @expect(&t, git::read_operation{ &proc, &fs, &said, dir = nowhere, git_dir = nowhere } is err)
         @expect(&t, git::read_identity{ &proc, &fs, &said, dir = nowhere } is err)

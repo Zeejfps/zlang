@@ -13,8 +13,10 @@ namespace git {
     struct CommitOptions { amend: bool = false, empty: bool = false, skip_hooks: bool = false }
 
     // `nothing_staged`; `no_message`, of blanks alone; `conflicts`: files are still in conflict;
-    // `no_identity`: git knows no name or no email to commit as.
-    union Committed { done{ oid: Oid }, nothing_staged, no_message, conflicts, no_identity }
+    // `no_identity`: git knows no name or no email to commit as. `stash_conflicts`: the commit is made,
+    // and ended a merge, but the changes put aside for that are in conflict with it: they are in the
+    // files, and a stash too.
+    union Committed { done{ oid: Oid }, stash_conflicts{ oid: Oid }, nothing_staged, no_message, conflicts, no_identity }
 
     // Commits what is staged with `message`, whose lines are kept as they are, those that start
     // with `#` too. The commit's hooks run, and what they write is in the Said's words, when the
@@ -32,6 +34,7 @@ namespace git {
         let code = try act{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, stdin = message, literal = false, .. }, &out }
         if code == 0 {
             let oid = try ask_commit{ &proc, &fs, said, dir, name = "HEAD" } ifnull { return bad_output{ step = "commit" } }
+            if says{ said, parts = ["autostash resulted in conflicts"] } or find_text{ text = list::items{ list = out }, part = "autostash resulted in conflicts" } != null { return Committed::stash_conflicts{ oid } }
             return Committed::done{ oid }
         }
         if says{ said, parts = ["you have unmerged files"] } { return Committed::conflicts }

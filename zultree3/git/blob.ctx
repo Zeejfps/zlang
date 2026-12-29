@@ -28,7 +28,7 @@ namespace git {
         if place is disk {
             let mut full = make_text{ heap = said.heap }
             defer list::free{ list = &full }
-            try push_fmt{ into = &full, text = @fmt("{}/{}", trim_separators{ path = dir }, name) }
+            try join_path{ dir, path = name, into = &full }
             return try read_disk{ &fs, path = list::items{ list = full }, most, &into }
         }
         let places: [1]Place = [place]

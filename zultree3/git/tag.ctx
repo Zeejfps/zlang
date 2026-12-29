@@ -30,7 +30,7 @@ namespace git {
     }
 
     // Makes the tag `name` on the commit `oid`: annotated with `message`, or plain when that is
-    // empty. False if there is one already. Then it is pushed to each of `remotes`.
+    // empty. False if there is one already, or one the disk takes for it. Then it is pushed to each of `remotes`.
     fn create_tag { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, oid: Oid, message: []u8, remotes: [][]u8, mut ends: RemoteEnds, tell: &fn{ progress: Progress } } -> !bool {
         try check_branch_name{ name }
         try clear_ends{ &ends, remotes }
@@ -40,6 +40,7 @@ namespace git {
         defer list::free{ list = &out }
         let plain = trim{ text = message }.len == 0
         // A user whose tags are all signed would be asked for a plain one's message.
+        if try has_twin{ &proc, &fs, said, dir, prefix = "refs/tags/", name } { return false }
         let code = if plain {
             try act{ &proc, &fs, &said, dir, call = Call{ args = ["tag", "--no-sign", "--", name, at], .. }, &out }
         } else {
@@ -77,12 +78,19 @@ namespace git {
     }
 
     // Deletes the tag `name` here, then on each of `remotes`. False if there was none here; the
-    // remotes' go all the same.
+    // remotes' go all the same. Fails with would_lose, and nothing goes, where no branch and no other tag
+    // has the commit it names.
     fn delete_tag { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, remotes: [][]u8, mut ends: RemoteEnds, tell: &fn{ progress: Progress } } -> !bool {
         try check_branch_name{ name }
         try clear_ends{ &ends, remotes }
         let mut out = make_text{ heap = said.heap }
         defer list::free{ list = &out }
+        {
+            let mut own = make_text{ heap = said.heap }
+            defer list::free{ list = &own }
+            let ref = try write_ref{ prefix = "refs/tags/", name, into = &own }
+            if let commit = try ask_commit{ &proc, &fs, said, dir, name = ref } { try guard_commit{ &proc, &fs, &said, dir, oid = commit, except = [ref] } }
+        }
         let here = try act{ &proc, &fs, &said, dir, call = Call{ args = ["tag", "--delete", "--", name], .. }, &out } == 0
         if not here and not says{ said, parts = ["not found"] } { return git_failed{ step = "delete the tag" } }
         let mut full = make_text{ heap = said.heap }

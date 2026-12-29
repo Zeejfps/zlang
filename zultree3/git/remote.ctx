@@ -9,7 +9,7 @@
 // Each that talks to a remote tells its progress, and fails with needs_sign_in when it isn't let
 // in.
 
-use std::{Fs, Proc, list}
+use std::{Fs, Proc, heap, list, map}
 
 namespace git {
     // Refuses a URL git would take for an option, or that is none at all.
@@ -17,6 +17,11 @@ namespace git {
         if url.len == 0 or url[0] == '-' { return bad_name }
         for c in url { if c < ' ' or c == 127 { return bad_name } }
     }
+
+    // `exists`: there is a remote of the new name already. `several_urls`: the remote has more than one
+    // URL, which one can't take the place of: its config is the user's to edit. Nothing is changed after
+    // either.
+    union RemoteEdited { done, exists, several_urls }
 
     // Adds the remote `name`: false if there is one already. Nothing is fetched.
     fn add_remote { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, url: []u8 } -> !bool {
@@ -30,19 +35,56 @@ namespace git {
     }
 
     // Gives the remote `name` another name, its fetched branches with it, and another URL; one that
-    // is as it was is left. False, and nothing is changed, if there is one named `new` already.
-    fn edit_remote { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, new: []u8, url: []u8 } -> !bool {
+    // is as it was is left.
+    fn edit_remote { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, new: []u8, url: []u8 } -> !RemoteEdited {
         try check_remote_name{ name }
         try check_remote_name{ name = new }
         try check_url{ url }
-        let mut out = make_text{ heap = said.heap }
-        defer list::free{ list = &out }
-        if name != new and try act{ &proc, &fs, &said, dir, call = Call{ args = ["remote", "rename", "--", name, new], .. }, &out } != 0 {
-            if says{ said, parts = ["already exists"] } { return false }
-            return git_failed{ step = "rename the remote" }
+        let heap = said.heap
+        let mut key = make_text{ heap }
+        defer list::free{ list = &key }
+        try push_fmt{ into = &key, text = @fmt("remote.{}.url", name) }
+        let mut urls = make_text{ heap }
+        defer list::free{ list = &urls }
+        let code = try ask{ &proc, &fs, said, dir, call = Call{ args = ["config", "-z", "--get-all", list::items{ list = key }], .. }, out = &urls }
+        // 1: none is set.
+        if code > 1 { return git_failed{ step = "read the remote's URL" } }
+        let mut fields = Fields{ text = list::items{ list = urls }, .. }
+        let mut count: usize = 0
+        let mut same = false
+        while true {
+            let span = next_field{ &fields } ifnull { break }
+            count = count + 1
+            if cut{ text = fields.text, span } == url { same = true }
         }
-        try act_well{ &proc, &fs, &said, dir, doing = "set the remote's URL", call = Call{ args = ["remote", "set-url", "--", new, url], .. } }
-        return true
+        if count > 1 and not same { return RemoteEdited::several_urls }
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+        if name != new and try has_remote{ &proc, &fs, said, dir, name = new } { return RemoteEdited::exists }
+        // The URL first, as one that can't be written leaves nothing half done; and back if the name
+        // can't be changed.
+        if not same { try act_well{ &proc, &fs, &said, dir, doing = "set the remote's URL", call = Call{ args = ["remote", "set-url", "--", name, url], .. } } }
+        if name == new { return RemoteEdited::done }
+        if try act{ &proc, &fs, &said, dir, call = Call{ args = ["remote", "rename", "--", name, new], .. }, &out } == 0 { return RemoteEdited::done }
+        let taken = says{ said, parts = ["already exists"] }
+        if not same and count == 1 {
+            let mut aside = make_aside{ said }
+            defer free_said{ said = &aside }
+            let old = trim_nuls{ text = list::items{ list = urls } }
+            _ = act{ &proc, &fs, said = &aside, dir, call = Call{ args = ["remote", "set-url", "--", name, old], .. }, &out } iferr err{ error } { if not (error is locked) { return error } }
+        }
+        if taken { return RemoteEdited::exists }
+        return git_failed{ step = "rename the remote" }
+    }
+
+    fn has_remote { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, name: []u8 } -> !bool {
+        let mut names = make_text{ heap = said.heap }
+        defer list::free{ list = &names }
+        if try ask{ &proc, &fs, said, dir, call = Call{ args = ["remote"], .. }, out = &names } != 0 { return git_failed{ step = "list the remotes" } }
+        let lines: []u8 = list::items{ list = names }
+        let mut at: usize = 0
+        while at < lines.len { if trim_end{ text = cut{ text = lines, span = next_line{ text = lines, &at } } } == name { return true } }
+        return false
     }
 
     // Removes the remote `name`, with what was fetched from it: branches that follow one of its
@@ -54,14 +96,18 @@ namespace git {
 
     // ---- fetch
 
-    // `remote`: which, empty for all. `prune`: branches gone from it are forgotten here. `submodules`:
-    // the commits the new ones record are fetched in each submodule that is checked out.
+    // `remote`: which, empty for all. `prune`: branches gone from it are forgotten here, but where the
+    // remote is set to be fetched into anything but its own branches here (`refs/remotes/`): git would
+    // delete this repository's own tags or branches then. `submodules`: the commits the new ones record are fetched in each submodule that is checked out.
     struct FetchOptions { remote: []u8 = "", prune: bool = true, submodules: bool = true }
 
     fn fetch { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, options: FetchOptions, tell: &fn{ progress: Progress } } -> ! {
+        let mut pruning = try make_pruning{ &proc, &fs, said, dir, prune = options.prune, always = true }
+        defer list::free{ list = &pruning }
         let mut args = make_args{ heap = said.heap }
         defer list::free{ list = &args }
-        try add_args{ &args, more = ["fetch", "--progress", if options.prune { "--prune" } else { "--no-prune" }, if options.submodules { "--recurse-submodules" } else { "--no-recurse-submodules" }] }
+        try add_settings{ &args, settings = pruning }
+        try add_args{ &args, more = ["fetch", "--progress", if options.submodules { "--recurse-submodules" } else { "--no-recurse-submodules" }] }
         if options.remote.len == 0 {
             try list::push{ list = &args, item = "--all" }
         } else {
@@ -79,45 +125,261 @@ namespace git {
     // set, and `diverged` when it isn't.
     enum Strategy: u8 { ask, merge, rebase, forward_only }
 
-    // `merged`: it was fetched, and ended so. `diverged`: fetched, and nothing more, as both sides
-    // have commits and a strategy is needed. `gone`: the branch's upstream isn't on the remote any
-    // more.
-    union Pulled { merged{ how: Merged }, diverged, no_upstream, gone, detached }
+    // `merged`: it was fetched, and ended so. `modules_left`: the branch has moved, and ended so, but the
+    // submodules couldn't be moved with it: the words say why. `diverged`: fetched, and nothing more, as
+    // both sides have commits and a strategy is needed. `gone`: the branch's upstream isn't on the
+    // remote any more.
+    union Pulled { merged{ how: Merged }, modules_left{ how: Merged }, diverged, no_upstream, gone, detached }
 
     // Fetches the upstream of the branch HEAD is on and brings its commits in, submodules' too; those
     // are put back on a branch where one is at the commit they come to. `autostash`: the user's
     // changes are put aside for it.
+    //
+    // It does what `git pull` does, by the settings that has, in steps of its own: what has come is known
+    // before any of it is written, so that this can look for what would be lost (would_lose), and say of
+    // each step whether it was done.
     fn pull { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, strategy: Strategy, autostash: bool, tell: &fn{ progress: Progress } } -> !Pulled {
-        let before = try ask_standing{ &proc, &fs, said, dir }
-        if before.busy or before.conflicts > 0 { return Pulled::merged{ how = Merged::busy } }
-        let head = try ask_commit{ &proc, &fs, said, dir, name = "HEAD" }
-        let mut args = make_args{ heap = said.heap }
-        defer list::free{ list = &args }
-        // `git submodule` is a script, and takes seconds on Windows to find that there are none.
-        let modules = try has_note{ &fs, heap = said.heap, git_dir = dir, name = ".gitmodules" }
-        try add_args{ &args, more = ["pull", "--progress", if modules { "--recurse-submodules" } else { "--no-recurse-submodules" }] }
-        if autostash { try list::push{ list = &args, item = "--autostash" } }
-        match strategy {
-            ask => {}
-            merge => { try add_args{ &args, more = ["--no-rebase", "--ff"] } }
-            rebase => { try list::push{ list = &args, item = "--rebase" } }
-            forward_only => { try list::push{ list = &args, item = "--ff-only" } }
+        let heap = said.heap
+        if try is_busy{ &proc, &fs, said, dir } { return Pulled::merged{ how = Merged::busy } }
+        let mut text = make_text{ heap }
+        defer list::free{ list = &text }
+        let mut aside = make_aside{ said }
+        defer free_said{ said = &aside }
+        let on = match try read_head{ &proc, &fs, said = &aside, dir, &text } { branch{ name } => name, unborn{ name } => name, detached => return Pulled::detached }
+        let branch = view{ text, span = on }
+        let remote = try ask_setting{ &proc, &fs, said, dir, a = "branch.", b = branch, c = ".remote" }
+        defer free_setting{ setting = remote }
+        let merges = try ask_setting{ &proc, &fs, said, dir, a = "branch.", b = branch, c = ".merge" }
+        defer free_setting{ setting = merges }
+        if get_setting{ setting = remote }.len == 0 or get_setting{ setting = merges }.len == 0 { return Pulled::no_upstream }
+
+        // How, as git's own order has it: what was asked for, the branch's setting, the user's.
+        let mut rebases = strategy == Strategy::rebase
+        let mut kind: []u8 = ""
+        let mut decided = strategy != Strategy::ask
+        let mut forward: []u8 = match strategy { merge | rebase => "--ff", forward_only => "--ff-only", ask => "" }
+        let own = try ask_setting{ &proc, &fs, said, dir, a = "branch.", b = branch, c = ".rebase" }
+        defer free_setting{ setting = own }
+        let general = try ask_setting{ &proc, &fs, said, dir, a = "pull.rebase", b = "", c = "" }
+        defer free_setting{ setting = general }
+        let forwards = try ask_setting{ &proc, &fs, said, dir, a = "pull.ff", b = "", c = "" }
+        defer free_setting{ setting = forwards }
+        if strategy == Strategy::ask {
+            let set = if get_setting{ setting = own }.len > 0 { get_setting{ setting = own } } else { get_setting{ setting = general } }
+            if set.len > 0 { decided = true }
+            if set == "merges" or set == "m" { kind = "--rebase-merges" }
+            if set == "interactive" or set == "i" { kind = "--interactive" }
+            rebases = kind.len > 0 or is_yes{ text = set }
+            let ff = get_setting{ setting = forwards }
+            if ff.len > 0 {
+                decided = true
+                forward = if ff == "only" { "--ff-only" } else if is_yes{ text = ff } { "--ff" } else { "--no-ff" }
+            }
+            if forward == "--ff-only" { rebases = false }
         }
+        let stashes = autostash or try is_set{ &proc, &fs, said, dir, key = if rebases { "rebase.autoStash" } else { "merge.autoStash" } }
+
+        // Where the branch had left its upstream, if that has been written anew since: only the
+        // fetched branch's log knows, and the fetch adds to it.
+        let mut fork = make_text{ heap }
+        defer list::free{ list = &fork }
+        if rebases { try find_fork{ &proc, &fs, said, dir, branch, into = &fork } }
+        // `git submodule` is a script, and takes seconds on Windows to find that there are none.
+        let modules = try has_note{ &fs, heap, git_dir = dir, name = ".gitmodules" }
+        let mut pruning = try make_pruning{ &proc, &fs, said, dir, prune = true, always = false }
+        defer list::free{ list = &pruning }
+        let mut args = make_args{ heap }
+        defer list::free{ list = &args }
+        try add_settings{ &args, settings = pruning }
+        try add_args{ &args, more = ["fetch", "--progress", if modules { "--recurse-submodules" } else { "--no-recurse-submodules" }] }
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+        if try act_online{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, literal = false, .. }, &out, tell } != 0 { return git_failed{ step = "fetch" } }
+
+        let mut fetched = make_text{ heap }
+        defer list::free{ list = &fetched }
+        let count = try read_fetched{ &fs, heap, dir, into = &fetched }
+        if count == 0 { return Pulled::gone }
+        let theirs: []u8 = get_first_line{ text = list::items{ list = fetched } }
+        let born = try ask_commit{ &proc, &fs, said, dir, name = "HEAD" } != null
+        // Several at once are an octopus, which only a merge does.
+        if count == 1 and born {
+            if try ask_ancestor{ &proc, &fs, said, dir, old = theirs, new = "HEAD" } { return Pulled::merged{ how = Merged::up_to_date } }
+            let ahead = not try ask_ancestor{ &proc, &fs, said, dir, old = "HEAD", new = theirs }
+            if ahead and (forward == "--ff-only" or not decided) { return Pulled::diverged }
+            if rebases and not ahead {
+                rebases = false
+                forward = "--ff-only"
+            }
+        } else if rebases and born {
+            try say{ &said, words = "Cannot rebase onto multiple branches." }
+            return git_failed{ step = "pull" }
+        } else { rebases = false }
+
+        // A commit made in a submodule on no branch would be left behind.
+        if modules and not rebases { try guard_modules{ &proc, &fs, &said, dir, paths = [] } }
+        let env: [1][]u8 = ["GIT_REFLOG_ACTION=pull"]
+        let mut how = Merged::done
+        if rebases {
+            let mut after = theirs
+            if fork.len > 0 {
+                let mut base = make_text{ heap }
+                defer list::free{ list = &base }
+                let shared = try ask_line{ &proc, &fs, said, dir, args = ["merge-base", "HEAD", theirs], into = &base }
+                if view{ text = base, span = shared } != list::items{ list = fork } { after = list::items{ list = fork } }
+            }
+            how = try rebase_onto{ &proc, &fs, &said, dir, onto = theirs, after, autostash = stashes, kind, env = env[..] }
+        } else {
+            if stashes and born { try guard_reset{ &proc, &fs, &said, dir, target = "HEAD", keeper = Keeper::nobody } }
+            let lines: []u8 = list::items{ list = fetched }
+            let mut at: usize = 0
+            while at < lines.len {
+                let one = trim_end{ text = cut{ text = lines, span = next_line{ text = lines, &at } } }
+                if one.len > 0 and not try guard_merge{ &proc, &fs, &said, dir, theirs = one } { return Pulled::merged{ how = Merged::would_overwrite } }
+            }
+            let mut own_args = make_args{ heap }
+            defer list::free{ list = &own_args }
+            try add_args{ args = &own_args, more = ["merge", if stashes { "--autostash" } else { "--no-autostash" }] }
+            if forward.len > 0 { try list::push{ list = &own_args, item = forward } }
+            // git reads what was fetched, and whence, from its file, for the message too.
+            try list::push{ list = &own_args, item = "FETCH_HEAD" }
+            how = try act_merge{ &proc, &fs, &said, dir, doing = "pull", args = list::items{ list = own_args }, stdin = "", env = env[..], stays = false }
+        }
+        if how is not_fast_forward { return Pulled::diverged }
+        if not modules or not (how is done or how is stash_conflicts) { return Pulled::merged{ how } }
+        let mut words = make_text{ heap }
+        defer list::free{ list = &words }
+        _ = try add_text{ text = &words, bytes = get_message{ said } }
+        let options = UpdateOptions{ mode = if rebases { UpdateMode::rebase } else { UpdateMode::checkout }, init = false, .. }
+        let moved = update_submodules{ &proc, &fs, &said, dir, paths = [], options, tell } iferr err{ error } {
+            if error is git_failed | locked | needs_sign_in | would_lose { return Pulled::modules_left{ how } }
+            return error
+        }
+        if not (moved is done or moved is up_to_date) { return Pulled::modules_left{ how } }
+        try say{ &said, words = list::items{ list = words } }
+        return Pulled::merged{ how }
+    }
+
+    fn is_yes { text: []u8 } -> bool {
+        for yes in ["true", "yes", "on", "1"] { if text.len == yes.len and starts_with_any_case{ text, prefix = yes } { return true } }
+        return false
+    }
+
+    // The value of a setting, the last of several; empty where it isn't set.
+    struct Value { text: Text, span: Span }
+
+    fn ask_setting { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, a: []u8, b: []u8, c: []u8 } -> !Value {
+        let mut key = make_text{ heap = said.heap }
+        defer list::free{ list = &key }
+        try push_fmt{ into = &key, text = @fmt("{}{}{}", a, b, c) }
+        let mut text = make_text{ heap = said.heap }
+        let span = ask_line{ &proc, &fs, said, dir, args = ["config", "--get", list::items{ list = key }], into = &text } iferr err{ error } {
+            list::free{ list = &text }
+            return error
+        }
+        return Value{ text, span }
+    }
+
+    fn get_setting { setting: Value } -> []u8 from setting { return view{ text = setting.text, span = setting.span } }
+
+    fn free_setting { setting: Value } {
+        let mut own = setting.text
+        list::free{ list = &own }
+    }
+
+    // The commit that `branch` was made from, of those its upstream has been at, into `into`; nothing
+    // where that can't be told.
+    fn find_fork { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, branch: []u8, mut into: Text } -> ! {
+        let mut ref = make_text{ heap = said.heap }
+        defer list::free{ list = &ref }
         let mut out = make_text{ heap = said.heap }
         defer list::free{ list = &out }
-        let code = try act_online{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, literal = false, .. }, &out, tell }
-        if code == 0 {
-            try attach_submodules{ &proc, &fs, said, dir }
-            let how = try end_merge{ &proc, &fs, said, dir, doing = "pull", code, out = list::items{ list = out } }
-            // A rebase that finds nothing to replay says so though the branch has moved up.
-            if (how is done or how is up_to_date) { return Pulled::merged{ how = if try ask_commit{ &proc, &fs, said, dir, name = "HEAD" } == head { Merged::up_to_date } else { Merged::done } } }
-            return Pulled::merged{ how }
+        let own = try ask_line{ &proc, &fs, said, dir, args = ["for-each-ref", "--format=%(upstream)", try write_ref{ prefix = "refs/heads/", name = branch, into = &ref }], into = &out }
+        if own.len == 0 { return }
+        _ = try ask_line{ &proc, &fs, said, dir, args = ["merge-base", "--fork-point", view{ text = out, span = own }, "HEAD"], &into }
+    }
+
+    // The commits that the last fetch brought for the branch, a hash on a line each, into `into`: how many.
+    fn read_fetched { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, mut into: Text } -> !usize {
+        let mut link = make_text{ heap }
+        defer list::free{ list = &link }
+        let own = try read_git_link{ &fs, dir, into = &link } ifnull { return git_failed{ step = "look for the repository" } }
+        let mut note = make_text{ heap }
+        defer list::free{ list = &note }
+        if not try read_note{ &fs, git_dir = view{ text = link, span = own }, name = "FETCH_HEAD", into = &note } { return 0 }
+        // `HASH<TAB>not-for-merge<TAB>WHENCE`, or with nothing between the tabs.
+        let text: []u8 = list::items{ list = note }
+        let mut count: usize = 0
+        let mut at: usize = 0
+        while at < text.len {
+            let line = cut{ text, span = next_line{ text, &at } }
+            let tab = find_byte{ text = line, byte = '\t' } ifnull { continue }
+            if starts_with{ text = line[tab + 1..], prefix = "not-for-merge" } or read_oid{ text = line[..tab] } == null { continue }
+            _ = try add_text{ text = &into, bytes = line[..tab] }
+            _ = try add_text{ text = &into, bytes = "\n" }
+            count = count + 1
         }
-        if says{ said, parts = ["You are not currently on a branch"] } { return Pulled::detached }
-        if says{ said, parts = ["There is no tracking information", "No remote for the current branch", "you asked to pull from the remote"] } { return Pulled::no_upstream }
-        if says{ said, parts = ["but no such ref was fetched"] } { return Pulled::gone }
-        if says{ said, parts = ["Need to specify how to reconcile divergent branches", "Not possible to fast-forward"] } { return Pulled::diverged }
-        return Pulled::merged{ how = try end_merge{ &proc, &fs, said, dir, doing = "pull", code, out = list::items{ list = out } } }
+        return count
+    }
+
+    // Settings that make a fetch prune only what is a copy of the remote's, a NUL after each: `prune` for
+    // each remote whose fetch settings all write under `refs/remotes/`, and none of its tags. `always`:
+    // whatever the user has set; else the user's setting stays where it is safe.
+    fn make_pruning { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, prune: bool, always: bool } -> !Text {
+        let mut settings = make_text{ heap = said.heap }
+        fill_pruning{ &proc, &fs, said, dir, prune, always, &settings } iferr err{ error } {
+            list::free{ list = &settings }
+            return error
+        }
+        return settings
+    }
+
+    fn fill_pruning { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, prune: bool, always: bool, mut settings: Text } -> ! {
+        let heap = said.heap
+        try push_fmt{ into = &settings, text = @fmt("fetch.pruneTags=false\0") }
+        if always { try push_fmt{ into = &settings, text = @fmt("fetch.prune=false\0") } }
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+        // Records of `remote.NAME.KEY` LF `VALUE`; 1 is for none.
+        if try ask{ &proc, &fs, said, dir, call = Call{ args = ["config", "-z", "--get-regexp", "^remote\\..*\\.(url|fetch)$"], .. }, &out } > 1 { return git_failed{ step = "read the remotes" } }
+        let mut safe = map::make([]u8, bool){ realloc = heap::alloc, heap }
+        defer map::free{ m = &safe }
+        for round in 0..2 {
+            let mut fields = Fields{ text = list::items{ list = out }, .. }
+            while true {
+                let span = next_field{ &fields } ifnull { break }
+                let record = cut{ text = fields.text, span }
+                let end = find_byte{ text = record, byte = '\n' } ifnull record.len
+                let dot = find_last_byte{ text = record[..end], byte = '.' } ifnull { continue }
+                if dot <= "remote.".len { continue }
+                let name = record["remote.".len..dot]
+                if round == 0 {
+                    let mut ok = map::get{ m = safe, key = name } ifnull true
+                    if record[dot + 1..end] == "fetch" and end < record.len {
+                        let spec = record[end + 1..]
+                        // One that leaves refs out (`^`), or writes none, deletes none.
+                        if let colon = find_byte{ text = spec, byte = ':' } { if not starts_with{ text = spec[colon + 1..], prefix = "refs/remotes/" } { ok = false } }
+                    }
+                    try map::put{ m = &safe, key = name, value = ok }
+                    continue
+                }
+                let ok = map::get{ m = safe, key = name } ifnull { continue }
+                _ = map::remove{ m = &safe, key = name }
+                // git would end the setting's name at a `=`: without one of its own the remote isn't pruned.
+                if find_byte{ text = name, byte = '=' } != null { continue }
+                try push_fmt{ into = &settings, text = @fmt("remote.{}.pruneTags=false\0", name) }
+                if always or not ok { try push_fmt{ into = &settings, text = @fmt("remote.{}.prune={}\0", name, prune and ok) } }
+            }
+        }
+    }
+
+    // `settings`, a NUL after each, as git's own options before a command.
+    fn add_settings { mut args: Args, settings: Text } -> ! {
+        let mut fields = Fields{ text = list::items{ list = settings }, .. }
+        while true {
+            let span = next_field{ &fields } ifnull { return }
+            try add_args{ &args, more = ["-c", cut{ text = fields.text, span }] }
+        }
     }
 
     // ---- push

@@ -85,7 +85,8 @@ namespace git_commit_action_tests {
         @expect(&t, try commit{ &proc, &fs, &s, message = "nobody's", amend = false } is no_identity)
     }
 
-    fn commit_slowly { mut proc: Proc, mut fs: Fs, said: *mut git::Said, dir: []u8 } -> !git::Committed {
+    fn commit_slowly { mut proc: Proc, mut fs: Fs, mut threads: Threads, said: *mut git::Said, dir: []u8 } -> !git::Committed {
+        defer git::settle{ &proc, &fs, &threads, said = said, dir }
         return try git::commit{ &proc, &fs, said = said, dir, message = "slow", options = git::CommitOptions{ .. } }
     }
 
@@ -97,21 +98,21 @@ namespace git_commit_action_tests {
         defer scene::end{ &fs, &s }
         try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "one\n", message = "first" }
         let head = try scene::find{ &proc, &fs, &t, &s, name = "HEAD" }
-        try write_hook{ &proc, &fs, &t, &s, name = "pre-commit", body = "#!/bin/sh\necho > began\nsleep 2\necho > ended\n" }
+        try write_hook{ &proc, &fs, &t, &s, name = "pre-commit", body = "#!/bin/sh\necho > began\nsleep 5\necho > ended\n" }
         try scene::write{ &fs, &s, path = "a", bytes = "two\n" }
         try git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"] }
         let began = try scene::join{ heap = &h, a = s.dir, b = "began" }
         let from = clock::read_monotonic{ &clock }
         {
             let mut call: task::Task(!git::Committed)
-            try task::start_concurrent{ &threads, task = &call, run = commit_slowly{ &proc, &fs, said = &s.said, dir = s.dir, _ } }
+            try task::start_concurrent{ &threads, task = &call, run = commit_slowly{ &proc, &fs, &threads, said = &s.said, dir = s.dir, _ } }
             while fs::get_kind{ &fs, path = began } is err and clock::read_monotonic{ &clock } - from < 20000000000 { std::thread::sleep{ &threads, nanoseconds = 10000000 } }
             // The commit's own git is one of those that keep a lock from being removed unasked.
             @expect(&t, try git::count_gits{ &proc, heap = &h } > 0)
             @expect(&t, task::cancel{ &threads, task = &call } is task::cancelled)
         }
         @require(&t, fs::get_kind{ &fs, path = began } is ok)
-        std::thread::sleep{ &threads, nanoseconds = 2500000000 }
+        while clock::read_monotonic{ &clock } - from < 6000000000 { std::thread::sleep{ &threads, nanoseconds = 100000000 } }
         @expect(&t, fs::get_kind{ &fs, path = try scene::join{ heap = &h, a = s.dir, b = "ended" } } is fs::not_found)
         @expect(&t, try scene::find{ &proc, &fs, &t, &s, name = "HEAD" } == head)
         // The lock it may have left is found, and can go.

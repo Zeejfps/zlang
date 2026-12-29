@@ -234,10 +234,10 @@ namespace work_tests {
             match i {
                 0 | 4 => { @expect(&t, report.outcome is done) }
                 1 | 5 => { @expect(&t, report.outcome is committed) }
-                2 => { @expect(&t, report.outcome is switched{ how == git::Switched::done{ warned = false } }) }
+                2 => { @expect(&t, report.outcome is switched{ how == git::Switched::done{ warned = false, left = null } }) }
                 else => {
                     @expect(&t, report.outcome is failed{ fault == work::Fault::git_failed })
-                    @expect(&t, git::find_text{ text = list::items{ list = report.words }, part = "nowhere" } != null)
+                    @expect(&t, git::find_text{ text = list::items{ list = report.words }, part = "no branch of that name" } != null)
                     @expect(&t, report.action is checkout_branch{ name == "nowhere" })
                 }
             }
@@ -908,6 +908,70 @@ namespace work_tests {
         @expect(&t, work::act{ &work, repo = 9, action = work::Action::continue_operation } is work::no_repo)
         @expect(&t, work::act{ &work, repo = 0, action = work::Action::abort_operation } is work::no_repo)
         @expect(&t, work::act{ &work, repo = 1, action = work::Action::init{ path = s.dir, branch = "" } } is work::no_repo)
+        work::quit{ &work, &bell, &threads, &clock, group = &crew }
+        work::free{ &work }
+    }
+
+    // An action that would lose something says what, and does nothing until it is told that it may; one
+    // that is stopped half way says where the changes are that git had put aside for it.
+    #test
+    fn asks_before_it_loses { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-loss" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = ".gitignore", bytes = "*.o\n", message = "first" }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "0\n", message = "second" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "-b", "other"] }
+        try scene::write{ &fs, &s, path = "x.o", bytes = "theirs\n" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "-f", "x.o"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "theirs"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+        try scene::write{ &fs, &s, path = "x.o", bytes = "mine\n" }
+        let mut work = try work::make{ &proc, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let mut bell = sync::make(u64){ &threads, value = 0 }
+        let mut woken = sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = work::ring{ bell = &woken, _ } }
+        try work::list_repo{ &work, repo = 1, path = s.dir, under = 0 }
+        work::activate{ &work, repo = 1 }
+        // What the dialog of a worktree's removal says goes too.
+        let ask = work::Ask::ignored{ folder = s.dir, most = 3 }
+        @require(&t, try wait_answer{ &threads, &clock, &work, &bell, &woken, seat = 5, repo = 1, ask })
+        @expect(&t, (match work::ask{ &work, seat = 5, repo = 1, ask } { ready{ data } => match data.* { ignored{ ignored } => ignored.count == 1, else => false }, else => false }))
+
+        _ = try act{ &work, repo = 1, action = work::Action::checkout_branch{ name = "other" } }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_reports{ count = 1, _ } })
+        let mut asked = work::take_report{ &work } ifnull { return }
+        @require(&t, asked.outcome is would_lose)
+        if asked.outcome is would_lose{ losses } {
+            @expect(&t, losses.all.len == 1 and git::view{ text = losses.text, span = list::items{ list = losses.all }[0].name } == "x.o")
+            @expect(&t, try scene::read{ &fs, &s, path = "x.o" } == "mine\n")
+            _ = try work::act_anyway{ &work, repo = 1, action = asked.action, losses }
+        }
+        work::free_report{ report = &asked }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_reports{ count = 1, _ } })
+        let mut done = work::take_report{ &work } ifnull { return }
+        @expect(&t, done.outcome is switched)
+        work::free_report{ report = &done }
+        @expect(&t, try scene::read{ &fs, &s, path = "x.o" } == "theirs\n")
+
+        // Stopped in the hook of a merge that has only moved the branch up.
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+        try add_hook{ &fs, &proc, &t, &s, dir = s.dir, script = "" }
+        let hook = try scene::join{ heap = &h, a = s.dir, b = ".git/hooks/pre-commit" }
+        _ = try fs::write_all{ &fs, path = hook, bytes = "#!/bin/sh\ntouch .git/began\nsleep 60\n" }
+        try fs::rename{ &fs, from = hook, to = try scene::join{ heap = &h, a = s.dir, b = ".git/hooks/post-merge" } }
+        try scene::write{ &fs, &s, path = "a", bytes = "mine\n" }
+        let slow = try act{ &work, repo = 1, action = work::Action::merge{ name = "other", options = git::MergeOptions{ autostash = true, .. } } }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_running{ repo = 1, _ } })
+        @require(&t, scene::wait_for{ &fs, &threads, &clock, path = try scene::join{ heap = &h, a = s.dir, b = ".git/began" } })
+        work::cancel{ &work, ticket = slow }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_reports{ count = 1, _ } })
+        let mut stopped = work::take_report{ &work } ifnull { return }
+        @expect(&t, stopped.outcome is failed{ fault == work::Fault::stopped })
+        @expect(&t, stopped.aside != null)
+        work::free_report{ report = &stopped }
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["show", "stash@{0}:a"] } == "mine")
         work::quit{ &work, &bell, &threads, &clock, group = &crew }
         work::free{ &work }
     }
