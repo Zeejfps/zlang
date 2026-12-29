@@ -26,8 +26,8 @@ namespace git {
             try add_args{ &args, more = ["--branch", branch] }
         }
         try add_args{ &args, more = ["--", url, name] }
-        try note_module{ &proc, &fs, &said, dir, name }
-        let result = run_add{ &proc, &fs, &said, dir, args = list::items{ list = args }, tell }
+        begin_notes{ &said }
+        let result = add_in{ &proc, &fs, &said, dir, name, args = list::items{ list = args }, tell }
         if result is ok{ value } {
             if value {
                 forget_undos{ &said }
@@ -38,38 +38,49 @@ namespace git {
         return try result
     }
 
+    fn add_in { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, args: [][]u8, tell: &fn{ progress: Progress } } -> !bool {
+        let heap = said.heap
+        let mut full = make_text{ heap }
+        defer list::free{ list = &full }
+        // The folders on the way: the last git must make itself.
+        if let slash = find_last_byte{ text = name, byte = '/' } {
+            try join_path{ dir, path = name[..slash], into = &full }
+            try make_own_folders{ &fs, &said, folder = list::items{ list = full } }
+        }
+        let mut place = make_text{ heap }
+        defer list::free{ list = &place }
+        try find_module_dir{ &proc, &fs, said, dir, name, into = &place }
+        try join_path{ dir, path = name, into = &full }
+        let fresh = try look_at{ &fs, path = list::items{ list = full } } == null and try look_at{ &fs, path = list::items{ list = place } } == null
+        let result = run_add{ &proc, &fs, &said, dir, args, tell }
+        // git says so once it has found nothing in the way, and makes the first folder then.
+        let began = says{ said, parts = ["Cloning into '"] } and not says{ said, parts = ["already exists and is not an empty directory"] }
+        if not (result is ok{ value == true }) {
+            if fresh and began { try note_undo{ &said, undo = Undo::module, dir, path = name, token = "" } } else if result is std::task::cancelled | std::task::deadline_passed { try leave{ &said, name } }
+        }
+        return try result
+    }
+
+    // The folder in this repository's own that git keeps the submodule `name` in, into `into`.
+    fn find_module_dir { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, name: []u8, mut into: Text } -> ! {
+        let mut asked = make_text{ heap = said.heap }
+        defer list::free{ list = &asked }
+        try push_fmt{ into = &asked, text = @fmt("modules/{}", name) }
+        let mut found = make_text{ heap = said.heap }
+        defer list::free{ list = &found }
+        let own = try ask_line{ &proc, &fs, said, dir, args = ["rev-parse", "--git-path", list::items{ list = asked }], into = &found }
+        if own.len == 0 { return git_failed{ step = "look for the submodule's repository" } }
+        let path = view{ text = found, span = own }
+        list::clear{ list = &into }
+        if fs::has_root{ path } { _ = try add_text{ text = &into, bytes = path } } else { try join_path{ dir, path, &into } }
+    }
+
     fn run_add { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, args: [][]u8, tell: &fn{ progress: Progress } } -> !bool {
         let mut out = make_text{ heap = said.heap }
         defer list::free{ list = &out }
         if try act_online{ &proc, &fs, &said, dir, call = Call{ args, literal = false, .. }, &out, tell } == 0 { return true }
         if says{ said, parts = ["already exists"] } { return false }
         return git_failed{ step = "add the submodule" }
-    }
-
-    // Notes what adding a submodule at `name` is about to make: its folder, the repository git keeps for
-    // it, and its entry in the index. What is there already isn't noted.
-    fn note_module { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8 } -> ! {
-        forget_undos{ &said }
-        let heap = said.heap
-        let mut out = make_text{ heap }
-        defer list::free{ list = &out }
-        try list_files{ &proc, &fs, said, dir, args = ["ls-files", "-z"], paths = [name], folds = false, into = &out }
-        if out.len == 0 { try note_undo{ &said, undo = Undo::entry, dir, path = name } }
-        let mut full = make_text{ heap }
-        defer list::free{ list = &full }
-        let mut place = make_text{ heap }
-        defer list::free{ list = &place }
-        let mut asked = make_text{ heap }
-        defer list::free{ list = &asked }
-        try push_fmt{ into = &asked, text = @fmt("modules/{}", name) }
-        let own = try ask_line{ &proc, &fs, said, dir, args = ["rev-parse", "--git-path", list::items{ list = asked }], into = &place }
-        let found = view{ text = place, span = own }
-        if found.len > 0 {
-            if fs::has_root{ path = found } { _ = try add_text{ text = &full, bytes = found } } else { try join_path{ dir, path = found, into = &full } }
-            if try look_at{ &fs, path = list::items{ list = full } } == null { try note_undo{ &said, undo = Undo::folder{ stays = false }, dir = "", path = list::items{ list = full } } }
-        }
-        try join_path{ dir, path = name, into = &full }
-        if try look_at{ &fs, path = list::items{ list = full } } == null { try note_undo{ &said, undo = Undo::folder{ stays = false }, dir = "", path = list::items{ list = full } } }
     }
 
     // Sets the submodules at `paths` (none: all) up to be updated, from what .gitmodules says.

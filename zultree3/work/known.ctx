@@ -218,7 +218,7 @@ namespace work {
 
     // `message` is what git has prepared for the merge's commit. `operation.aside`, once it says that
     // changes left aside were put in the list of stashes, stays: tell the user once for each stash. While
-    // an action runs one that is `left` may be that action's.
+    // an action runs one that is `left` may be that action's; when none does, offer Action::keep_aside.
     struct Ongoing { operation: git::Operation, message: ?git::Span }
 
     fn free_ongoing { mut ongoing: Ongoing } { git::free_operation{ operation = &ongoing.operation } }

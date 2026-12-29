@@ -50,7 +50,7 @@ namespace work {
     fn keep_accepted { keep: *mut Keep, losses: git::Losses } -> ![]git::Accepted {
         let all = list::items{ list = losses.all }
         let out = try keep_room(git::Accepted){ keep, count = all.len }
-        for one at i in all { out[i] = git::Accepted{ name = try keep_text{ keep, text = git::view{ text = losses.text, span = one.name } }, commit = one.commit } }
+        for one at i in all { out[i] = git::Accepted{ name = try keep_text{ keep, text = git::view{ text = losses.text, span = one.name } }, commit = one.commit, digest = one.digest } }
         return out
     }
 

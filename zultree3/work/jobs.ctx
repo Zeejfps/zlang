@@ -98,7 +98,7 @@ namespace work {
         more{ page: ?Page, cursor: Cursor, ended: bool, why: ?Failure },
         answer{ answer: Answer },
         progress{ progress: git::Progress },
-        ended{ outcome: Outcome, words: git::Text, lock: git::Text, aside: ?git::Oid },
+        ended{ outcome: Outcome, words: git::Text, lock: git::Text, aside: ?git::Oid, left_over: git::Text },
         gone{ which: []mut bool },              // of a look's paths
         watching,
         changed{ changes: Changes },
@@ -166,13 +166,15 @@ namespace work {
                 let mut own = answer
                 free_answer{ answer = &own }
             }
-            ended{ outcome, words, lock } => {
+            ended{ outcome, words, lock, left_over } => {
                 let mut own = outcome
                 free_outcome{ outcome = &own }
                 let mut w = words
                 list::free{ list = &w }
                 let mut l = lock
                 list::free{ list = &l }
+                let mut names = left_over
+                list::free{ list = &names }
             }
             gone{ which } => { _ = std::alloc::resize(bool, heap::Heap){ realloc = heap::alloc, heap, mem = which, count = 0 } iferr {} }
             not_found | progress | watching | changed | watch_over | back => {}
@@ -255,7 +257,7 @@ namespace work {
         let mut said = git::make_said{ heap = job.heap }
         defer git::free_said{ said = &said }
         // What a task that is asked to stop can't clear up itself.
-        defer git::settle{ &proc, &fs, &threads, said = &said, dir = "" }
+        defer git::settle{ &proc, &fs, &threads, said = &said }
         said.env = job.env
         if job.task is act {
             perform{ &proc, &fs, &threads, &said, box, job, wake }

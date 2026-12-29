@@ -46,6 +46,7 @@ namespace work {
         skip_operation,
         abort_operation,
         clear_operation,
+        keep_aside,                                     // changes that Operation.aside says are `left`
         take_side{ path: []u8, side: git::Side },
         take_both{ path: []u8 },
         resolve{ path: []u8, bytes: []u8 },
@@ -170,6 +171,7 @@ namespace work {
             skip_operation => Action::skip_operation,
             abort_operation => Action::abort_operation,
             clear_operation => Action::clear_operation,
+            keep_aside => Action::keep_aside,
             take_side{ path, side } => Action::take_side{ path = try keep_text{ keep, text = path }, side },
             take_both{ path } => Action::take_both{ path = try keep_text{ keep, text = path } },
             resolve{ path, bytes } => Action::resolve{ path = try keep_text{ keep, text = path }, bytes = try keep_text{ keep, text = bytes } },
@@ -254,6 +256,7 @@ namespace work {
                 e.named = true
                 note_each{ changes = &e.stale, sorts = [Sort::files, Sort::index, Sort::head, Sort::refs, Sort::operation, Sort::submodules], at = now }
             }
+            keep_aside => { note_each{ changes = &e.stale, sorts = [Sort::refs, Sort::operation], at = now } }
             abort_operation | clear_operation | reset => { note_each{ changes = &e.stale, sorts = [Sort::files, Sort::index, Sort::head, Sort::refs, Sort::operation, Sort::submodules], at = now } }
             create_branch | checkout_branch | checkout_remote | checkout_commit | move_branch | attach_head => {
                 note_each{ changes = &e.stale, sorts = [Sort::files, Sort::index, Sort::head, Sort::refs, Sort::config, Sort::submodules], at = now }

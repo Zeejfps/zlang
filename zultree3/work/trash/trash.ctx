@@ -24,7 +24,7 @@ namespace trash {
     fn throw_away { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, path: []u8 } -> ! {
         if not fs::is_absolute{ path } { return refused }
         if target::OS == Os::windows {
-            if git::starts_with{ text = path, prefix = VERBATIM } { try recycle_odd{ &fs, heap, path } } else { try recycle{ &fs, heap, path } }
+            if git::starts_with{ text = path, prefix = VERBATIM } { try recycle_odd{ &fs, heap, path, recycle = recycle{ _ } } } else { try recycle{ &fs, heap, path } }
         } else if target::OS == Os::macos {
             try ask_finder{ &proc, &fs, heap, path }
         } else {
@@ -40,22 +40,32 @@ namespace trash {
     // A file whose name, or a folder's on the way, ends in a dot or a blank, or is a device's (`nul`). The
     // shell would take `foo.` for `foo` and throw that away. So the file is given a plain name first, in
     // the last folder on the way that has one, and is in the bin by that; or it is given its own back.
-    fn recycle_odd { mut fs: Fs, heap: *mut heap::Heap, path: []u8 } -> ! {
+    fn recycle_odd { mut fs: Fs, heap: *mut heap::Heap, path: []u8, recycle: &fn{ mut fs: Fs, heap: *mut heap::Heap, path: []u8 } -> ! } -> ! {
+        let mut from = try widen{ heap, text = path }
+        defer list::free{ list = &from }
         let mut place = git::make_text{ heap }
         defer list::free{ list = &place }
         for k in 1..10000 {
             try write_plain{ path, k, into = &place }
             let own: []u8 = list::items{ list = place }
-            if not (fs::get_kind{ &fs, path = own } is fs::not_found) { continue }
-            try fs::rename{ &fs, from = path, to = own }
+            let mut to = try widen{ heap, text = own }
+            defer list::free{ list = &to }
+            // Never over another; and whatever the task is asked meanwhile, back if it isn't thrown away.
+            if move_file{ &fs, from = from.items.ptr, to = to.items.ptr, flags = 0 } == 0 {
+                if fs::get_kind{ &fs, path = own } is ok { continue }
+                return refused
+            }
             recycle{ &fs, heap, path = own } iferr {
-                fs::rename{ &fs, from = own, to = path } iferr {}
+                _ = move_file{ &fs, from = to.items.ptr, to = from.items.ptr, flags = 0 }
                 return refused
             }
             return
         }
         return refused
     }
+
+    #c_symbol{ name = "MoveFileExW" }
+    extern fn move_file { mut fs: Fs, from: *u16, to: *u16, flags: u32 } -> i32
 
     // Where recycle_odd puts the file at `path`, a verbatim one, in `into` (emptied first): `foo~1`.
     fn write_plain { path: []u8, k: i32, mut into: git::Text } -> ! {
@@ -198,7 +208,9 @@ namespace trash {
         return find_call{ &fs, library = loaded, name } ifnull { return refused }
     }
 
+    // The shell knows no verbatim path: it never gets one.
     fn recycle { mut fs: Fs, heap: *mut heap::Heap, path: []u8 } -> ! {
+        if git::starts_with{ text = path, prefix = VERBATIM } { return refused }
         let enter = @cast(CoInitialize, try find_in{ &fs, heap, library = "ole32.dll", name = "CoInitializeEx" })
         let leave = @cast(CoUninitialize, try find_in{ &fs, heap, library = "ole32.dll", name = "CoUninitialize" })
         if enter{ &fs, reserved = null, flags = APARTMENT } < 0 { return refused }

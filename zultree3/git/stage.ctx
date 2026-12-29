@@ -125,7 +125,7 @@ namespace git {
         let heap = said.heap
         let mut out = make_text{ heap }
         defer list::free{ list = &out }
-        try list_files{ &proc, &fs, said, dir, args = ["ls-files", "-v", "-z"], paths, folds = false, into = &out }
+        try list_files{ &proc, &fs, said, dir, args = ["ls-files", "-v", "-z"], paths, into = &out }
         // `S PATH`; `s` for one that is taken to be unchanged too. The path may be under one asked for.
         let mut wanted = map::make([]u8, bool){ realloc = heap::alloc, heap }
         defer map::free{ m = &wanted }
@@ -188,7 +188,7 @@ namespace git {
         // git marks none if one of them isn't there.
         let mut out = make_text{ heap = said.heap }
         defer list::free{ list = &out }
-        try list_files{ &proc, &fs, said, dir, args = ["ls-files", "-z"], paths = list::items{ list = paths }, folds = false, into = &out }
+        try list_files{ &proc, &fs, said, dir, args = ["ls-files", "-z"], paths = list::items{ list = paths }, into = &out }
         if out.len == 0 { return }
         try act_well{ &proc, &fs, &said, dir, doing = "leave the files out again", call = Call{ args = ["update-index", "--skip-worktree", "-z", "--stdin"], stdin = list::items{ list = out }, .. } }
     }

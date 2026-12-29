@@ -28,6 +28,52 @@ namespace trash_tests {
         }
     }
 
+    fn refuse { mut asked: git::Text, mut fs: Fs, heap: *mut heap::Heap, path: []u8 } -> ! {
+        try git::push_fmt{ into = &asked, text = @fmt("{}\n", path) }
+        return trash::refused
+    }
+
+    fn delete { mut fs: Fs, heap: *mut heap::Heap, path: []u8 } -> ! { try fs::remove{ &fs, path } }
+
+    // Second review, J: the shell is asked for plain paths alone, and a file it doesn't take has its own name
+    // again.
+    #test
+    fn a_refused_file_keeps_its_name { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        if not git::is_windows{ &proc } { test::skip{ &t, why = "every name is plain but on Windows" } }
+        let temp: []u8 = proc::env{ &proc, name = "TEMP" } ifnull "."
+        let mut root = git::make_text{ heap = &h }
+        try git::push_fmt{ into = &root, text = @fmt("{}/zultree3-trash-test", temp) }
+        let dir = list::items{ list = root }
+        try git::delete_path{ &proc, &fs, heap = &h, path = dir }
+        try fs::make_dir{ &fs, path = dir }
+        defer { git::delete_path{ &proc, &fs, heap = &h, path = dir } iferr {} }
+        for name in ["foo", "foo~1", "foo.", "nul"] {
+            let mut path = git::make_text{ heap = &h }
+            try git::join_path{ dir, path = name, into = &path }
+            _ = try fs::write_all{ &fs, path = list::items{ list = path }, bytes = name }
+        }
+        for name in ["foo.", "nul"] {
+            let mut path = git::make_text{ heap = &h }
+            try git::join_path{ dir, path = name, into = &path }
+            let own: []u8 = list::items{ list = path }
+            @expect(&t, git::starts_with{ text = own, prefix = trash::VERBATIM })
+            let mut asked = git::make_text{ heap = &h }
+            @expect(&t, trash::recycle_odd{ &fs, heap = &h, path = own, recycle = refuse{ &asked, _ } } is trash::refused)
+            let text: []u8 = list::items{ list = asked }
+            @expect(&t, git::find_text{ text, part = "?" } == null and git::ends_with{ text, suffix = if name == "nul" { "\\nul~1\n" } else { "\\foo~2\n" } })
+            let bytes: []u8 = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = own }
+            @expect(&t, bytes == name)
+            try trash::recycle_odd{ &fs, heap = &h, path = own, recycle = delete{ _ } }
+            @expect(&t, fs::get_kind{ &fs, path = own } is fs::not_found)
+        }
+        let entries = try fs::list_entries{ &fs, heap = &h, realloc = heap::alloc, path = dir }
+        @expect(&t, entries.len == 2)
+        let mut odd = git::make_text{ heap = &h }
+        try git::join_path{ dir, path = "x.", into = &odd }
+        @expect(&t, trash::recycle{ &fs, heap = &h, path = list::items{ list = odd } } is trash::refused)
+    }
+
     #test
     fn refuses_what_is_not_there { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }

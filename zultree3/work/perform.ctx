@@ -12,21 +12,25 @@ namespace work {
         said.accept = accept
         let outcome = perform_as{ &proc, &fs, &threads, &said, box, job, action, as, quietly, wake } iferr err{ error } {
             let aside = said.aside
+            let left_over = said.left_over
+            said.left_over = git::make_text{ heap = said.heap }
             if error is git::would_lose {
                 let losses = said.losses
                 said.losses = git::make_losses{ heap = said.heap }
-                post{ box, job, out = Out::ended{ outcome = Outcome::would_lose{ losses }, words = git::make_text{ heap = said.heap }, lock = git::make_text{ heap = said.heap }, aside }, wake }
+                post{ box, job, out = Out::ended{ outcome = Outcome::would_lose{ losses }, words = git::make_text{ heap = said.heap }, lock = git::make_text{ heap = said.heap }, aside, left_over }, wake }
                 return
             }
             let failure = make_failure{ &said, error }
-            post{ box, job, out = Out::ended{ outcome = Outcome::failed{ fault = failure.fault }, words = failure.words, lock = failure.lock, aside }, wake }
+            post{ box, job, out = Out::ended{ outcome = Outcome::failed{ fault = failure.fault }, words = failure.words, lock = failure.lock, aside, left_over }, wake }
             return
         }
         let words = said.err
         let lock = said.lock
         said.err = git::make_text{ heap = said.heap }
         said.lock = git::make_text{ heap = said.heap }
-        post{ box, job, out = Out::ended{ outcome, words, lock, aside = said.aside }, wake }
+        let left_over = said.left_over
+        said.left_over = git::make_text{ heap = said.heap }
+        post{ box, job, out = Out::ended{ outcome, words, lock, aside = said.aside, left_over }, wake }
     }
 
     fn perform_as {
@@ -80,7 +84,7 @@ namespace work {
         let mut own = git::make_aside{ said }
         own.env = env
         let outcome = run_action{ &proc, &fs, &threads, said = &own, dir = job.dir, action, tell = tell_progress{ box, job, wake, _ } }
-        git::settle{ &proc, &fs, &threads, said = &own, dir = if outcome is err { job.dir } else { "" } }
+        git::settle{ &proc, &fs, &threads, said = &own }
         list::free{ list = &said.err }
         list::free{ list = &said.lock }
         git::free_losses{ losses = &said.losses }
@@ -89,6 +93,8 @@ namespace work {
         said.lock = own.lock
         said.losses = own.losses
         said.aside = own.aside
+        list::free{ list = &said.left_over }
+        said.left_over = own.left_over
         return outcome
     }
 
@@ -143,6 +149,7 @@ namespace work {
             continue_operation => { return Outcome::merged{ how = try git::continue_operation{ &proc, &fs, &said, dir } } }
             skip_operation => { return Outcome::merged{ how = try git::skip_operation{ &proc, &fs, &said, dir } } }
             abort_operation => { return Outcome::aborted{ how = try git::abort_operation{ &proc, &fs, &said, dir } } }
+            keep_aside => { return say_done{ yes = try git::keep_aside{ &proc, &fs, &said, dir } } }
             clear_operation => { return say_done{ yes = try git::clear_operation{ &proc, &fs, &said, dir } } }
             take_side{ path, side } => { return Outcome::resolved{ how = try git::take_side{ &proc, &fs, &said, dir, path, side } } }
             take_both{ path } => { return Outcome::resolved{ how = try git::take_both{ &proc, &fs, &said, dir, path } } }

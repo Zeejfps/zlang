@@ -538,7 +538,7 @@ namespace work {
             if get_ticket{ job = j } != ticket { continue }
             store::drop_at(*mut Job){ list = &work.waiting, at = i }
             resume_folders{ &work, ticket }
-            finish_action{ &work, job = j, outcome = Outcome::failed{ fault = Fault::stopped }, words = git::make_text{ heap = work.heap }, lock = git::make_text{ heap = work.heap }, aside = null, ran = false }
+            finish_action{ &work, job = j, outcome = Outcome::failed{ fault = Fault::stopped }, words = git::make_text{ heap = work.heap }, lock = git::make_text{ heap = work.heap }, aside = null, left_over = git::make_text{ heap = work.heap }, ran = false }
             free_job{ job = j }
             work.unsettled = true
             return
@@ -554,8 +554,9 @@ namespace work {
     // How an action ended. `action` is what was asked for. Spans in `outcome` are of `words`, which are
     // git's own; `lock` is the path of the lock file that was in the way of one that is `locked`.
     // `aside`: changes that git had put aside for the action, which it failed or was stopped before
-    // bringing back, are in the list of stashes as this one.
-    struct Report { ticket: u64, repo: u64, action: Action, outcome: Outcome, words: git::Text, lock: git::Text, aside: ?git::Oid, keep: Keep }
+    // bringing back, are in the list of stashes as this one. `left_over`: what it had begun to make, and
+    // was let be, as it can't be told from another's or can't be deleted: a path or a ref a line.
+    struct Report { ticket: u64, repo: u64, action: Action, outcome: Outcome, words: git::Text, lock: git::Text, aside: ?git::Oid, left_over: git::Text, keep: Keep }
 
     // The oldest report not taken yet: each is given once, to be freed with free_report.
     fn take_report { mut work: Work } -> ?Report {
@@ -569,6 +570,7 @@ namespace work {
         free_outcome{ outcome = &report.outcome }
         list::free{ list = &report.words }
         list::free{ list = &report.lock }
+        list::free{ list = &report.left_over }
         free_keep{ keep = &report.keep }
     }
 

@@ -22,7 +22,7 @@ namespace git {
         defer free_operation{ &operation }
         let verb = get_verb{ doing = operation.doing } ifnull { return Merged::nothing }
         if operation.conflicts > 0 { return Merged::conflicts }
-        if not try guard_rest{ &proc, &fs, &said, dir } { return Merged::would_overwrite }
+        if not try guard_rest{ &proc, &fs, &said, dir, skips = false } { return Merged::would_overwrite }
         return try advance{ &proc, &fs, &said, dir, verb, how = "--continue", doing = "continue" }
     }
 
@@ -33,7 +33,7 @@ namespace git {
         defer free_operation{ &operation }
         let verb = get_verb{ doing = operation.doing } ifnull { return Merged::nothing }
         if operation.doing is merge { return Merged::nothing }
-        if not try guard_rest{ &proc, &fs, &said, dir } { return Merged::would_overwrite }
+        if not try guard_rest{ &proc, &fs, &said, dir, skips = true } { return Merged::would_overwrite }
         return try advance{ &proc, &fs, &said, dir, verb, how = "--skip", doing = "skip" }
     }
 
@@ -67,51 +67,92 @@ namespace git {
         }
         let mut out = make_text{ heap }
         defer list::free{ list = &out }
+        begin_notes{ &said }
+        try note_merge{ &fs, &said, dir }
         let code = try act{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, literal = false, .. }, &out }
-        return try end_merge{ &proc, &fs, said, dir, doing, code, out = list::items{ list = out } }
+        try undo_noted{ &proc, &fs, &said }
+        return try end_merge{ said, now = try ask_start{ &proc, &fs, said, dir, name = "" }, doing, code, out = list::items{ list = out } }
     }
 
     // guard_files for the commits an operation still has to do: what is in the way may have come since
-    // it began.
-    fn guard_rest { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8 } -> !bool {
+    // it began. `skips`: the one it stands at is left out. A list this can't read, or a commit it can't
+    // find, is git's to go by: this is no reason to stop.
+    fn guard_rest { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, skips: bool } -> !bool {
+        return guard_todo{ &proc, &fs, &said, dir, skips } iferr err{ error } {
+            if error is git_failed | bad_output { return true }
+            return error
+        }
+    }
+
+    fn guard_todo { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, skips: bool } -> !bool {
         let heap = said.heap
         let mut link = make_text{ heap }
         defer list::free{ list = &link }
         let own = try read_git_link{ &fs, dir, into = &link } ifnull { return true }
+        let git_dir = view{ text = link, span = own }
         let mut note = make_text{ heap }
         defer list::free{ list = &note }
-        let mut done = make_text{ heap }
-        defer list::free{ list = &done }
-        let mut undone = make_text{ heap }
-        defer list::free{ list = &undone }
-        for name in ["rebase-merge/git-rebase-todo", "sequencer/todo"] {
-            if not try read_note{ &fs, git_dir = view{ text = link, span = own }, name, into = &note } { continue }
-            let text: []u8 = list::items{ list = note }
-            let mut at: usize = 0
-            while at < text.len {
-                // `pick HASH SUBJECT`, `fixup -C HASH ...`, `merge -C HASH ...`.
-                let line = trim_end{ text = cut{ text, span = next_line{ text, &at } } }
-                let mut rest = line
-                for _ in 0..3 {
-                    let end = find_byte{ text = rest, byte = ' ' } ifnull rest.len
-                    let word = rest[..end]
-                    if is_short_hash{ text = word } {
-                        try push_fmt{ into = if starts_with{ text = line, prefix = "revert " } { &undone } else { &done }, text = @fmt("{}\n", word) }
-                        break
-                    }
-                    rest = rest[@min(end + 1, rest.len)..]
-                }
-            }
+        let mut picks = list::new(Pickable){ realloc = heap::alloc, heap }
+        defer list::free{ list = &picks }
+        let whole = try read_note{ &fs, git_dir, name = "sequencer/todo", into = &note }
+        if not whole and not try read_note{ &fs, git_dir, name = "rebase-merge/git-rebase-todo", into = &note } { return true }
+        try read_todo{ text = list::items{ list = note }, picks = &picks }
+        // A sequence of picks has the one it stands at first.
+        let all: []Pickable = list::items{ list = picks }
+        let rest = if whole and all.len > 0 { all[1..] } else { all }
+        let mut tree = make_text{ heap }
+        defer list::free{ list = &tree }
+        // What it goes on from: what is staged now, which is to be committed first.
+        if skips { _ = try add_text{ text = &tree, bytes = "HEAD" } } else {
+            let mut aside = make_aside{ said }
+            defer free_said{ said = &aside }
+            if try act{ &proc, &fs, said = &aside, dir, call = Call{ args = ["write-tree"], .. }, out = &tree } != 0 { return true }
+            tree.len = trim_end{ text = list::items{ list = tree } }.len
         }
-        let mut reach = make_reach{ heap }
-        defer free_reach{ &reach }
-        try reach_commits{ &proc, &fs, said, dir, names = list::items{ list = done }, walk = false, back = false, &reach }
-        try reach_commits{ &proc, &fs, said, dir, names = list::items{ list = undone }, walk = false, back = true, &reach }
-        return try guard_files{ &proc, &fs, &said, dir, reach, keeper = Keeper::git, prefix = "" }
+        return try guard_picks{ &proc, &fs, &said, dir, start = list::items{ list = tree }, text = list::items{ list = note }, picks = rest, parent = 0, keeper = Keeper::git }
+    }
+
+    // The commits that a list of git's (git-rebase-todo, sequencer/todo) has still to do, added to
+    // `picks`. Only the commands that take a commit's changes are read: the rest of a line of any other
+    // may be anything.
+    fn read_todo { text: []u8, mut picks: list::List(Pickable, heap::Heap) } -> ! {
+        let mut at: usize = 0
+        while at < text.len {
+            let line = next_line{ text, &at }
+            let mut words: [3]Span
+            let count = find_words{ text, line, into = words[..] }
+            if count < 2 { continue }
+            let command = cut{ text, span = words[0] }
+            let mut takes = false
+            for known in ["pick", "p", "reword", "r", "edit", "e", "squash", "s", "fixup", "f", "merge", "m", "revert"] { if command == known { takes = true } }
+            if not takes { continue }
+            // `fixup -C HASH`, `merge -c HASH`.
+            let option = cut{ text, span = words[1] }
+            let hash = if option == "-C" or option == "-c" { if count < 3 { continue } else { words[2] } } else { words[1] }
+            // A merge without one makes a new one of a branch it names.
+            if not is_short_hash{ text = cut{ text, span = hash } } { continue }
+            try list::push{ list = &picks, item = Pickable{ hash, back = command == "revert" } }
+        }
+    }
+
+    // The first words of `line`, as many as `into` has room for: how many there are.
+    fn find_words { text: []u8, line: Span, into: []mut Span } -> usize {
+        let mut count: usize = 0
+        let mut at = line.at
+        let end = line.at + line.len
+        while count < into.len {
+            while at < end and (text[at] == ' ' or text[at] == '\t' or text[at] == '\r') { at = at + 1 }
+            if at >= end { return count }
+            let from = at
+            while at < end and text[at] != ' ' and text[at] != '\t' and text[at] != '\r' { at = at + 1 }
+            into[count] = Span{ at = from, len = at - from }
+            count = count + 1
+        }
+        return count
     }
 
     fn is_short_hash { text: []u8 } -> bool {
-        if text.len < 7 or text.len > HEX_MOST { return false }
+        if text.len < 4 or text.len > HEX_MOST { return false }
         for c in text { if read_hex{ c } == null { return false } }
         return true
     }
@@ -131,16 +172,22 @@ namespace git {
         defer list::free{ list = &out }
         let mut code: i32 = 0
         try guard_abort{ &proc, &fs, &said, dir, doing = operation.doing }
+        begin_notes{ &said }
+        try note_merge{ &fs, &said, dir }
         if let verb = get_verb{ doing = operation.doing } {
             code = try act{ &proc, &fs, &said, dir, call = Call{ args = [verb, "--abort"], literal = false, .. }, &out }
         } else if operation.doing is bisect {
             code = try act{ &proc, &fs, &said, dir, call = Call{ args = ["bisect", "reset"], literal = false, .. }, &out }
         } else if operation.conflicts > 0 {
             code = try act{ &proc, &fs, &said, dir, call = Call{ args = ["reset", "--quiet", "--merge"], .. }, &out }
-        } else { return Aborted::nothing }
+        } else {
+            forget_undos{ &said }
+            return Aborted::nothing
+        }
         // git may warn, end well and leave it there, so what counts is what is there now.
         let mut now = try ask_operation{ &proc, &fs, said, dir }
         defer free_operation{ operation = &now }
+        try undo_noted{ &proc, &fs, &said }
         if code != 0 or not (now.doing is nothing) or now.conflicts > 0 { return Aborted::stuck }
         if says{ said, parts = ["You seem to have moved HEAD"] } { return Aborted::moved }
         return Aborted::done
@@ -163,7 +210,7 @@ namespace git {
             break
         }
         if check_rev{ rev = target } is err or try ask_commit{ &proc, &fs, said, dir, name = target } == null { return }
-        if doing is rebase { return try guard_reset{ &proc, &fs, &said, dir, target, keeper = Keeper::nobody } }
+        if doing is rebase { return try guard_reset{ &proc, &fs, &said, dir, target, aside = false } }
         // What git refuses itself it says itself.
         _ = try guard_checkout{ &proc, &fs, &said, dir, target, prefix = "" }
     }

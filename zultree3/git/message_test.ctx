@@ -86,7 +86,7 @@ namespace git_commit_action_tests {
     }
 
     fn commit_slowly { mut proc: Proc, mut fs: Fs, mut threads: Threads, said: *mut git::Said, dir: []u8 } -> !git::Committed {
-        defer git::settle{ &proc, &fs, &threads, said = said, dir }
+        defer git::settle{ &proc, &fs, &threads, said = said }
         return try git::commit{ &proc, &fs, said = said, dir, message = "slow", options = git::CommitOptions{ .. } }
     }
 

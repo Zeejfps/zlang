@@ -20,8 +20,8 @@ namespace git {
     // `done`: it is there; `warned` when a hook or a submodule failed after that, and the words say
     // which. `not_empty`: there is something at the path. `branch_exists`: there is a branch of the
     // new one's name. `in_worktree`: the branch is checked out at `path`. After any end but `done` the
-    // folder, the branch and what git knows of them are as they were; one that was stopped settle
-    // undoes.
+    // folder, the branch and what git knows of them go again, as far as this call has made them; of one
+    // that was stopped settle sees to that.
     union WorktreeAdded { done{ warned: bool }, not_empty, branch_exists, in_worktree{ path: Span } }
 
     fn add_worktree { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, options: WorktreeOptions, tell: &fn{ progress: Progress } } -> !WorktreeAdded {
@@ -32,7 +32,7 @@ namespace git {
             if try has_twin{ &proc, &fs, said, dir, prefix = "refs/heads/", name = options.branch } { return WorktreeAdded::branch_exists }
         }
         let folder = trim_separators{ path }
-        try note_worktree{ &proc, &fs, &said, dir, folder, options }
+        begin_notes{ &said }
         let result = make_worktree{ &proc, &fs, &said, dir, folder, options, tell }
         if result is ok{ value } {
             if value is done {
@@ -44,59 +44,75 @@ namespace git {
         return try result
     }
 
-    // Notes what adding a worktree is about to make, and nothing that is there already.
-    fn note_worktree { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, folder: []u8, options: WorktreeOptions } -> ! {
-        forget_undos{ &said }
-        if options.branch.len > 0 and not try has_branch{ &proc, &fs, said, dir, name = options.branch } {
-            if let at = try ask_commit{ &proc, &fs, said, dir, name = options.start } { try note_undo{ &said, undo = Undo::branch{ at }, dir, path = options.branch } }
-        }
-        try note_folders{ &fs, &said, folder }
-        // Its own line in git's list goes before its folder's.
-        if try find_registered{ &proc, &fs, said, dir, path = folder } == null { try note_undo{ &said, undo = Undo::worktree, dir, path = folder } }
-    }
-
-    // Notes `folder`, and those on the way to it, as far as they aren't there. One that is there with
-    // something in it is let be.
-    fn note_folders { mut fs: Fs, mut said: Said, folder: []u8 } -> ! {
-        for i in 1..folder.len {
-            if folder[i] != '/' and folder[i] != '\\' { continue }
-            let own = folder[..i]
-            // A drive (`C:`), a share's parts, or two separators together.
-            if own[i - 1] == ':' or own[i - 1] == '/' or own[i - 1] == '\\' { continue }
-            if try look_at{ &fs, path = own } == null { try note_undo{ &said, undo = Undo::empty, dir = "", path = own } }
-        }
-        let kind = try look_at{ &fs, path = folder } ifnull {
-            try note_undo{ &said, undo = Undo::folder{ stays = false }, dir = "", path = folder }
-            return
-        }
-        if kind != fs::Kind::directory { return }
-        let entries = try fs::list_entries{ &fs, heap = said.heap, realloc = heap::alloc, path = folder }
-        let empty = entries.len == 0
-        fs::free_entries{ heap = said.heap, realloc = heap::alloc, entries }
-        if empty { try note_undo{ &said, undo = Undo::folder{ stays = true }, dir = "", path = folder } }
-    }
-
     fn make_worktree { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, folder: []u8, options: WorktreeOptions, tell: &fn{ progress: Progress } } -> !WorktreeAdded {
-        let mut args = make_args{ heap = said.heap }
-        defer list::free{ list = &args }
-        try add_args{ &args, more = ["worktree", "add", "--no-guess-remote"] }
-        if options.force { try list::push{ list = &args, item = "--force" } }
+        let mut token = make_text{ heap = said.heap }
+        defer list::free{ list = &token }
+        try make_token{ &proc, &fs, said, into = &token }
+        let own = list::items{ list = token }
         // git checks a branch out only by its short name.
         let mut start = options.start
-        if options.branch.len > 0 { try add_args{ &args, more = ["--no-track", "-b", options.branch] } } else if starts_with{ text = start, prefix = "refs/heads/" } { start = start["refs/heads/".len..] }
-        try add_args{ &args, more = ["--", folder, start] }
+        if starts_with{ text = start, prefix = "refs/heads/" } { start = start["refs/heads/".len..] }
+        if options.branch.len > 0 {
+            // The branch first and by itself: then it is known that this call has made it.
+            if let at = try ask_commit{ &proc, &fs, said, dir, name = options.start } {
+                if not try has_branch{ &proc, &fs, said, dir, name = options.branch } { try note_undo{ &said, undo = Undo::branch{ at, sure = false }, dir, path = options.branch, token = "" } }
+            }
+            let noted = said.undos.all.len
+            let mut out = make_text{ heap = said.heap }
+            defer list::free{ list = &out }
+            if try act{ &proc, &fs, &said, dir, call = Call{ args = ["branch", "--no-track", "--", options.branch, options.start], .. }, &out } != 0 {
+                forget_undos{ &said }
+                if says{ said, parts = ["already exists"] } { return WorktreeAdded::branch_exists }
+                return git_failed{ step = "create the branch" }
+            }
+            if noted > 0 {
+                let note = list::at{ list = said.undos.all, i = noted - 1 }
+                if note.undo is branch{ at } { note.undo = Undo::branch{ at, sure = true } }
+            }
+            start = options.branch
+        }
+        // One whose folder is gone stands in the way of another there, as git has it, but by force.
+        let stale = try find_registered{ &proc, &fs, said, dir, path = folder }
+        let missing = try look_at{ &fs, path = folder } == null
+        if stale != null and missing and (not options.force or stale.locked) {
+            try say{ &said, words = "A worktree whose folder is gone is still known at that path." }
+            return git_failed{ step = "add the worktree" }
+        }
+        // Made beside its place, under a name that is this call's alone, without its files: so git, which
+        // deletes what is at the path when it fails, never touches another's.
+        let mut place = make_text{ heap = said.heap }
+        defer list::free{ list = &place }
+        if not try prepare_beside{ &fs, &said, folder, token = own, beside = &place } { return WorktreeAdded::not_empty }
+        let beside = list::items{ list = place }
+        try note_undo{ &said, undo = Undo::own, dir = "", path = beside, token = "" }
+        try note_undo{ &said, undo = Undo::worktree, dir, path = folder, token = own }
+        let mut args = make_args{ heap = said.heap }
+        defer list::free{ list = &args }
+        // Locked, with the token for a reason, until it is whole.
+        try add_args{ &args, more = ["worktree", "add", "--no-guess-remote", "--no-checkout", "--lock", "--reason", own] }
+        if options.force { try list::push{ list = &args, item = "--force" } }
+        try add_args{ &args, more = ["--", beside, start] }
         let mut out = make_text{ heap = said.heap }
         defer list::free{ list = &out }
-        let mut warned = false
         if try act{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, literal = false, .. }, &out } != 0 {
             if let at = find_holder{ said } { return WorktreeAdded::in_worktree{ path = at } }
-            if says{ said, parts = ["a branch named '"] } { return WorktreeAdded::branch_exists }
-            if says{ said, parts = ["' already exists"] } { return WorktreeAdded::not_empty }
-            // It ends as the post-checkout hook does, though the worktree is there.
-            if says{ said, parts = ["fatal: "] } or try find_registered{ &proc, &fs, said, dir, path = folder } == null { return git_failed{ step = "add the worktree" } }
-            warned = true
+            return git_failed{ step = "add the worktree" }
         }
-        if options.submodules == WithSubmodules::no { return WorktreeAdded::done{ warned } }
+        if stale != null and missing {
+            if let commit = try read_stale_commit{ &proc, &fs, said, dir, path = folder } { try guard_commit{ &proc, &fs, &said, dir, oid = commit, except = [] } }
+            try act_well{ &proc, &fs, &said, dir, doing = "forget the worktree that is gone", call = Call{ args = ["worktree", "remove", "--force", "--", folder], .. } }
+        }
+        put_in_place{ &proc, &fs, said, from = beside, to = folder } iferr err{ error } {
+            if error is in_place { return WorktreeAdded::not_empty }
+            return error
+        }
+        try act_well{ &proc, &fs, &said, dir, doing = "add the worktree", call = Call{ args = ["worktree", "repair", "--", folder], .. } }
+        // As git does it, now that it is there: the files, and then the hook.
+        if not try has_token{ &fs, heap = said.heap, folder, token = own } { return WorktreeAdded::not_empty }
+        let mut warned = not try fill_checkout{ &proc, &fs, &said, dir = folder }
+        // Another's git that had looked before it was there may have taken it over.
+        if not try has_token{ &fs, heap = said.heap, folder, token = own } { return WorktreeAdded::not_empty }
+        if options.submodules == WithSubmodules::no { return WorktreeAdded::done{ warned = not try unlock_whole{ &proc, &fs, said, dir, folder } or warned } }
         let mut words = make_text{ heap = said.heap }
         defer list::free{ list = &words }
         _ = try add_text{ text = &words, bytes = get_message{ said } }
@@ -108,9 +124,58 @@ namespace git {
                 true
             }
         }
+        if not try unlock_whole{ &proc, &fs, said, dir, folder } { warned = true }
         if failed { return WorktreeAdded::done{ warned = true } }
         if warned { try say{ &said, words = list::items{ list = words } } }
         return WorktreeAdded::done{ warned }
+    }
+
+    // Whether the worktree in `folder` is the one git has locked with `token`.
+    fn has_token { mut fs: Fs, heap: *mut heap::Heap, folder: []u8, token: []u8 } -> !bool {
+        let mut link = make_text{ heap }
+        defer list::free{ list = &link }
+        let own = try read_git_link{ &fs, dir = folder, into = &link } ifnull { return false }
+        let mut note = make_text{ heap }
+        defer list::free{ list = &note }
+        return try read_note{ &fs, git_dir = view{ text = link, span = own }, name = "locked", into = &note } and get_first_line{ text = list::items{ list = note } } == token
+    }
+
+    // Writes the files of HEAD in a checkout that has none yet, and runs the hook for that, as git does at
+    // the end of a clone or a new worktree: false if the hook failed. A repository without a commit has none.
+    fn fill_checkout { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8 } -> !bool {
+        let head = try ask_commit{ &proc, &fs, said, dir, name = "HEAD" } ifnull { return true }
+        try act_well{ &proc, &fs, &said, dir, doing = "check the files out", call = Call{ args = ["reset", "--hard", "--quiet", "--no-recurse-submodules"], literal = false, .. } }
+        let mut hex: [HEX_MOST]u8
+        let to = format_oid{ oid = head, into = hex[..] }
+        let nothing: []u8 = "0000000000000000000000000000000000000000000000000000000000000000"
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        return try act{ &proc, &fs, &said, dir, call = Call{ args = ["hook", "run", "--ignore-missing", "post-checkout", "--", nothing[..to.len], to, "1"], literal = false, .. }, &out } == 0
+    }
+
+    // The commit that a worktree whose folder is gone was at, on no branch.
+    fn read_stale_commit { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, path: []u8 } -> !?Oid {
+        let mut aside = make_aside{ said }
+        defer free_said{ said = &aside }
+        let mut trees = make_worktrees{ heap = said.heap }
+        defer free_worktrees{ worktrees = &trees }
+        try read_worktrees{ &proc, &fs, said = &aside, dir, worktrees = &trees }
+        for tree in list::items{ list = trees.all } {
+            if not (tree.checkout is detached) or not try is_same_folder{ &proc, &fs, heap = said.heap, a = view{ text = trees.text, span = tree.path }, b = path } { continue }
+            if tree.checkout is detached{ commit } { return commit }
+        }
+        return null
+    }
+
+    // Unlocks a worktree that is whole now: false if git couldn't, and it stays locked.
+    fn unlock_whole { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, folder: []u8 } -> !bool {
+        let mut aside = make_aside{ said }
+        defer free_said{ said = &aside }
+        unlock_worktree{ &proc, &fs, said = &aside, dir, path = folder } iferr err{ error } {
+            if error is git_failed | locked { return false }
+            return error
+        }
+        return true
     }
 
     // A worktree as git has it down: whether it is the main one, and locked.
@@ -206,7 +271,7 @@ namespace git {
             let mut out = make_text{ heap = said.heap }
             defer list::free{ list = &out }
             let own = try ask_line{ &proc, &fs, said, dir = list::items{ list = full }, args = ["rev-list", "--max-count=1", "--branches", "--tags", "HEAD", "--not", "--remotes"], into = &out }
-            if let commit = read_oid{ text = view{ text = out, span = own } } { try add_loss{ &losses, kind = LossKind::submodule, name = path, commit } }
+            if let commit = read_oid{ text = view{ text = out, span = own } } { try add_loss{ &losses, kind = LossKind::submodule, name = path, commit, digest = 0 } }
         }
         try refuse_losses{ &said, losses }
     }
@@ -261,7 +326,7 @@ namespace git {
             let detached{ commit } = tree.checkout else { continue }
             if tree.prunable == null or tree.locked != null or try is_held{ &proc, &fs, said, dir, oid = commit, except = [] } { continue }
             let mut hex: [HEX_MOST]u8
-            try add_loss{ &losses, kind = LossKind::commit, name = format_oid{ oid = commit, into = hex[..] }, commit }
+            try add_loss{ &losses, kind = LossKind::commit, name = format_oid{ oid = commit, into = hex[..] }, commit, digest = 0 }
         }
         try refuse_losses{ &said, losses }
         try act_well{ &proc, &fs, &said, dir, doing = "prune the worktrees", call = Call{ args = ["worktree", "prune"], .. } }

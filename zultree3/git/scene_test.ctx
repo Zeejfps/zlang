@@ -185,7 +185,7 @@ namespace scene {
     // Has the next actions lose what the last one named.
     fn accept { mut s: Scene } -> ! {
         let mut all = list::new(git::Accepted){ realloc = heap::alloc, heap = s.heap }
-        for one in list::items{ list = s.said.losses.all } { try list::push{ list = &all, item = git::Accepted{ name = try concat{ heap = s.heap, a = git::view{ text = s.said.losses.text, span = one.name }, b = "" }, commit = one.commit } } }
+        for one in list::items{ list = s.said.losses.all } { try list::push{ list = &all, item = git::Accepted{ name = try concat{ heap = s.heap, a = git::view{ text = s.said.losses.text, span = one.name }, b = "" }, commit = one.commit, digest = one.digest } } }
         s.said.accept = try list::take{ list = &all }
     }
 
