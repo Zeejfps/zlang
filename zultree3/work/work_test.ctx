@@ -384,6 +384,7 @@ namespace work_tests {
             work::Ask::preview_rebase{ onto = "side" },
             work::Ask::amend,
             work::Ask::is_ancestor{ old = "side", new = "main" },
+            work::Ask::is_held{ oid = head },
         ]
         for ask at i in asks {
             @require(&t, try wait_answer{ &threads, &clock, &work, &bell, &woken, seat = 3, repo = 1, ask })
@@ -398,7 +399,8 @@ namespace work_tests {
                 2 => { @expect(&t, found.* is preview) }
                 3 => { @expect(&t, found.* is preview) }
                 4 => { @expect(&t, found.* is amend) }
-                else => { @expect(&t, found.* is is_ancestor{ yes == true }) }
+                5 => { @expect(&t, found.* is is_ancestor{ yes == true }) }
+                else => { @expect(&t, found.* is is_held{ yes == true }) }
             }
         }
         // One that can't be answered says why.
@@ -604,7 +606,7 @@ namespace work_tests {
                 _ = try fs::write_all{ &fs, path = file, bytes = "b\n" }
                 _ = try act{ &work, repo = 1, action = work::Action::stage{ paths = ["b.txt"] } }
                 _ = try act{ &work, repo = 1, action = work::Action::commit{ message = "x", options = git::CommitOptions{ empty = true, .. } } }
-                _ = try act{ &work, repo = 0, action = work::Action::clone{ url = s.dir, path = to, options = git::CloneOptions{ .. } } }
+                _ = try act{ &work, repo = 0, action = work::Action::clone{ url = s.dir, path = to, options = git::CloneOptions{ .. }, profile = 0 } }
                 for _ in 0..point * 6 {
                     let seen = sync::get{ guarded = &woken }
                     _ = try work::step{ &work, &bell, &clock }
@@ -793,7 +795,7 @@ namespace work_tests {
         try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = work::ring{ bell = &woken, _ } }
         // Listed before it is there: it is found as soon as it is.
         try work::list_repo{ &work, repo = 2, path = to, under = 0 }
-        _ = try act{ &work, repo = 0, action = work::Action::clone{ url = s.dir, path = to, options = git::CloneOptions{ .. } } }
+        _ = try act{ &work, repo = 0, action = work::Action::clone{ url = s.dir, path = to, options = git::CloneOptions{ .. }, profile = 0 } }
         _ = try act{ &work, repo = 0, action = work::Action::init{ path = fresh, branch = "trunk" } }
         @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_reports{ count = 2, _ } })
         let mut cloned = work::take_report{ &work } ifnull { return }

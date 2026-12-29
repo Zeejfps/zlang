@@ -18,6 +18,7 @@ namespace work {
     //   amend             the message and the files a commit made again would have
     //   moved_submodule   the commits between two of the submodule's at `path`
     //   is_ancestor       whether moving a branch from `old` to `new` loses none of its commits
+    //   is_held           whether a branch or a tag, here or on a remote as last fetched, has the commit
     //   ignored           the ignored files of the worktree or the submodule in `folder`, in full: what
     //                     removing it deletes besides what git has. Its first `most`, and how many. It is
     //                     as when it was asked for
@@ -34,6 +35,7 @@ namespace work {
         amend,
         moved_submodule{ path: []u8, old: git::Oid, new: git::Oid, most: usize },
         is_ancestor{ old: []u8, new: []u8 },
+        is_held{ oid: git::Oid },
         ignored{ folder: []u8, most: usize },
         leftovers{ folder: []u8 },
     }
@@ -51,6 +53,7 @@ namespace work {
         no_commit,                              // of an amend: the branch has none yet
         moved_submodule{ log: git::PointerLog },
         is_ancestor{ yes: bool },
+        is_held{ yes: bool },
         ignored{ ignored: git::Ignored },
         leftovers{ leftovers: git::Leftovers },     // each is Action::clear_leftover's
     }
@@ -75,6 +78,7 @@ namespace work {
             amend => Ask::amend,
             moved_submodule{ path, old, new, most } => Ask::moved_submodule{ path = try keep_text{ keep, text = path }, old, new, most },
             is_ancestor{ old, new } => Ask::is_ancestor{ old = try keep_text{ keep, text = old }, new = try keep_text{ keep, text = new } },
+            is_held{ oid } => Ask::is_held{ oid },
             ignored{ folder, most } => Ask::ignored{ folder = try keep_text{ keep, text = folder }, most },
             leftovers{ folder } => Ask::leftovers{ folder = try keep_text{ keep, text = folder } },
         }
@@ -123,7 +127,7 @@ namespace work {
                 let mut own = leftovers
                 git::free_leftovers{ leftovers = &own }
             }
-            none | not_conflicted | no_commit | is_ancestor => {}
+            none | not_conflicted | no_commit | is_ancestor | is_held => {}
         }
         answer = Answer::none
     }
@@ -146,6 +150,7 @@ namespace work {
             not_conflicted => { return b.* is not_conflicted }
             no_commit => { return b.* is no_commit }
             is_ancestor{ yes } => { return b.* is is_ancestor{ yes == yes } }
+            is_held{ yes } => { return b.* is is_held{ yes == yes } }
             ignored{ ignored } => {
                 let ignored{ ignored = other } = b.* else { return false }
                 return ignored.count == other.count and is_same_text{ a = ignored.text, b = other.text }
@@ -215,7 +220,7 @@ namespace work {
                 unstaged | untracked | conflicted => files,
             },
             conflict => files,
-            preview_merge | preview_rebase | is_ancestor => refs,
+            preview_merge | preview_rebase | is_ancestor | is_held => refs,
             amend => @max(files, head),
             // It fails until the submodule has both commits.
             moved_submodule => get_time{ changes, sort = Sort::submodules },
@@ -315,6 +320,7 @@ namespace work {
                 }
                 return Answer::leftovers{ leftovers }
             }
+            is_held{ oid } => { return Answer::is_held{ yes = try git::is_held{ &proc, &fs, said, dir, oid, except = [] } } }
             is_ancestor{ old, new } => { return Answer::is_ancestor{ yes = try git::is_ancestor{ &proc, &fs, &said, dir, old, new } } }
         }
     }

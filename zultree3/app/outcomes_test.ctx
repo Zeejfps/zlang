@@ -60,7 +60,7 @@ namespace zultree3_tests {
         if part is partly{ line, words } { @expect(&t, line == tr::delete_not_merged{ lang } and git::starts_with{ text = words, prefix = "b: " }) }
         // What helps with a sign-in is another thing before there is a repository.
         let fault = work::Outcome::failed{ fault = work::Fault::needs_sign_in{ why = git::SignIn::no_password } }
-        let mut clone = make_report{ heap = &h, action = work::Action::clone{ url = "u", path = "p", options = git::CloneOptions{ .. } }, outcome = fault, words = "" }
+        let mut clone = make_report{ heap = &h, action = work::Action::clone{ url = "u", path = "p", options = git::CloneOptions{ .. }, profile = 0 }, outcome = fault, words = "" }
         clone.repo = 0
         let cloned = zultree3::describe_outcome{ lang, report = &clone, &text }
         if cloned is wrong{ line } { @expect(&t, line == tr::fault_clone_no_password{ lang }) } else { @expect(&t, false) }

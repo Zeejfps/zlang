@@ -1,0 +1,57 @@
+frames 5
+key digit_4 alt
+frames 5
+value "submodules" 1
+shot {shot}-section.png
+click "initialise"
+frames 8
+value "submodules" 0
+click "update submodules"
+frames 4
+expect "update submodules/go" focused
+shot {shot}-update.png
+key enter
+frames 8
+click "repos/#1"
+frames 2
+key right
+frames 4
+# 2 a 3 b 4 c
+expect "repos/#4/name" enabled
+key menu
+frames 2
+click "repo menu/add submodule"
+frames 4
+type "{root}/lib.git"
+click "add submodule/module path"
+type "libs/a"
+frames 2
+key enter
+frames 8
+text "add submodule/status" "There is something in that folder already."
+shot {shot}-add-failed.png
+click "add submodule/module path"
+key a ctrl
+type "libs/d"
+frames 2
+key enter
+frames 10
+text "repos/#5/name" d
+# a has a file of the user's.
+click "repos/#2"
+frames 5
+key menu
+frames 3
+shot {shot}-menu.png
+click "repo menu/remove submodule"
+frames 5
+expect "remove submodule/cancel" focused
+click "remove submodule/go"
+frames 6
+text "remove submodule/status" "Files in it are changed or new, and would be lost."
+shot {shot}-remove.png
+click "remove submodule/module force"
+click "remove submodule/go"
+frames 8
+text "status repo" it
+text "repos/#2/name" b

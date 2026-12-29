@@ -1,5 +1,6 @@
 // ui_sdl: the folder picker on macOS (plan section 12.20): NSOpenPanel, folders only
-// (`canChooseDirectories` on, `canChooseFiles` off, one at a time, new folders allowed), shown as a
+// (`canChooseDirectories` on, `canChooseFiles` off, one at a time, new folders allowed; the other way
+// about for a file), shown as a
 // sheet on the window that asked (`beginSheetModalForWindow:completionHandler:`; without that
 // window, `beginWithCompletionHandler:`). A sheet does not hold the program's loop: AppKit runs it
 // from the run loop SDL drives as it pumps events, and calls the completion block there when the
@@ -116,10 +117,10 @@ namespace ui_sdl {
             return false
         }
         box.panel = panel
-        send_flag{ &sdl, receiver = panel, selector = files, flag = 0 }
-        send_flag{ &sdl, receiver = panel, selector = folders_sel, flag = 1 }
+        send_flag{ &sdl, receiver = panel, selector = files, flag = if picker.files { 1 } else { 0 } }
+        send_flag{ &sdl, receiver = panel, selector = folders_sel, flag = if picker.files { 0 } else { 1 } }
         send_flag{ &sdl, receiver = panel, selector = many, flag = 0 }
-        send_flag{ &sdl, receiver = panel, selector = create, flag = 1 }
+        send_flag{ &sdl, receiver = panel, selector = create, flag = if picker.files { 0 } else { 1 } }
         let mut buf: [FOLDER_PATH_MOST + 1]u8
         // A sheet shows no title: the message says it.
         let said = make_ns_text{ &sdl, watch, text = title, buf = buf[..] }

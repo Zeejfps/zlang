@@ -1,0 +1,195 @@
+// A repo's own icon in Repos: a picture, or its folder in a colour of the user's. The store has which
+// (notes of the repo); a picture is a small PNG of the app's own, in `icons` beside the store, named by
+// what is in it, so that the file it was made from may go.
+//
+//   get_folder_color, set_folder_color
+//   import_icon       makes a picture the repo's
+//   read_icon         a PNG, a JPEG or an ICO file's picture
+//   follow_icons      reads those that aren't yet; show_repo_icon draws one
+
+use std::{Fs, fs, heap, list}
+
+namespace zultree3 {
+    const ICON_COLOR: []u8 = "icon color"
+    const ICON_IMAGE: []u8 = "icon image"
+    const ICON_FOLDER: []u8 = "icons"
+    // A larger one is made smaller; a file of more bytes isn't read.
+    const ICON_SIDE: u32 = 128
+    const ICON_BYTES: u64 = 25165824
+
+    // `name`: the file's, hashed, 0 while there is none. One that can't be read is as none.
+    struct RepoIcon { repo: u64, name: u64, picture: ui_pic::Picture }
+
+    struct Icons { heap: *mut heap::Heap, all: list::List(RepoIcon, heap::Heap) }
+
+    fn make_icons { heap: *mut heap::Heap } -> Icons { return Icons{ heap, all = list::new(RepoIcon){ realloc = heap::alloc, heap } } }
+
+    fn get_folder_color { store: store::Store, repo: u64 } -> ?u32 { return read_hex{ text = store::get_note{ store, repo, key = ICON_COLOR } ifnull { return null } } }
+
+    fn set_folder_color { mut store: store::Store, repo: u64, color: ?u32 } -> ! {
+        let mut text = git::make_text{ heap = store.heap }
+        defer list::free{ list = &text }
+        if let rgb = color { try git::push_fmt{ into = &text, text = @fmt("{}", write_hex{ rgb, _ }) } }
+        try store::set_note{ &store, repo, key = ICON_COLOR, value = see_text{ text } }
+    }
+
+    error no_icon
+
+    // The largest of an ICO file's pictures, as it is in there: a PNG, or a bitmap without its file's head.
+    fn find_icon_part { bytes: []u8 } -> ?[]u8 from bytes {
+        if bytes.len < 22 or bytes[..4] != "\x00\x00\x01\x00" { return null }
+        let count = @as(usize, read_le{ bytes, at = 4, count = 2 } ifnull { return null })
+        let mut best: ?[]u8 = null
+        let mut size: u32 = 0
+        for i in 0..count {
+            let at = 6 + 16 * i
+            if at + 16 > bytes.len { break }
+            let side: u32 = if bytes[at] == 0 { 256 } else { @as(u32, bytes[at]) }
+            let len = @as(usize, read_le{ bytes, at = at + 8, count = 4 } ifnull { break })
+            let from = @as(usize, read_le{ bytes, at = at + 12, count = 4 } ifnull { break })
+            if from > bytes.len or len > bytes.len - from or side <= size { continue }
+            size = side
+            best = bytes[from..from + len]
+        }
+        return best
+    }
+
+    fn read_le { bytes: []u8, at: usize, count: usize } -> ?u32 {
+        if at + count > bytes.len { return null }
+        let mut n: u32 = 0
+        for i in 0..count { n = n | @as(u32, bytes[at + i]) << @as(u32, 8 * i) }
+        return n
+    }
+
+    // An ICO's bitmap: twice as high as it says, a mask of what isn't there under its colours. Of 24 and 32
+    // bits a pixel, as icons are now.
+    fn read_icon_bitmap { heap: *mut heap::Heap, bytes: []u8 } -> !image::Pixels {
+        let head = @as(usize, read_le{ bytes, at = 0, count = 4 } ifnull { return no_icon })
+        let width = read_le{ bytes, at = 4, count = 4 } ifnull { return no_icon }
+        let height = (read_le{ bytes, at = 8, count = 4 } ifnull { return no_icon }) / 2
+        let bits = read_le{ bytes, at = 14, count = 2 } ifnull { return no_icon }
+        if head < 40 or width == 0 or height == 0 or width > 256 or height > 256 or bits != 24 and bits != 32 { return no_icon }
+        let w = @as(usize, width)
+        let h = @as(usize, height)
+        let each = @as(usize, bits / 8)
+        let line = (w * each + 3) / 4 * 4
+        let mask = (w + 31) / 32 * 4
+        if head > bytes.len or bytes.len - head < line * h { return no_icon }
+        let has_mask = bytes.len - head - line * h >= mask * h
+        let rgba = try std::alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = w * h * 4 }
+        let mut solid = false
+        for y in 0..h { for x in 0..w {
+            let from = head + (h - 1 - y) * line + x * each
+            let to = (y * w + x) * 4
+            rgba[to] = bytes[from + 2]
+            rgba[to + 1] = bytes[from + 1]
+            rgba[to + 2] = bytes[from]
+            rgba[to + 3] = if each == 4 { bytes[from + 3] } else { 0 }
+            if rgba[to + 3] != 0 { solid = true }
+        } }
+        // Without an alpha of its own the mask says it.
+        if not solid { for y in 0..h { for x in 0..w {
+            let bit = if has_mask { bytes[head + line * h + (h - 1 - y) * mask + x / 8] >> @as(u8, 7 - x % 8) & 1 } else { 0 }
+            rgba[(y * w + x) * 4 + 3] = if bit == 0 { 255 } else { 0 }
+        } } }
+        return image::Pixels{ width, height, rgba }
+    }
+
+    // The picture in the file, no larger than ICON_SIDE; fails for one that is none.
+    fn read_icon { mut fs: Fs, heap: *mut heap::Heap, path: []u8 } -> !ui_pic::Picture {
+        if try fs::size{ &fs, path } > ICON_BYTES { return no_icon }
+        let bytes = try fs::read_all{ &fs, heap, realloc = heap::alloc, path }
+        defer store::free_text{ heap, text = bytes }
+        let part = find_icon_part{ bytes } ifnull bytes
+        let kind = image::find_kind{ bytes = part }
+        let mut pixels = if part.len < bytes.len and kind == image::Kind::unknown { try read_icon_bitmap{ heap, bytes = part } } else {
+            if kind != image::Kind::png and kind != image::Kind::jpeg { return no_icon }
+            try image::decode(heap::Heap){ realloc = heap::alloc, heap, bytes = part, kind, limits = image::Limits{ .. } }
+        }
+        let side = @max(pixels.width, pixels.height)
+        if side > ICON_SIDE {
+            let small = image::scale_pixels(heap::Heap){ realloc = heap::alloc, heap, pixels, width = @max(pixels.width * ICON_SIDE / side, 1), height = @max(pixels.height * ICON_SIDE / side, 1) }
+            image::free_pixels(heap::Heap){ realloc = heap::alloc, heap, pixels = &pixels }
+            pixels = try small
+        }
+        return ui_pic::Picture{ pixels, kind = image::Kind::png, bytes = bytes.len, .. }
+    }
+
+    // Keeps the picture as the repo's: the file is written before the store names it.
+    fn import_icon { mut fs: Fs, mut store: store::Store, repo: u64, pixels: image::Pixels } -> ! {
+        let heap = store.heap
+        let png = try png::encode_compressed(heap::Heap){ realloc = heap::alloc, heap, image = png::Image{ width = pixels.width, height = pixels.height, rgba = pixels.rgba }, alpha = true }
+        defer store::free_text{ heap, text = png }
+        let mut name = git::make_text{ heap }
+        defer list::free{ list = &name }
+        let bytes: []u8 = png
+        try git::push_fmt{ into = &name, text = @fmt("{:016x}.png", @hash(bytes)) }
+        let dir = try store::join_texts{ heap, texts = [store.dir, "/", ICON_FOLDER] }
+        defer store::free_text{ heap, text = dir }
+        try make_folders{ &fs, dir }
+        try store::write_file{ &fs, heap, dir, name = see_text{ text = name }, bytes }
+        try store::set_note{ &store, repo, key = ICON_IMAGE, value = see_text{ text = name } }
+    }
+
+    fn write_icon_path { store: store::Store, name: []u8 } -> ![]mut u8 { return try store::join_texts{ heap = store.heap, texts = [store.dir, "/", ICON_FOLDER, "/", name] } }
+
+    // As make_folder of folder.ctx names its own: one name, no way out of the folder.
+    fn is_icon_name { name: []u8 } -> bool { return name.len > 0 and is_folder_name{ name, windows = true } }
+
+    fn find_repo_icon { icons: Icons, repo: u64 } -> ?usize {
+        for i at at in list::items{ list = icons.all } { if i.repo == repo { return at } }
+        return null
+    }
+
+    // Before the frame: an icon that is another than the one that was read.
+    fn follow_icons { mut ui: ui::Ui, mut fs: Fs, mut app: App } {
+        for i in 0..store::count_repos{ store = app.store } {
+            let repo = store::get_repo{ store = app.store, at = i }.id
+            let note = store::get_note{ store = app.store, repo, key = ICON_IMAGE } ifnull ""
+            let name = if is_icon_name{ name = note } { @hash(note) | 1 } else { 0 }
+            let at = find_repo_icon{ icons = app.icons, repo }
+            if let k = at { if list::items{ list = app.icons.all }[k].name == name { continue } }
+            if at == null and name == 0 { continue }
+            if let k = at { drop_icon{ &ui, icons = &app.icons, at = k } }
+            if name == 0 { continue }
+            let path = write_icon_path{ store = app.store, name = note } iferr { continue }
+            defer store::free_text{ heap = app.heap, text = path }
+            let picture = read_icon{ &fs, heap = app.heap, path } iferr { ui_pic::Picture{ .. } }
+            list::push{ list = &app.icons.all, item = RepoIcon{ repo, name, picture } } iferr {}
+        }
+        let mut k: usize = 0
+        while k < app.icons.all.len { if store::find_repo{ store = app.store, repo = list::items{ list = app.icons.all }[k].repo } == null { drop_icon{ &ui, icons = &app.icons, at = k } } else { k = k + 1 } }
+    }
+
+    fn drop_icon { mut ui: ui::Ui, mut icons: Icons, at: usize } {
+        let mut own = list::items{ list = icons.all }[at].picture
+        ui_pic::free_picture{ &ui, heap = icons.heap, pic = &own }
+        store::drop_at(RepoIcon){ list = &icons.all, at }
+    }
+
+    // The picture in the middle of a square `side` logical units wide; false where there is none to draw.
+    fn show_picture_in { mut ui: ui::Ui, heap: *mut heap::Heap, mut picture: ui_pic::Picture, side: f32 } -> bool {
+        let p = picture.pixels
+        if p.width == 0 or p.height == 0 { return false }
+        let room = @as(u32, @max(ui::to_pixels{ ui, length = side }, 1))
+        let most = @max(p.width, p.height)
+        // A small one is drawn larger, by the one that shows it, never made larger.
+        let shrunk = @min(room, most)
+        let image = ui_pic::show_rendition{ &ui, heap, source = p, r = &picture.view, width = @max(p.width * shrunk / most, 1), height = @max(p.height * shrunk / most, 1) }
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = side }, height = ui::fix{ size = side }, .. } }
+        if let i = image {
+            let w = @as(i32, @max(p.width * room / most, 1))
+            let h = @as(i32, @max(p.height * room / most, 1))
+            ui::paint_image{ &ui, rect = ui::Rect{ x = (@as(i32, room) - w) / 2, y = (@as(i32, room) - h) / 2, w, h }, image = i, uv = ui::Uv{ .. }, tint = ui::Color{ r = 255, g = 255, b = 255, .. }, quarter = 0, angle = 0.0, blend = ui::Blend::alpha }
+        }
+        ui::end{ &ui, scope = el }
+        return true
+    }
+
+    // What stands before a repo's name: its picture, or a folder.
+    fn show_repo_icon { mut ui: ui::Ui, mut app: App, repo: u64, size: f32, color: ui::Color, gone: bool } {
+        if let at = find_repo_icon{ icons = app.icons, repo } { if show_picture_in{ &ui, heap = app.heap, picture = &list::items{ list = app.icons.all }[at].picture, side = size + 2.0 } { return } }
+        let own = if let rgb = get_folder_color{ store = app.store, repo } { if gone { color } else { paint{ hex = rgb } } } else { color }
+        ui::add_icon{ &ui, icon = ui::lucide::folder_git_2, size, color = own }
+    }
+}

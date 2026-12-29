@@ -7,8 +7,11 @@
 use std::list
 
 namespace zultree3 {
-    // What may be done about how it ended: `help_text` is the lock's file, for one that is in the way.
-    union Help { none, remove_lock{ sure: bool }, open_terminal, make_branch{ oid: git::Oid }, show_stash{ oid: git::Oid }, keep_aside }
+    // What may be done about how it ended: `help_text` is the lock's file, for one that is in the way; what
+    // was left behind, a path a line; or the folder to be opened.
+    union Help { none, remove_lock{ sure: bool }, open_terminal, make_branch{ oid: git::Oid }, show_stash{ oid: git::Oid }, keep_aside, drop_aside, clear_leftovers, open_folder }
+
+    // `drop_aside`: the same action as `keep_aside`, of a note that names nothing.
 
     // `quiet`: nothing need be said, as the app shows it. `stopped`: the user asked for that. `asks`:
     // nothing was done, as something would be lost (losing.ctx). `partly`: it was done, and there is
@@ -33,7 +36,7 @@ namespace zultree3 {
         match report.outcome {
             would_lose => { return End::asks }
             failed{ fault } => { return describe_fault{ lang, report, fault } }
-            done => { return if report.action is fetch { End::done{ text = tr::done_fetch{ lang } } } else { End::quiet } }
+            done => { return match report.action { fetch => End::done{ text = tr::done_fetch{ lang } }, clear_leftover => End::done{ text = tr::done_leftovers{ lang } }, else => End::quiet } }
             not_done => { return describe_not_done{ lang, action = report.action, words } }
             // Where kept, the notice of the stash tells of it (Report.aside).
             aside_kept{ how } => {
@@ -90,7 +93,10 @@ namespace zultree3 {
                     moved => make_partly{ title = tr::abort_over{ lang }, line = tr::abort_moved{ lang }, words },
                 }
             }
-            merged{ how } => { return describe_merged{ lang, how, action = report.action, words } }
+            merged{ how } => {
+                if report.action is update_submodules { return describe_updated{ lang, how, words } }
+                return describe_merged{ lang, how, action = report.action, words }
+            }
             pulled{ how } => { return describe_pulled{ lang, how, words } }
             pushed{ how } => { return describe_pushed{ lang, how, action = report.action, words } }
             remote_edited{ how } => {
@@ -136,7 +142,7 @@ namespace zultree3 {
                     has_submodules => { return make_wrong{ line = tr::worktree_has_submodules{ lang }, words } }
                     left{ path } => { git::push_fmt{ into = &text, text = tr::worktree_left{ lang, path = git::view{ text = report.words, span = path }, _ } } iferr {} }
                 }
-                return make_partly{ title = tr::worktree_removed{ lang }, line = list::items{ list = text }, words }
+                return End::partly{ title = tr::worktree_removed{ lang }, line = list::items{ list = text }, words, help = Help::open_folder }
             }
             module_removed{ how } => {
                 return match how {
@@ -188,6 +194,7 @@ namespace zultree3 {
             // Its commit was staged already.
             stage_submodule => End::quiet,
             deinit_submodule => make_wrong{ line = tr::folder_changed{ lang }, words },
+            clear_leftover => make_wrong{ line = tr::leftover_gone{ lang }, words },
             else => make_wrong{ line = tr::failed_other{ lang }, words },
         }
     }
@@ -231,6 +238,17 @@ namespace zultree3 {
         }
     }
 
+    // Of submodules that were to come to their commits. What stopped is inside one of them.
+    fn describe_updated { lang: l10n::Lang, how: git::Merged, words: []u8 } -> End from words {
+        return match how {
+            done => End::done{ text = tr::done_modules{ lang } },
+            up_to_date | nothing => End::done{ text = tr::done_pull_nothing{ lang } },
+            conflicts | stopped | stash_conflicts => make_partly{ title = tr::modules_stopped{ lang }, line = tr::modules_conflicts{ lang }, words },
+            would_overwrite => make_wrong{ line = tr::modules_overwrite{ lang }, words },
+            busy | not_fast_forward | needs_parent => make_wrong{ line = tr::pull_busy{ lang }, words },
+        }
+    }
+
     fn get_stopped_title { lang: l10n::Lang, action: work::Action } -> []u8 {
         return match action { merge => tr::stopped_merge{ lang }, rebase => tr::stopped_rebase{ lang }, cherry_pick => tr::stopped_cherry_pick{ lang }, revert => tr::stopped_revert{ lang }, else => tr::stopped_again{ lang } }
     }
@@ -238,6 +256,8 @@ namespace zultree3 {
     // Whether what is left to do is in Changes: files in conflict, an operation that has stopped, or what a
     // squash has staged.
     fn ends_in_changes { report: *work::Report } -> bool {
+        // Inside a submodule, that is.
+        if report.action is update_submodules { return false }
         let how = match report.outcome {
             merged{ how = own } => own,
             pulled{ how = own } => if own is merged{ how = inner } { inner } else { return false },
@@ -390,6 +410,9 @@ namespace zultree3 {
             fast_forward => tr::failed_forward{ lang }, delete_branches => tr::failed_delete{ lang },
             merge => tr::failed_merge{ lang }, rebase => tr::failed_rebase{ lang }, cherry_pick => tr::failed_cherry_pick{ lang }, revert => tr::failed_revert{ lang }, reset => tr::failed_reset{ lang },
             take_side | take_both | resolve | mark_resolved => tr::failed_resolve{ lang }, keep_aside => tr::failed_aside{ lang },
+            add_worktree => tr::failed_worktree{ lang }, remove_worktree => tr::failed_remove_worktree{ lang }, prune_worktrees => tr::failed_prune{ lang }, unlock_worktree => tr::failed_unlock{ lang },
+            add_submodule => tr::failed_module{ lang }, update_submodules => tr::failed_modules{ lang }, remove_submodule => tr::failed_remove_module{ lang },
+            write_profile => tr::failed_identity{ lang }, clear_leftover => tr::failed_leftovers{ lang },
             create_stash => tr::failed_stash{ lang }, apply_stash | pop_stash => tr::failed_apply{ lang },
             else => tr::failed_other{ lang },
         }

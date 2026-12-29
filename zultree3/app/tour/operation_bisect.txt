@@ -1,0 +1,10 @@
+frames 4
+key digit_4 alt
+frames 6
+text "operation" "Bisect in progress"
+shot {shot}.png
+click "abort"
+frames 4
+click "abort/go"
+frames 6
+expect "amend"

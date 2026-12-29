@@ -148,6 +148,7 @@ namespace zultree3 {
             any = true
             let mut text = git::make_text{ heap = app.heap }
             let end = describe_outcome{ lang = app.lang, report = &report, &text }
+            if is_well{ end } { follow_done{ &app, report = &report } }
             // The files that were on their way are there, or are put back.
             settle_changes{ &app, report = &report, end }
             // What git had put aside is told of whatever else is.
@@ -163,7 +164,7 @@ namespace zultree3 {
             // A dialog that waits for it says itself how it went, or one asks what is to be done.
             if not take_dialog_report{ &app, report = &report, end } and not ask_on{ &app, report = &report } { say_end{ &app, report = &report, end } }
             if report.repo == app.store.active and ends_in_changes{ report = &report } { show_panel{ tabs = &app.tabs, tab = TAB_CHANGES } }
-            if report.left_over.len > 0 { say_warned{ &app, repo = report.repo, title = tr::left_over_title{ lang = app.lang }, line = tr::left_over{ lang = app.lang }, words = list::items{ list = report.left_over }, help = Help::none } }
+            if report.left_over.len > 0 { say_left_over{ &app, report = &report } }
             // What it was hindered by may be what is put aside: that is offered again.
             if report.outcome is merged{ how } { if how is busy { app.views.told_left = null } }
             ask_to_drop{ &app, report = &report, end }
@@ -172,6 +173,42 @@ namespace zultree3 {
         }
         if any { note_change{ &app } }
         return any
+    }
+
+    // What was begun and stays: why, and which folder, to be looked into.
+    fn say_left_over { mut app: App, report: *work::Report } {
+        let lang = app.lang
+        let words: []u8 = list::items{ list = report.left_over }
+        let made: ?[]u8 = match report.action { clone{ path } | add_worktree{ path } => path, else => null }
+        let module = report.action is add_submodule
+        let line = if report.action is clone { tr::left_over_clone{ lang } } else if made != null { tr::left_over_worktree{ lang } } else if module { tr::left_over_module{ lang } } else { tr::left_over{ lang } }
+        let path = made ifnull ""
+        // The first of them that is a folder, or else the one it was all to be in.
+        say_line{ &app, repo = report.repo, tone = Tone::warned, title = if made != null or module { tr::left_over_folder{ lang } } else { tr::left_over_title{ lang } }, line, words, help = if path.len > 0 { Help::open_folder } else { Help::none }, help_text = path }
+    }
+
+    // What the list of repos and the store follow with once an action is done.
+    fn follow_done { mut app: App, report: *work::Report } {
+        match report.action {
+            add_worktree | add_submodule => { store::set_note{ store = &app.store, repo = report.repo, key = UNFOLDED, value = "1" } iferr {} }
+            remove_worktree{ path } => { forget_nested{ &app, path } }
+            remove_submodule{ path } => {
+                let r = store::find_repo{ store = app.store, repo = report.repo } ifnull { return }
+                let folder = store::join_texts{ heap = app.heap, texts = [r.path, "/", path] } iferr { return }
+                defer store::free_text{ heap = app.heap, text = folder }
+                forget_nested{ &app, path = folder }
+            }
+            // The repository has it itself now.
+            write_profile => { unpin_profile{ &app, repo = report.repo } }
+            else => {}
+        }
+    }
+
+    // A worktree or a submodule that was opened, and is gone.
+    fn forget_nested { mut app: App, path: []u8 } {
+        let id = store::find_repo_by_path{ store = app.store, path, windows = app.windows } ifnull { return }
+        let r = store::find_repo{ store = app.store, repo = id } ifnull { return }
+        if r.under != 0 { forget_repo{ &app, repo = id } }
     }
 
     fn drop_failed { mut app: App, repo: u64, title: []u8 } {
@@ -197,6 +234,7 @@ namespace zultree3 {
         let ongoing = see_data(work::Ongoing){ seen = work::get_operation{ work = app.work, repo = app.store.active } } ifnull { return }
         if ongoing.operation.aside is kept{ stash } { say_aside{ &app, repo = app.store.active, stash } }
         if ongoing.operation.aside is left{ stash } { offer_aside{ &app, repo = app.store.active, stash } }
+        if ongoing.operation.aside is bad { offer_bad_aside{ &app, repo = app.store.active } }
     }
 
     // Changes that only a file of git's tells of. While an action runs they may be that one's.
@@ -208,17 +246,31 @@ namespace zultree3 {
         say_warned{ &app, repo, title = tr::aside_left_title{ lang = app.lang }, line = tr::aside_left{ lang = app.lang }, words = "", help = Help::keep_aside }
     }
 
+    // A note of git's that names nothing there is, which it merges nothing with until that is out of the way.
+    // Once for each repo, by a hash that is no stash's.
+    fn offer_bad_aside { mut app: App, repo: u64 } {
+        let mut none = git::Oid{ .. }
+        for k in 0..8 { none.bytes[k] = @trunc(u8, repo >> @as(u64, 8 * k)) }
+        if app.views.told_left == none or is_again{ seen = work::get_operation{ work = app.work, repo } } { return }
+        let state = work::get_state{ work = app.work, repo } ifnull { return }
+        if state.running != null or state.waiting > 0 { return }
+        app.views.told_left = none
+        say_warned{ &app, repo, title = tr::aside_broken_title{ lang = app.lang }, line = tr::aside_broken{ lang = app.lang }, words = "", help = Help::drop_aside }
+    }
+
     fn say_end { mut app: App, report: *work::Report, end: End } {
         // That it failed before is over.
         if is_well{ end } { drop_failed{ &app, repo = report.repo, title = get_failed_title{ lang = app.lang, action = report.action } } }
         match end {
             // What a commit's hooks said is there to read though it was made.
             done{ text } => { say_done{ &app, repo = report.repo, title = text, words = if report.action is commit { list::items{ list = report.words } } else { "" } } }
-            partly{ title, line, words, help } => { say_warned{ &app, repo = report.repo, title, line, words, help } }
+            partly{ title, line, words, help } => { say_line{ &app, repo = report.repo, tone = Tone::warned, title, line, words, help, help_text = if help is open_folder and report.action is remove_worktree{ path } { path } else { "" } } }
             wrong{ line, words, help, help_text } => { say_failed{ &app, repo = report.repo, title = get_failed_title{ lang = app.lang, action = report.action }, line, words, help, help_text } }
             quiet | stopped | asks => {}
         }
         if report.action is init{ path } | clone{ path } { if is_well{ end } { list_folder{ &app, path, under = 0 } } }
+        // The profile that was picked is the repo's from then on, as the one its address matches may be another.
+        if report.action is clone{ path, profile } { if is_well{ end } and profile != 0 { if let id = store::find_repo_by_path{ store = app.store, path, windows = app.windows } { pin_profile{ &app, repo = id, profile } } } }
     }
 
     // Its row in Branches, and its commit in History.
@@ -282,14 +334,16 @@ namespace zultree3 {
         if n.line.len > 0 { ui::add_text{ &ui, text = cut_long{ text = list::items{ list = n.line } }, style = ui::TextStyle{ color = t.text_muted, size = get_small{ theme = t }, wrap = true, .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ right = 8.0, .. }, .. } } }
         if n.words.len > 0 or not (n.help is none) {
             let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ gap = 6.0, padding = ui::Insets{ top = 4.0, .. }, .. } }
-            let words = match n.help { none => "", remove_lock{ sure } => if sure { tr::notice_remove_lock_sure{ lang } } else { tr::notice_remove_lock{ lang } }, open_terminal => tr::command_terminal{ lang }, make_branch => tr::notice_make_branch{ lang }, show_stash => tr::notice_show_stash{ lang }, keep_aside => tr::notice_keep_aside{ lang } }
+            let words = match n.help { none => "", remove_lock{ sure } => if sure { tr::notice_remove_lock_sure{ lang } } else { tr::notice_remove_lock{ lang } }, open_terminal => tr::command_terminal{ lang }, make_branch => tr::notice_make_branch{ lang }, show_stash => tr::notice_show_stash{ lang }, keep_aside => tr::notice_keep_aside{ lang }, drop_aside => tr::notice_drop_aside{ lang }, clear_leftovers => tr::notice_clear{ lang }, open_folder => tr::command_reveal{ lang } }
             if words.len > 0 {
                 if ui::add_button{ &ui, label = words, opts = ui::Opts{ id = "help", .. } } {
                     match n.help {
                         remove_lock{ sure } => { act{ &app, repo = n.repo, action = work::Action::remove_lock{ path = list::items{ list = n.help_text }, sure } } }
                         make_branch{ oid } => { open_create_branch_at{ &app, repo = n.repo, oid } }
                         show_stash{ oid } => { go_to_stash{ &app, repo = n.repo, oid } }
-                        keep_aside => { act{ &app, repo = n.repo, action = work::Action::keep_aside } }
+                        clear_leftovers => { clear_leftovers{ &app, repo = n.repo, paths = list::items{ list = n.help_text } } }
+                        open_folder => { wish_for_path{ &app, kind = WishKind::reveal, repo = 0, path = list::items{ list = n.help_text }, url = "" } }
+                        keep_aside | drop_aside => { act{ &app, repo = n.repo, action = work::Action::keep_aside } }
                         open_terminal => { wish_for{ &app, kind = WishKind::terminal, repo = n.repo } }
                         none => {}
                     }

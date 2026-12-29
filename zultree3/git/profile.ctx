@@ -56,11 +56,11 @@ namespace git {
         list::free{ list = &env.entries }
     }
 
-    // What makes a git run as `profile`, over what the repository and the user have set; a commit
-    // that is made again keeps its author. The entries are `list::items{ list = env.entries }`, to go
+    // What makes a git run as `profile`, over what the repository and the user have set; a name or an email
+    // that is empty stays as they have it. A commit that is made again keeps its author. The entries are `list::items{ list = env.entries }`, to go
     // with the caller's others in Said.env. Free it with free_profile_env.
     fn make_profile_env { heap: *mut heap::Heap, profile: Profile } -> !ProfileEnv {
-        try check_profile{ profile }
+        for value in [profile.name, profile.email, profile.ssh_command] { try check_setting{ value } }
         let mut env = ProfileEnv{ text = make_text{ heap }, spans = list::new(Span){ realloc = heap::alloc, heap }, entries = make_args{ heap } }
         fill_profile_env{ &env, profile } iferr err{ error } {
             free_profile_env{ &env }

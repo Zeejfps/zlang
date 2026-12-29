@@ -10,8 +10,16 @@
 use std::{ascii, heap, list}
 
 namespace zultree3 {
-    // A worktree or a submodule of the repo `under`, as git tells of it. Its texts are Work's.
-    struct Inside { under: u64, submodule: bool, path: []u8, branch: []u8, usable: bool = true }
+    // How a worktree or a submodule is. `missing`: its folder is gone. `moved`: a submodule at another
+    // commit than the one recorded. `changed`: its files are.
+    enum InsideState: u8 { fine, missing, locked, not_initialised, conflicted, moved, changed }
+
+    // A worktree or a submodule of the repo `under`, as git tells of it. Its texts are Work's. `name` is a
+    // submodule's path in the repository, and `url` its remote's.
+    struct Inside { under: u64, submodule: bool, path: []u8, branch: []u8, state: InsideState = InsideState::fine, name: []u8 = "", url: []u8 = "" }
+
+    // Whether it can be gone to.
+    fn is_usable { inside: Inside } -> bool { return inside.state != InsideState::missing and inside.state != InsideState::not_initialised }
 
     // How a row can be unfolded.
     enum Fold: u8 { none, folded, open }

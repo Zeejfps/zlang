@@ -44,6 +44,33 @@ namespace git_conflict_tests {
         return try git::take_both{ &proc, &fs, said = &s.said, dir = s.dir, path }
     }
 
+    // Each side has a commit of the submodule, which this repository hasn't.
+    #test
+    fn a_submodule_is_in_conflict { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "module-conflict" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let one: []u8 = "160000,1111111111111111111111111111111111111111,mod"
+        let two: []u8 = "160000,2222222222222222222222222222222222222222,mod"
+        let three: []u8 = "160000,3333333333333333333333333333333333333333,mod"
+        try scene::git{ &proc, &fs, &t, &s, args = ["update-index", "--add", "--cacheinfo", one] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "base"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "-b", "other"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["update-index", "--cacheinfo", two] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "theirs"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["update-index", "--cacheinfo", three] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "ours"] }
+        let mut into = git::make_text{ heap = &h }
+        defer list::free{ list = &into }
+        @expect(&t, try git::read_versions{ &proc, &fs, said = &s.said, dir = s.dir, path = "mod", most = 100, &into } == null)
+        _ = try scene::try_in{ &proc, &fs, &s, dir = s.dir, args = ["merge", "-q", "other"] }
+        let found = try git::read_versions{ &proc, &fs, said = &s.said, dir = s.dir, path = "mod", most = 100, &into }
+        @require(&t, found != null)
+        let versions: git::Versions = found
+        @expect(&t, versions.base is missing and versions.ours is missing and versions.theirs is missing)
+    }
+
     #test
     fn takes_a_side { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }

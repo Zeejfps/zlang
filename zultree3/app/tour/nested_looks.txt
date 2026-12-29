@@ -1,0 +1,70 @@
+# 1 it, 2 a 3 b 4 c, 5 old
+frames 5
+key digit_4 alt
+frames 4
+click "repos/#1"
+frames 2
+key right
+frames 4
+shot {shot}-panels.png
+click "repos/#1"
+frames 5
+key menu
+frames 2
+click "repo menu/new worktree"
+frames 6
+shot {shot}-worktree.png
+key escape
+frames 3
+click "repos/#1"
+frames 5
+key menu
+frames 2
+click "repo menu/add submodule"
+frames 6
+shot {shot}-module.png
+key escape
+frames 3
+click "repos/#1"
+frames 5
+key menu
+frames 2
+click "repo menu/update submodules"
+frames 6
+shot {shot}-update.png
+key escape
+frames 3
+click "repos/#1"
+frames 5
+key menu
+frames 2
+click "repo menu/customize icon"
+frames 6
+shot {shot}-icon.png
+key escape
+frames 3
+click "repos/#2"
+frames 5
+key menu
+frames 2
+click "repo menu/remove submodule"
+frames 6
+shot {shot}-remove-module.png
+key escape
+frames 3
+click "repos/#5"
+frames 5
+key menu
+frames 2
+click "repo menu/remove worktree"
+frames 6
+shot {shot}-remove.png
+key escape
+frames 3
+click "status identity"
+frames 3
+click "identity menu/manage profiles"
+frames 4
+click "add profile"
+frames 3
+shot {shot}-profiles.png

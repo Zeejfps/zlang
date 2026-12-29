@@ -1,0 +1,63 @@
+// What a crash of this program left behind of clones and new worktrees: looked for once a run beside each
+// repo that is opened, and offered to be cleared away in a notice. Nothing is done without that.
+
+use std::{heap, list}
+
+namespace zultree3 {
+    const SEAT_LEFTOVERS: u64 = 15
+
+    // The repos looked at so far, and the one that is being.
+    struct Sweep { done: list::List(u64, heap::Heap), now: u64 = 0 }
+
+    fn make_sweep { heap: *mut heap::Heap } -> Sweep { return Sweep{ done = list::new(u64){ realloc = heap::alloc, heap }, .. } }
+
+    fn follow_leftovers { mut app: App } {
+        let seat = make_seat{ tab = TAB_REPOS, which = SEAT_LEFTOVERS }
+        let repo = app.store.active
+        if app.sweep.now != 0 and app.sweep.now != repo {
+            // Left before it was answered: it is asked for when it is back.
+            work::leave{ work = &app.work, seat }
+            app.sweep.now = 0
+        }
+        if repo == 0 or app.sweep.now == 0 and has_swept{ sweep = app.sweep, repo } { return }
+        let facts = get_facts{ app, repo } ifnull { return }
+        if not (facts.place is there) { return }
+        app.sweep.now = repo
+        let seen = work::ask{ work = &app.work, seat, repo, ask = work::Ask::leftovers{ folder = "" } }
+        if seen is never { return }
+        if seen is ready{ data } { if data.* is leftovers{ leftovers } { offer_leftovers{ &app, repo, leftovers } } }
+        // Failed too: the user didn't ask, and it is looked for the next time.
+        work::leave{ work = &app.work, seat }
+        list::push{ list = &app.sweep.done, item = repo } iferr {}
+        app.sweep.now = 0
+    }
+
+    fn has_swept { sweep: Sweep, repo: u64 } -> bool {
+        for r in list::items{ list = sweep.done } { if r == repo { return true } }
+        return false
+    }
+
+    fn offer_leftovers { mut app: App, repo: u64, leftovers: git::Leftovers } {
+        if leftovers.all.len == 0 { return }
+        let mut paths = git::make_text{ heap = app.heap }
+        defer list::free{ list = &paths }
+        for one in list::items{ list = leftovers.all } {
+            let span = match one { folder{ path } | worktree{ path } => path }
+            git::push_fmt{ into = &paths, text = @fmt("{}\n", git::view{ text = leftovers.text, span }) } iferr { return }
+        }
+        let words = git::trim{ text = see_text{ text = paths } }
+        // Repos side by side have the same beside them.
+        for n in list::items{ list = app.notices.all } { if n.help is clear_leftovers and see_text{ text = n.help_text } == words { return } }
+        say_line{ &app, repo, tone = Tone::warned, title = tr::leftovers_title{ lang = app.lang }, line = tr::leftovers{ lang = app.lang }, words, help = Help::clear_leftovers, help_text = words }
+    }
+
+    // Each path of `paths`, one a line.
+    fn clear_leftovers { mut app: App, repo: u64, paths: []u8 } {
+        let mut rest = paths
+        while rest.len > 0 {
+            let end = git::find_byte{ text = rest, byte = '\n' } ifnull rest.len
+            if end > 0 { act{ &app, repo, action = work::Action::clear_leftover{ path = rest[..end] } } }
+            rest = rest[@min(end + 1, rest.len)..]
+        }
+    }
+}

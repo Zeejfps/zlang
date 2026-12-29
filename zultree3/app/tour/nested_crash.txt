@@ -1,0 +1,7 @@
+frames 8
+shot {shot}.png
+click "#1/help"
+frames 6
+click "#2/help"
+frames 6
+shot {shot}-cleared.png

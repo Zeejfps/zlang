@@ -35,7 +35,9 @@ namespace zultree3 {
         let lang = ui.lang
         let busy = is_busy{ app }
         let f = &app.dialog.form
-        let frame = begin_frame{ &ui, name = "clone", title = tr::clone_title{ lang }, size = FrameSize{ width = 520.0, height = 330.0 }, busy }
+        // Which profile it is done as is asked where there are any.
+        let profiled = store::count_profiles{ store = app.store } > 0
+        let frame = begin_frame{ &ui, name = "clone", title = tr::clone_title{ lang }, size = FrameSize{ width = 520.0, height = if profiled { 390.0 } else { 330.0 } }, busy }
         let mut entered = add_form_field{ &ui, name = "clone url", label = tr::form_url{ lang }, text = &f.name, hint = "https://github.com/user/repo.git", enabled = not busy }
         {
             let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 3.0, .. } }
@@ -52,6 +54,7 @@ namespace zultree3 {
         }
         follow_clone_name{ form = f }
         if add_form_field{ &ui, name = "clone name", label = tr::clone_name{ lang }, text = &f.last, hint = "", enabled = not busy } { entered = true }
+        if profiled { add_profile_field{ &ui, app, url = see_name{ text = f.name }, choice = &f.choice, enabled = not busy } }
         let url = see_name{ text = f.name }
         let parent = see_name{ text = f.more }
         let name = see_name{ text = f.last }
@@ -63,7 +66,7 @@ namespace zultree3 {
             let mut path = git::make_text{ heap = app.heap }
             defer list::free{ list = &path }
             git::push_fmt{ into = &path, text = @fmt("{}/{}", git::trim_separators{ path = parent }, name) } iferr { return }
-            start_dialog_action{ &app, repo = 0, action = work::Action::clone{ url, path = see_text{ text = path }, options = git::CloneOptions{ .. } } }
+            start_dialog_action{ &app, repo = 0, action = work::Action::clone{ url, path = see_text{ text = path }, options = git::CloneOptions{ .. }, profile = if profiled and f.choice > 0 and f.choice <= store::count_profiles{ store = app.store } { store::get_profile{ store = app.store, at = @as(usize, f.choice) - 1 }.id } else { 0 } } }
             return
         }
         answer_frame{ &app, pressed }
@@ -79,11 +82,11 @@ namespace zultree3 {
         return not windows or name[name.len - 1] != '.'
     }
 
-    fn get_phase_words { lang: l10n::Lang, phase: git::Phase } -> []u8 {
+    fn get_phase_words { lang: l10n::Lang, phase: git::Phase, other: []u8 } -> []u8 from other {
         return match phase {
             enumerating | counting | compressing => tr::phase_prepare{ lang },
             receiving => tr::phase_receive{ lang }, resolving => tr::phase_resolve{ lang }, checking_out | filtering => tr::phase_files{ lang },
-            writing | other => tr::doing_clone{ lang },
+            writing | other => other,
         }
     }
 
@@ -92,14 +95,20 @@ namespace zultree3 {
         if app.dialog.stopping { return Status::busy{ text = tr::dialog_stopping{ lang } } }
         let running = work::get_clone{ work = app.work } ifnull { return Status::busy{ text = tr::doing_clone{ lang } } }
         let p = running.progress ifnull { return Status::busy{ text = tr::doing_clone{ lang } } }
-        let words = get_phase_words{ lang, phase = p.phase }
+        return write_progress{ &ui, progress = p, other = tr::doing_clone{ lang } }
+    }
+
+    // What git does now, and how much of it is done.
+    fn write_progress { mut ui: ui::Ui, progress: git::Progress, other: []u8 } -> Status from ui {
+        let p = progress
+        let words = get_phase_words{ lang = ui.lang, phase = p.phase, other }
         if p.total == 0 { ui::write_fmt{ &ui, text = @fmt("{}", words) } } else if p.bytes == 0 { ui::write_fmt{ &ui, text = @fmt("{}: {}%", words, p.percent) } } else { ui::write_fmt{ &ui, text = @fmt("{}: {}%, {:.1} MB", words, p.percent, @as(f32, p.bytes) / 1048576.0) } }
         return Status::going{ text = ui::take_text{ &ui }, part = @as(f32, p.percent) / 100.0 }
     }
 
     // What the folder picker answered.
-    fn take_clone_folder { mut app: App, path: []u8 } {
-        if app.dialog.kind is clone and not is_busy{ app } { set_text{ into = &app.dialog.form.more, text = path } }
+    fn take_picked_folder { mut app: App, path: []u8 } {
+        if app.dialog.kind is clone | add_worktree and not is_busy{ app } { set_text{ into = &app.dialog.form.more, text = path } }
         note_change{ &app }
     }
 }

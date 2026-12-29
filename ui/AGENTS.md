@@ -161,7 +161,8 @@ What follows from it, and what a reviewer checks:
   puts a notification on the user's screen. A program's own times run on the loop's ticks
   (`ui_desk::ask_tick`, `ui_desk::get_time`), never on a window's frames: a minimised window
   draws none.
-- The folder picker (PLAN.md section 12.20): `ui_sdl::ask_folder` never blocks the frame loop, and
+- The folder picker (PLAN.md section 12.20), and the file picker, `ui_sdl::ask_file`, which is the same
+  for one file that is there: `ui_sdl::ask_folder` never blocks the frame loop, and
   its answer is an event to the window that asked (`Event::folder_answered{ ticket, path }`, null for
   Cancel), one ask a window. Never show a modal OS dialog on the window's thread: Windows' picker
   runs on a thread of its own, owned by the window (checked right before Show), and writes its

@@ -1,0 +1,18 @@
+# Nothing is waited for but what the test holds it at.
+wait 60
+click "repos/#1"
+frames 2
+key menu
+frames 2
+click "repo menu/new worktree"
+frames 5
+key enter
+frames 2
+shot {root}/hold.png
+frames 2
+key escape
+frames 2
+shot {root}/hold.png
+frames 4
+expect "help"
+shot {shot}.png

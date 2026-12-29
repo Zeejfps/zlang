@@ -16,7 +16,7 @@ namespace zultree3 {
         checks: [3]bool = [false; 3], choice: i32 = 0,
         body: ui::TextEdit,
         rows: list::List(CleanRow, heap::Heap),         // clean_dialog.ctx's
-        step: u8 = 0,
+        step: u8 = 0, made: u64 = 0,                    // what a field was made up from, hashed
     }
 
     fn make_form { heap: *mut heap::Heap } -> Form {

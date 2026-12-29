@@ -1,0 +1,45 @@
+frames 5
+click "repos/#1"
+frames 2
+key menu
+frames 2
+click "repo menu/customize icon"
+frames 5
+value "icon preview" 0
+expect "default color" disabled
+click "customize/#4/swatch"
+frames 3
+text "customize/icon hex" "#48B4A0"
+expect "customize/#4/swatch" selected
+shot {shot}-color.png
+click "customize/icon hex"
+key a ctrl
+type "teal"
+frames 2
+expect "customize/go" disabled
+key a ctrl
+type "#48b4a0"
+frames 2
+key enter
+frames 4
+shot {shot}-row.png
+key menu
+frames 2
+click "repo menu/customize icon"
+frames 5
+click "choose image"
+frames 2
+folder "{root}/repos/it/none.png"
+frames 4
+expect "customize/go" disabled
+shot {shot}-bad.png
+click "choose image"
+frames 2
+folder "{root}/repos/it/wide.png"
+frames 5
+value "icon preview" 1
+expect "customize/go" enabled
+shot {shot}-picture.png
+click "customize/go"
+frames 6
+shot {shot}-picture-row.png

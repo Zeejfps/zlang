@@ -22,7 +22,7 @@ namespace zultree3 {
                 if f.behind > 0 { add_count{ &ui, icon = ui::lucide::chevron_down, count = f.behind, color = t.text_muted } }
             }
         }
-        show_identity{ &ui, app }
+        show_identity{ &ui, &app }
         ui::add_spacer{ &ui }
         show_running{ &ui, &app }
         ui::end{ &ui, scope = bar }
@@ -94,28 +94,6 @@ namespace zultree3 {
     }
 
     fn get_doing_words { lang: l10n::Lang, action: work::Action } -> []u8 {
-        return match action { fetch => tr::doing_fetch{ lang }, pull => tr::doing_pull{ lang }, push => tr::doing_push{ lang }, clone => tr::doing_clone{ lang }, else => tr::doing_other{ lang } }
-    }
-
-    // The profile's name where one is in use, or else who git commits as.
-    fn show_identity { mut ui: ui::Ui, app: App } {
-        let lang = ui.lang
-        let t = ui.theme
-        let repo = app.store.active
-        if repo == 0 { return }
-        if let p = work::get_profile{ work = app.work, repo } {
-            add_part{ &ui, name = "status identity", icon = ui::lucide::pencil_line, text = p.name, tip = "", color = t.text_muted }
-            return
-        }
-        let id = see_data(work::Identity){ seen = work::get_identity{ work = app.work, repo } } ifnull { return }
-        let name: []u8 = if let n = id.git.name { git::view{ text = id.git.text, span = n.value } } else { "" }
-        let email: []u8 = if let e = id.git.email { git::view{ text = id.git.text, span = e.value } } else { "" }
-        if name.len == 0 and email.len == 0 {
-            add_part{ &ui, name = "status identity", icon = ui::lucide::triangle_alert, text = tr::status_no_identity{ lang }, tip = "", color = t.text_muted }
-            return
-        }
-        if email.len == 0 { ui::write_fmt{ &ui, text = @fmt("{}", name) } } else if name.len == 0 { ui::write_fmt{ &ui, text = @fmt("{}", email) } } else { ui::write_fmt{ &ui, text = @fmt("{} <{}>", name, email) } }
-        let who = ui::take_text{ &ui }
-        add_part{ &ui, name = "status identity", icon = ui::lucide::pencil_line, text = who, tip = "", color = t.text_muted }
+        return match action { fetch => tr::doing_fetch{ lang }, pull => tr::doing_pull{ lang }, push => tr::doing_push{ lang }, clone => tr::doing_clone{ lang }, update_submodules | add_submodule => tr::doing_modules{ lang }, else => tr::doing_other{ lang } }
     }
 }

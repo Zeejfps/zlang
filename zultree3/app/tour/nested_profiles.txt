@@ -1,0 +1,120 @@
+frames 5
+text "status identity" "Ann Example <ann@example.com>"
+click "status identity"
+frames 3
+click "identity menu/manage profiles"
+frames 4
+click "add profile"
+frames 3
+expect "profiles/profile name" focused
+key a ctrl
+type "Work"
+click "profiles/profile author"
+type "Ann at Work"
+click "profiles/profile email"
+type "ann@work.example"
+click "profiles/profile host"
+type "git.example"
+click "profiles/profile owner"
+type "harbor-co"
+frames 2
+key enter
+frames 2
+expect "profiles/go" disabled
+click "add profile"
+frames 3
+key a ctrl
+type "Home"
+click "profiles/profile author"
+type "Ann at Home"
+click "profiles/profile email"
+type "ann@home.example"
+# Another one picked keeps what was typed.
+click "add profile"
+frames 3
+shot {shot}.png
+click "delete profile"
+frames 4
+expect "delete profile/cancel" focused
+shot {shot}-delete.png
+click "delete profile/go"
+frames 3
+click "profiles/cancel"
+frames 4
+text "status identity" Work
+key digit_4 alt
+frames 4
+click "unstaged/files/#0"
+frames 1
+key enter
+frames 6
+click "commit title"
+type "First of mine"
+frames 2
+key enter ctrl
+hold
+frames 8
+click "status identity"
+frames 3
+shot {shot}-menu.png
+click "identity menu/#4/profile"
+frames 4
+text "status identity" Home
+click "unstaged/files/#0"
+frames 1
+key enter
+frames 6
+click "commit title"
+type "Second"
+frames 2
+key enter ctrl
+hold
+frames 8
+click "status identity"
+frames 3
+click "identity menu/auto detect"
+frames 3
+text "status identity" Work
+click "status identity"
+frames 3
+click "identity menu/write identity"
+frames 6
+text "status identity" "Ann at Work <ann@work.example>"
+click "unstaged/files/#0"
+frames 1
+key enter
+frames 6
+click "commit title"
+type "Third"
+frames 2
+key enter ctrl
+hold
+frames 8
+# A clone, as one that its address doesn't match.
+click "menu file"
+frames 2
+click "file.clone"
+frames 4
+type "https://git.example/harbor-co/x.git"
+frames 3
+shot {shot}-clone.png
+key a ctrl
+type "{root}/remotes/it.git"
+click "clone/clone parent"
+type "{root}/repos"
+click "clone/clone name"
+key a ctrl
+type "copy"
+click "clone/identity"
+frames 3
+key down
+key down
+key enter
+frames 3
+value "clone/identity" 2
+shot {shot}-clone-picked.png
+# With the list shut Enter is the dialog's.
+key enter
+frames 8
+text "status repo" copy
+text "status identity" Home

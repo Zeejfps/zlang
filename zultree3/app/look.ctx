@@ -5,6 +5,7 @@
 //   is_slow             whether something has been waited for long enough to say so
 //   add_flat_button     an icon, without a frame until the pointer is on it; add_flat_toggle    one
 //                       that is on or off
+//   add_look_button     a button that is green, or only a frame, or a red one
 //   add_spinner, add_dot, add_count
 //   add_filter          a field to search in
 //   add_cut_text        a line that ends in dots where it doesn't fit, whole in its tooltip
@@ -136,6 +137,47 @@ namespace zultree3 {
         ui::describe{ &ui, id, role = ui::Role::checkbox, label = name, value = 0.0, flags = if on { ui::NODE_CHECKED } else { 0 } }
         if tip.len > 0 { ui::add_tooltip{ &ui, anchor = id, text = tip } }
         return it.clicked or (it.focused and ui::take_activation{ &ui, it })
+    }
+
+    // `filled`: what goes on, green. `outline`: beside that. `danger`: what gives something up, red.
+    enum ButtonLook: u8 { filled, outline, danger }
+
+    // Both hold white text.
+    fn get_go_fill { theme: ui::Theme } -> ui::Color { return if theme.surface.r > 128 { paint{ hex = 0x15803D } } else { paint{ hex = 0x3F7A30 } } }
+
+    // `name` is its id; its label is cut where there is no room.
+    fn add_look_button { mut ui: ui::Ui, name: []u8, label: []u8, icon: ?ui::Icon, look: ButtonLook, enabled: bool, tip: []u8 } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ enabled, .. } }
+        let mut ink = if look == ButtonLook::danger { t.danger } else { t.text }
+        let mut edge = if look == ButtonLook::danger { t.danger } else { t.text_muted }
+        let mut fill = get_flat_fill{ theme = t, it, enabled }
+        if look == ButtonLook::filled {
+            let own = get_go_fill{ theme = t }
+            ink = t.on_accent
+            fill = if it.held { ui::mix_color{ a = own, b = ui::Color{ .. }, amount = 0.2 } } else if it.hovered { ui::mix_color{ a = own, b = ui::Color{ .. }, amount = 0.1 } } else { own }
+            edge = fill
+        }
+        if not enabled {
+            ink = t.text_disabled
+            edge = t.border
+            fill = if look == ButtonLook::filled { t.control } else { ui::Color{ a = 0, .. } }
+        }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ height = ui::fix{ size = t.control_height }, padding = ui::Insets{ left = 10.0, right = 10.0, .. }, gap = 5.0, align_x = ui::Align::center, align_y = ui::Align::center, fill, border = ui::color_sides{ color = edge }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, .. } }
+        if let i = icon { ui::add_icon{ &ui, icon = i, size = t.font_size + 1.0, color = ink } }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = ink, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = el }
+        ui::describe{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = if enabled { 0 } else { ui::NODE_DISABLED } }
+        if tip.len > 0 { ui::add_tooltip{ &ui, anchor = id, text = tip } }
+        return enabled and (it.clicked or (it.focused and ui::take_activation{ &ui, it }))
+    }
+
+    // How wide it is, in pixels.
+    fn measure_look_button { mut ui: ui::Ui, label: []u8, icon: bool } -> i32 {
+        let t = ui.theme
+        return ui::measure_text{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size }, text = label } + ui::to_pixels{ ui, length = 22.0 + (if icon { t.font_size + 6.0 } else { 0.0 }) }
     }
 
     fn get_flat_fill { theme: ui::Theme, it: ui::Interaction, enabled: bool } -> ui::Color {

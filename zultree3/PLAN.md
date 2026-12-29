@@ -32,7 +32,7 @@ Each exists once, hides when closed, and comes back from the View menu or its ke
 | Repos | groups of repos; under a repo its worktrees and submodules; one mark a row: working, an error, or changes |
 | Branches | its toolbar: Fetch, Pull, Push, New branch; the branch you are on; Local, Remote and Stashes as trees, folders by `/`, ahead and behind counts |
 | History | the commit graph, refs, subject, author, hash, date; search |
-| Changes | its toolbar: Stash, Discard; unstaged and staged files, the commit box, and the operation in progress |
+| Changes | its toolbar: Stash, Discard; submodules that need something, unstaged and staged files, and the commit box, or in its place the operation in progress |
 | Commit | the commit picked in History: message, author, parents, files |
 | Diff | the file picked last in Changes or Commit |
 
@@ -101,6 +101,7 @@ working with agents.
 ## Rules
 
 - Git is run through the `git` program, never on the window's thread.
+- No service's API is called, GitHub's or any other. Everything goes through git and its helpers.
 - Reads run side by side, the active repo's first. Actions on one repo run one at a time, in order.
   An action never waits for a read.
 - A result for something no longer asked for is dropped.
@@ -149,7 +150,9 @@ Each step ends with its tests passing and one local commit on the branch `zultre
 - [x] 8. The Changes tab: staging, discarding, committing, amending.
 - [x] 9. Clone, fetch, pull, push; branch, remote, tag and stash dialogs.
 - [x] 10. Merge, rebase, cherry-pick, revert, reset and conflicts.
-- [ ] 11. Worktrees, submodules, identity profiles and repo icons.
+- [x] 11. Worktrees, submodules, identity profiles and repo icons.
+- [ ] 11b. GitHub accounts: sign in with the browser, several at once, through Git Credential Manager,
+      which keeps the tokens; a profile names its account, and fetch, pull, push and clone use it.
 - [ ] 12. Shortcuts dialog, and a pass over the whole app on real repos: looks, speed, keyboard.
 - [ ] 13. Linux: the tests and the window. Then the Mac: how to build and run it there, for the owner to
       try, and what that finds.

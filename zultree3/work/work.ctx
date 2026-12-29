@@ -511,7 +511,7 @@ namespace work {
     fn fill_act { mut work: Work, job: *mut Job, entry: ?*mut Entry, action: Action, quietly: bool, losses: ?git::Losses } -> ! {
         let own = try keep_action{ keep = &job.keep, action }
         let effect = get_effect{ action, now = 1 }
-        let as = As{ named = effect.named, pinned = get_pinned{ work, entry }, profiles = if effect.named { try keep_profiles{ keep = &job.keep, profiles = work.profiles } } else { [] } }
+        let as = As{ named = effect.named, pinned = if action is clone{ profile } { profile } else { get_pinned{ work, entry } }, profiles = if effect.named { try keep_profiles{ keep = &job.keep, profiles = work.profiles } } else { [] } }
         let accept = if let some = losses { try keep_accepted{ keep = &job.keep, losses = some } } else { std::slice::empty(git::Accepted){} }
         work.last_ticket = work.last_ticket + 1
         job.task = Task::act{ ticket = work.last_ticket, action = own, as, quietly, accept }
