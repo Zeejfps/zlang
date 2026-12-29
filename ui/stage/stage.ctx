@@ -21,6 +21,7 @@
 //   curve   one ShapeInstance of type 4: the box of its four points padded as a line's, the points,
 //           the half width, the cap in flags bits 0 and 1 and its dashes behind bit 2. ZGF has no
 //           such shape: it is this package's own.
+//   cells   one item of glyph quads, contiguous, however many cells (cells.ctx).
 //   host    ends a pass.
 //
 // The canvas is the list's surface: `width` by `height` device pixels (at least 1 by 1), one canvas
@@ -85,6 +86,8 @@ namespace ui_stage {
         out.front.item_count = 0
         out.front.host_count = 0
         out.front.clip_count = 0
+        out.front.quad_count = 0
+        out.front.grid_count = 0
         out.front.width = ui::clamp_i32{ v = list.width, lo = 1, hi = ui::MAX_PIXELS }
         out.front.height = ui::clamp_i32{ v = list.height, lo = 1, hi = ui::MAX_PIXELS }
     }
@@ -180,6 +183,13 @@ namespace ui_stage {
                 }
                 add_curve{ &out, points, width, color, cap, dash, clip }
             }
+            cells{ cells, rect, first, count, tint, clip } => {
+                if not has_clip{ out, clip } {
+                    out.dropped = out.dropped + 1
+                    return
+                }
+                stage_cells{ &out, list, provider, cells, rect, runs = list.cells[first..first + count], tint, clip }
+            }
             host{ slot, rect } => {
                 if out.front.host_count >= out.front.hosts.len {
                     out.dropped = out.dropped + 1
@@ -194,7 +204,7 @@ namespace ui_stage {
     // Appends an item in paint order. The item list has room for every instance, so this only fails
     // when an instance array already did.
     fn push_item { mut out: Staged, kind: Kind, index: u32, image: u32, blend: ui::Blend } {
-        out.front.items[out.front.item_count] = Item{ kind, blend, index, image }
+        out.front.items[out.front.item_count] = Item{ kind, blend, index, image, .. }
         out.front.item_count = out.front.item_count + 1
     }
 
@@ -519,26 +529,43 @@ namespace ui_stage {
 
     // ---- the idle-frame check
 
+    // Whether two arrays of instances, which are all made of 32-bit words, hold the same bits: a block
+    // at a time, with no way out inside one, which the compiler makes wide compares of.
     fn is_same(T) { a: []mut T, b: []mut T } -> bool {
-        return slice::eq_bytes{ a = slice::cast(T, u8){ s = a }, b = slice::cast(T, u8){ s = b } }
+        let x = slice::cast(T, u32){ s = a }
+        let y = slice::cast(T, u32){ s = b }
+        if x.len != y.len { return false }
+        let mut at: usize = 0
+        while at < x.len {
+            let n = @min(x.len - at, 1024)
+            let left = x[at..at + n]
+            let right = y[at..at + n]
+            let mut apart: u32 = 0
+            for i in 0..n { apart = apart | (left[i] ^ right[i]) }
+            if apart != 0 { return false }
+            at = at + n
+        }
+        return true
     }
 
     // Whether two frames staged the same bytes: the same instances in the same order, the same clip
     // table, hosts and canvas. Then the same draws follow from them.
     fn is_same_paint { a: Paint, b: Paint } -> bool {
         if a.rect_count != b.rect_count or a.glyph_count != b.glyph_count or a.image_count != b.image_count or a.shape_count != b.shape_count { return false }
-        if a.item_count != b.item_count or a.host_count != b.host_count or a.clip_count != b.clip_count { return false }
+        if a.item_count != b.item_count or a.host_count != b.host_count or a.clip_count != b.clip_count or a.quad_count != b.quad_count or a.grid_count != b.grid_count { return false }
         if a.width != b.width or a.height != b.height or a.atlas_width != b.atlas_width or a.atlas_height != b.atlas_height { return false }
         if not is_same(RectInstance){ a = a.rects[..@as(usize, a.rect_count)], b = b.rects[..@as(usize, b.rect_count)] } { return false }
         if not is_same(GlyphInstance){ a = a.glyphs[..@as(usize, a.glyph_count)], b = b.glyphs[..@as(usize, b.glyph_count)] } { return false }
         if not is_same(ImageInstance){ a = a.images[..@as(usize, a.image_count)], b = b.images[..@as(usize, b.image_count)] } { return false }
         if not is_same(ShapeInstance){ a = a.shapes[..@as(usize, a.shape_count)], b = b.shapes[..@as(usize, b.shape_count)] } { return false }
         if not is_same(ClipSlot){ a = a.clips[..@as(usize, a.clip_count)], b = b.clips[..@as(usize, b.clip_count)] } { return false }
+        if not is_same(Quad){ a = a.quads[..@as(usize, a.quad_count)], b = b.quads[..@as(usize, b.quad_count)] } { return false }
+        if a.grids[..@as(usize, a.grid_count)] != b.grids[..@as(usize, b.grid_count)] { return false }
         let mut i: usize = 0
         while i < a.item_count {
             let x = a.items[i]
             let y = b.items[i]
-            if x.kind != y.kind or x.blend != y.blend or x.index != y.index or x.image != y.image { return false }
+            if x.kind != y.kind or x.blend != y.blend or x.index != y.index or x.image != y.image or x.grid != y.grid { return false }
             i = i + 1
         }
         i = 0

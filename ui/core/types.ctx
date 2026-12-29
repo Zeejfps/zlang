@@ -82,6 +82,9 @@ namespace ui {
         line{ x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color, cap: Cap, clip: u16 },
         curve{ points: [4]CurvePoint, width: f32, color: Color, cap: Cap, dash: Dash, clip: u16 },
         host{ slot: u32, rect: Rect },
+        // A grid of cells (cells.ctx): `count` entries of DrawList.cells from `first`, over `rect`, their
+        // colours multiplied by `tint`.
+        cells{ cells: Cells, rect: Rect, first: u32, count: u32, tint: Color, clip: u16 },
     }
     // A piece of a picture: how a sprite or an atlas entry is named. `width` and `height` are the
     // piece's size in texels.
@@ -104,6 +107,7 @@ namespace ui {
         text: []mut u8, text_len: u32,        // what the Spans point into
         fonts: []mut FontDef, font_count: u32,
         clips: []mut Clip, clip_count: u32,   // the clip table; clips[0] is the whole surface
+        cells: []mut CellRun, cell_count: u32, cells_grown: bool,     // the runs of the grids of cells; `cells_grown`: of the Ui's heap
         width: i32, height: i32,              // the surface, in device pixels
         dropped: u32,                         // shapes that did not fit
     }

@@ -45,8 +45,10 @@ float sdSegment(vec2 p, vec2 a, vec2 b) {
 }
 
 // Stroked line with selectable cap: 0 round (capsule), 1 butt, 2 square.
-float sdLineCapped(vec2 p, vec2 a, vec2 b, float hw, uint cap) {
-    if (cap == 0u) return sdSegment(p, a, b) - hw;
+// Returns the distance to its edge, and how much of the pixel its cut ends leave. The ends are not in
+// the distance: its fwidth would jump there and soften the edges beside them (ui).
+vec2 sdLineCapped(vec2 p, vec2 a, vec2 b, float hw, uint cap) {
+    if (cap == 0u) return vec2(sdSegment(p, a, b) - hw, 1.0);
     vec2 ba = b - a;
     float len = max(length(ba), 1e-6);
     vec2 dir = ba / len;
@@ -54,8 +56,9 @@ float sdLineCapped(vec2 p, vec2 a, vec2 b, float hw, uint cap) {
     float along = abs(dot(rel, dir));
     float perp = abs(dot(rel, vec2(-dir.y, dir.x)));
     float capExt = (cap == 2u) ? hw : 0.0;
-    vec2 q = vec2(along - (len * 0.5 + capExt), perp - hw);
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+    // An end fades over as far as fwidth would find a pixel to reach along the line.
+    float past = (along - (len * 0.5 + capExt)) / max(abs(dir.x) + abs(dir.y), 1e-6);
+    return vec2(perp - hw, clamp(0.5 - past, 0.0, 1.0));
 }
 
 // Distance + closest parameter t for the quadratic Bezier A->B->C (B = control).
@@ -187,7 +190,7 @@ void main() {
     float d;
     float bezierT = 0.0;
     bool gap = false;
-    float strokeCover = 1.0;    // what a curve's ends and dashes leave of the pixel
+    float strokeCover = 1.0;    // what a line's or a curve's ends, and a curve's dashes, leave of the pixel
     if (v_shapeType == 4u) {
         bool dashed = (v_flags & 4u) != 0u;
         vec3 c = sdCurve(v_pixelPos, v_shapeData.xy, v_shapeData.zw, v_shapeData2.xy, v_shapeData2.zw, v_halfWidth, v_flags & 3u, dashed);
@@ -215,7 +218,9 @@ void main() {
         }
     } else if (v_shapeType == 2u) {
         // line with selectable cap
-        d = sdLineCapped(v_pixelPos, v_shapeData.xy, v_shapeData.zw, v_halfWidth, v_flags & 3u);
+        vec2 l = sdLineCapped(v_pixelPos, v_shapeData.xy, v_shapeData.zw, v_halfWidth, v_flags & 3u);
+        d = l.x;
+        strokeCover = l.y;
         if ((v_flags & 4u) != 0u) {
             // dashing: carve gaps along the arclength measured from p0
             vec2 ba = v_shapeData.zw - v_shapeData.xy;

@@ -149,6 +149,9 @@ fn run {
     let mut g = gallery::make_gallery{ picture }
     g.frames.frame = frame
     g.title_font = ui_fonts::make_font{ &lib, &ui, face = titles }
+    let mono = ui_fonts::add_mono_faces{ &lib, family = null }
+    g.cell_fonts = ui_fonts::make_cell_fonts{ &lib, &ui, faces = mono }
+    ui_stage::give_heap{ out = &desk.staged, heap = rows_heap }
     try gallery::give_data_memory{ page = &g.data, heap = rows_heap }
     try gallery::give_list_memory{ page = &g.list, heap = rows_heap }
     try gallery::give_editor_memory{ page = &g.editor, heap = rows_heap }
@@ -167,7 +170,9 @@ fn run {
     let script_failed = ui_desk::run{ &desk, &sdl, &io, &fs, &heap, uis = uis[..], opts = opts.host, program = take_turn{ &demo, _ } }
 
     let s = lib.stats
-    let refused = s.missing + s.too_big + s.unknown + s.sizes_full + s.bad_layout + s.failed + s.bad_bitmap + s.truncated
+    // The cells page shows what a character that no face has looks like.
+    let missing = if demo.gallery.cells.shown { 0 } else { s.missing }
+    let refused = missing + s.too_big + s.unknown + s.sizes_full + s.bad_layout + s.failed + s.bad_bitmap + s.truncated
     io::print_fmt{ &io, text = @fmt("demo_gl: {} frames, {} not well formed, {} shapes dropped in staging; fonts: {} glyphs rasterised, {} refused\n",
         desk.frames, desk.unclean, desk.dropped, s.rasterized, refused) }
     ui_gl::free_image{ dev = &desk.dev, image = picture.image }

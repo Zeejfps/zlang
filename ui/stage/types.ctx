@@ -11,7 +11,7 @@
 // Nothing here fails after `make`: an array, the clip table, the draw or pass list, the glyph cache
 // or the atlas that is full drops what did not fit and counts it in `Staged.dropped`.
 
-use std::alloc
+use std::{alloc, heap}
 
 namespace ui_stage {
     // canvas_rect: i_rect, i_borderRadius (tl, tr, br, bl), i_borderSize (top, right, bottom, left), five colours, i_clipIndex.
@@ -62,7 +62,8 @@ namespace ui_stage {
     // dirty rectangle is what changed during the last `stage` call.
     struct Atlas { pixels: []mut u8, width: u32, height: u32, version: u32, dirty_x0: u32, dirty_y0: u32, dirty_x1: u32, dirty_y1: u32 }
 
-    // How much room `make` allocates. The defaults for rectangles, glyphs and shapes are ZGF's;
+    // How much room `make` allocates. `glyphs` is the room of texts, and the first room of grids of
+    // cells too, which have more on the program's heap (`give_heap`). The defaults for rectangles, glyphs and shapes are ZGF's;
     // images get 16384 (a KOTOR panel is thousands of image pieces). The atlas starts at
     // atlas_width by atlas_height texels and grows in height, doubling, up to atlas_max_height.
     // `glyph_cache` is the glyph cache's slots, of which it fills three quarters, and `raster_bytes`
@@ -83,7 +84,16 @@ namespace ui_stage {
 
     // One instance in paint order: its kind, where it is in the paint arrays of that kind, and for an
     // image its texture and blend.
-    struct Item { kind: Kind, blend: ui::Blend, index: u32, image: u32 }
+    // A grid of cells is one item, of kind glyph, however many quads it is: `grid`, and `index` is where
+    // it is in the grids.
+    struct Item { kind: Kind, blend: ui::Blend, index: u32, image: u32, grid: bool = false }
+    // One quad of a grid (cells.ctx), in canvas pixels: a character, a shape or a plain rectangle, all of
+    // them coverage in the atlas, `u`, `v`, `uw`, `vh` its texels. It becomes a GlyphInstance when the
+    // draws are laid out.
+    struct Quad { x: i32, y: i32, w: i32, h: i32, u: u32, v: u32, uw: u16, vh: u16, color: u32 }
+    // A grid's quads, the rectangle they are all inside, in canvas pixels, and their clip.
+    struct Grid { first: u32, count: u32, x: i32, y: i32, w: i32, h: i32, clip: u32 }
+    const MAX_GRIDS: u32 = 64
     // A host shape: the items before `item` are drawn before it.
     struct Host { item: u32, slot: u32, rect: ui::Rect }
     // The instances of a frame as they were painted. Glyph UVs are in atlas texels here; they are
@@ -95,6 +105,8 @@ namespace ui_stage {
         shapes: []mut ShapeInstance, shape_count: u32,
         items: []mut Item, item_count: u32,
         hosts: []mut Host, host_count: u32,
+        quads: []mut Quad, quad_count: u32,
+        grids: []mut Grid, grid_count: u32,
         clips: []mut ClipSlot, clip_count: u32,
         width: i32, height: i32,            // the canvas: the list's surface in device pixels, at least 1 by 1
         atlas_width: u32, atlas_height: u32,
@@ -147,6 +159,10 @@ namespace ui_stage {
         cache: []mut Cached, cache_used: u32, cache_gone: u32,
         batches: []mut Batch, next: []mut u32,
         placed: []mut ui::Placed, shaped: []mut ui::Shaped, raster: []mut u8,
+        faces: []mut CellFace, face_count: u32, next_face: u64,     // the faces of grids of cells (cells.ctx)
+        cell: []mut u8,                     // a cell being drawn
+        heap: ?*mut heap::Heap,             // where the quads grow (give_heap); null: they do not
+        quads_grown: bool,                  // whether they have, and so are the heap's
         packed: u64,            // glyphs copied into the atlas since `make`, for tests and statistics
     }
 
@@ -158,17 +174,20 @@ namespace ui_stage {
         let items = try alloc::make(Item, S){ realloc, &heap, count = count_items{ cap } }
         let hosts = try alloc::make(Host, S){ realloc, &heap, count = @as(usize, pick_host_room{ passes = cap.passes }) }
         let clips = try alloc::make(ClipSlot, S){ realloc, &heap, count = @as(usize, MAX_CLIPS) }
+        let quads = try alloc::make(Quad, S){ realloc, &heap, count = @as(usize, cap.glyphs) }
+        let grids = try alloc::make(Grid, S){ realloc, &heap, count = @as(usize, MAX_GRIDS) }
         return Paint{
             rects, rect_count = 0, glyphs, glyph_count = 0, images, image_count = 0, shapes, shape_count = 0,
             items, item_count = 0, hosts, host_count = 0, clips, clip_count = 0,
+            quads, quad_count = 0, grids, grid_count = 0,
             width = 0, height = 0,
             atlas_width = 0, atlas_height = 0,
         }
     }
 
-    // Every instance is one item.
+    // Every instance is one item, and so is a grid.
     fn count_items { cap: Capacity } -> usize {
-        return @as(usize, cap.rects) + @as(usize, cap.glyphs) + @as(usize, cap.images) + @as(usize, cap.shapes)
+        return @as(usize, cap.rects) + @as(usize, cap.glyphs) + @as(usize, cap.images) + @as(usize, cap.shapes) + @as(usize, MAX_GRIDS)
     }
 
     // Each host slot ends a pass, so `passes` passes have room for one host fewer.
@@ -185,7 +204,8 @@ namespace ui_stage {
         let front = try make_paint(S){ realloc, &heap, cap }
         let back = try make_paint(S){ realloc, &heap, cap }
         let rects = try alloc::make(RectInstance, S){ realloc, &heap, count = @as(usize, cap.rects) }
-        let glyphs = try alloc::make(GlyphInstance, S){ realloc, &heap, count = @as(usize, cap.glyphs) }
+        // The glyphs of texts and the quads of grids, each as many as `cap.glyphs`.
+        let glyphs = try alloc::make(GlyphInstance, S){ realloc, &heap, count = @as(usize, cap.glyphs) * 2 }
         let images = try alloc::make(ImageInstance, S){ realloc, &heap, count = @as(usize, cap.images) }
         let shapes = try alloc::make(ShapeInstance, S){ realloc, &heap, count = @as(usize, cap.shapes) }
         let clips = try alloc::make(ClipSlot, S){ realloc, &heap, count = @as(usize, MAX_CLIPS) }
@@ -200,6 +220,8 @@ namespace ui_stage {
         let placed = try alloc::make(ui::Placed, S){ realloc, &heap, count = @as(usize, PIECE) }
         let shaped = try alloc::make(ui::Shaped, S){ realloc, &heap, count = @as(usize, PIECE) }
         let raster = try alloc::make(u8, S){ realloc, &heap, count = @as(usize, cap.raster_bytes) }
+        let faces = try alloc::make(CellFace, S){ realloc, &heap, count = CELL_FACES }
+        let cell = try alloc::make(u8, S){ realloc, &heap, count = @as(usize, cap.raster_bytes) }
         let mut out = Staged{
             rects, rect_count = 0, glyphs, glyph_count = 0, images, image_count = 0, shapes, shape_count = 0,
             clips, clip_count = 0, draws, draw_count = 0, passes, pass_count = 0,
@@ -211,6 +233,7 @@ namespace ui_stage {
             atlas_store = store,
             cache, cache_used = 0, cache_gone = 0,
             batches, next, placed, shaped, raster,
+            faces, face_count = 0, next_face = 1, cell, heap = null, quads_grown = false,
             packed = 0,
         }
         reset_packer{ &out }

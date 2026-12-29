@@ -1,0 +1,231 @@
+// gallery: the cells page (plan section 2.7, "Cells"): a grid of cells as a terminal draws it, with
+// every style, line, shape and cursor there is, characters of one and two columns, letters with
+// marks and emoji. The host gives it the faces (`Gallery.cell_fonts`); without them it says so. A drag selects,
+// by halves of cells, as a terminal does, and the web address is underlined under the pointer.
+// cells.txt photographs it.
+
+namespace gallery {
+    const CELLS_PAGE_TITLE: []u8 = "Cells"
+    const CELLS_PAGE_LISTED: bool = true
+
+    const SHEET_COLUMNS: i32 = 100
+    const SHEET_ROWS: i32 = 31
+
+    // `from` and `to` are the selection's ends, as places between cells counted along the rows. `shown`:
+    // the sheet was on the screen, with its character that no face has.
+    struct CellsPage { size: f32 = 14.0, from: i32 = 0, to: i32 = 0, shown: bool = false }
+
+    fn make_cells_page {} -> CellsPage { return CellsPage{ .. } }
+
+    // Sixteen colours as terminals have them, for the ground they are on.
+    fn get_sheet_color { dark: bool, index: usize } -> ui::Color {
+        let d: [16]u32 = [0x1E1F22, 0xED4245, 0x57F287, 0xFEE75C, 0x5865F2, 0xEB459E, 0x3498DB, 0xDCDDDE, 0x72767D, 0xF57070, 0x8AF5AC, 0xFFF08A, 0x8891F7, 0xF285BE, 0x6CB8EA, 0xFFFFFF]
+        let l: [16]u32 = [0x24292F, 0xCF222E, 0x116329, 0x7D4E00, 0x0550AE, 0x8250DF, 0x1B7C83, 0x6E7781, 0x57606A, 0xA40E26, 0x1A7F37, 0x633C01, 0x0969DA, 0xA475F9, 0x3192AA, 0x8C959F]
+        let c = if dark { d[index % 16] } else { l[index % 16] }
+        return ui::Color{ r = @trunc(u8, c >> 16), g = @trunc(u8, c >> 8), b = @trunc(u8, c), .. }
+    }
+
+    fn show_cells_page { mut ui: ui::Ui, mut page: CellsPage, fonts: ?ui::CellFonts } {
+        let lang = ui.lang
+        let t = ui.theme
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ id = "cells", box = ui::Box{ width = ui::GROW, gap = t.gap, .. }, .. } }
+        defer ui::end{ &ui, scope = col }
+        let faces = fonts ifnull {
+            ui::add_label{ &ui, text = tr::cells_no_font{ lang }, opts = ui::Opts{ .. } }
+            return
+        }
+        page.shown = true
+        let cells = ui::measure_cells{ &ui, fonts = faces, size = page.size }
+        let bar = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = t.gap, .. }, .. } }
+        if ui::add_button{ &ui, label = tr::cells_smaller{ lang }, opts = ui::Opts{ .. } } { page.size = @max(page.size - 1.0, 6.0) }
+        if ui::add_button{ &ui, label = tr::cells_larger{ lang }, opts = ui::Opts{ .. } } { page.size = @min(page.size + 1.0, 40.0) }
+        // The grid is under the bar, which says what the pointer was on in the last frame.
+        let id = ui::make_id{ ui, name = "sheet" }
+        let rect = ui::get_rect{ ui, id }
+        let mut spot = ui::CellSpot{ .. }
+        let place = ui::CellPlace{ x = 0, y = 0, columns = SHEET_COLUMNS, rows = SHEET_ROWS }
+        if let r = rect {
+            let pointer = ui::get_pointer{ ui }
+            spot = ui::find_cell{ cells, place, x = ui::sub_pixels{ a = pointer.x, b = r.x }, y = ui::sub_pixels{ a = pointer.y, b = r.y } }
+        }
+        ui::write_fmt{ &ui, text = tr::cells_at{ lang, width = @as(i64, cells.width), height = @as(i64, cells.height), row = @as(i64, spot.row), column = @as(i64, spot.column), _ } }
+        let said = ui::take_text{ &ui }
+        ui::add_label{ &ui, text = said, opts = ui::Opts{ .. } }
+        ui::end{ &ui, scope = bar }
+
+        let dark = is_sheet_dark{ theme = t }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
+        let at = spot.row * SHEET_COLUMNS + spot.column + @as(i32, spot.right)
+        if it.pressed { page.from = at }
+        if it.held { page.to = at }
+        let sheet = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{ width = ui::fix_pixels{ size = cells.width * SHEET_COLUMNS }, height = ui::fix_pixels{ size = cells.height * SHEET_ROWS }, fill = t.field, .. } }
+        let grid = ui::paint_cell_grid{ &ui, cells, place }
+        paint_sheet{ &ui, grid, dark, over_link = it.hovered and spot.inside and spot.row == 5 and spot.column < 28 }
+        let lo = @min(page.from, page.to)
+        let hi = @max(page.from, page.to)
+        for row in 0..SHEET_ROWS {
+            let from = @max(lo - row * SHEET_COLUMNS, 0)
+            let to = @min(hi - row * SHEET_COLUMNS, SHEET_COLUMNS)
+            if from < to { ui::paint_cell_selection{ &ui, grid, row, from, to, color = get_sheet_selection{ theme = t } } }
+        }
+        ui::end{ &ui, scope = sheet }
+    }
+
+    // Seen through, so that the grounds under it, and ink that was made for them, stay as readable.
+    fn get_sheet_selection { theme: ui::Theme } -> ui::Color { return ui::Color{ r = theme.accent.r, g = theme.accent.g, b = theme.accent.b, a = 96 } }
+
+    fn is_sheet_dark { theme: ui::Theme } -> bool { return @as(u32, theme.field.r) + @as(u32, theme.field.g) + @as(u32, theme.field.b) < 384 }
+
+    // What the sheet's helpers paint with: where the next run goes.
+    struct Pen { grid: ui::CellGrid, ink: ui::Color, row: i32 = 0, column: i32 = 0 }
+
+    fn plain { pen: Pen } -> ui::CellStyle { return ui::CellStyle{ ink = pen.ink, .. } }
+
+    // Text of one column a character, and the pen after it.
+    fn put { mut ui: ui::Ui, mut pen: Pen, text: []u8, style: ui::CellStyle } {
+        let columns = @as(i32, ui::text::count_chars{ text, encoding = ui::Encoding::utf8 })
+        ui::paint_cells{ &ui, grid = pen.grid, row = pen.row, column = pen.column, columns, text, shape = ui::CellShape::narrow, style }
+        pen.column = pen.column + columns
+    }
+
+    fn put_wide { mut ui: ui::Ui, mut pen: Pen, text: []u8, style: ui::CellStyle } {
+        let columns = 2 * @as(i32, ui::text::count_chars{ text, encoding = ui::Encoding::utf8 })
+        ui::paint_cells{ &ui, grid = pen.grid, row = pen.row, column = pen.column, columns, text, shape = ui::CellShape::wide, style }
+        pen.column = pen.column + columns
+    }
+
+    fn put_cluster { mut ui: ui::Ui, mut pen: Pen, text: []u8, columns: i32, style: ui::CellStyle } {
+        ui::paint_cells{ &ui, grid = pen.grid, row = pen.row, column = pen.column, columns, text, shape = ui::CellShape::cluster, style }
+        pen.column = pen.column + columns
+    }
+
+    fn go { mut pen: Pen, row: i32, column: i32 } {
+        pen.row = row
+        pen.column = column
+    }
+
+    fn paint_sheet { mut ui: ui::Ui, grid: ui::CellGrid, dark: bool, over_link: bool } {
+        let ink = get_sheet_color{ dark, index = if dark { 7 } else { 0 } }
+        let red = get_sheet_color{ dark, index = 1 }
+        let green = get_sheet_color{ dark, index = 2 }
+        let blue = get_sheet_color{ dark, index = 12 }
+        let ground = ui.theme.field
+        let mut pen = Pen{ grid, ink, .. }
+        let p = plain{ pen }
+        // Styles.
+        put{ &ui, &pen, text = "regular ", style = p }
+        put{ &ui, &pen, text = "bold", style = ui::CellStyle{ ink, bold = true, .. } }
+        put{ &ui, &pen, text = " ", style = p }
+        put{ &ui, &pen, text = "italic", style = ui::CellStyle{ ink, italic = true, .. } }
+        put{ &ui, &pen, text = " ", style = p }
+        put{ &ui, &pen, text = "bold italic", style = ui::CellStyle{ ink, bold = true, italic = true, .. } }
+        put{ &ui, &pen, text = " ", style = p }
+        put{ &ui, &pen, text = "dim", style = ui::CellStyle{ ink, dim = true, .. } }
+        put{ &ui, &pen, text = " ", style = p }
+        put{ &ui, &pen, text = "struck", style = ui::CellStyle{ ink, struck = true, .. } }
+        put{ &ui, &pen, text = " ", style = p }
+        put{ &ui, &pen, text = "overlined", style = ui::CellStyle{ ink, overlined = true, .. } }
+        put{ &ui, &pen, text = " ", style = p }
+        put{ &ui, &pen, text = "inverse", style = ui::CellStyle{ ink = ground, ground = ink, .. } }
+        put{ &ui, &pen, text = " !== => -> www fi MW@ Å", style = p }
+        // Underlines.
+        go{ &pen, row = 1, column = 0 }
+        let kinds: [5]ui::CellUnderline = [ui::CellUnderline::single, ui::CellUnderline::double, ui::CellUnderline::curly, ui::CellUnderline::dotted, ui::CellUnderline::dashed]
+        let names: [5][]u8 = ["single gypsy", "double gypsy", "curly gypsy", "dotted gypsy", "dashed gypsy"]
+        for name at i in names {
+            put{ &ui, &pen, text = name, style = ui::CellStyle{ ink, underline = kinds[i], .. } }
+            put{ &ui, &pen, text = " ", style = p }
+        }
+        for kind in kinds { put{ &ui, &pen, text = "colour", style = ui::CellStyle{ ink, underline = kind, line = red, .. } } }
+        // Colours.
+        go{ &pen, row = 2, column = 0 }
+        for i in 0..16 { put{ &ui, &pen, text = " Aa ", style = ui::CellStyle{ ink = if i % 8 == 0 { get_sheet_color{ dark, index = 7 } } else { ground }, ground = get_sheet_color{ dark, index = i }, .. } } }
+        for i in 0..32 { put{ &ui, &pen, text = " ", style = ui::CellStyle{ ink, ground = ui::Color{ r = @as(u8, i * 8), g = 80, b = @as(u8, 255 - i * 8), .. }, .. } } }
+        // Two columns, marks, emoji, what a fallback face has, and what none has.
+        go{ &pen, row = 3, column = 0 }
+        put{ &ui, &pen, text = "|", style = p }
+        put_wide{ &ui, &pen, text = "日本語", style = p }
+        put{ &ui, &pen, text = "|", style = p }
+        put_wide{ &ui, &pen, text = "中文字", style = ui::CellStyle{ ink = ground, ground = green, .. } }
+        put{ &ui, &pen, text = "|", style = p }
+        put_wide{ &ui, &pen, text = "한국어", style = ui::CellStyle{ ink, bold = true, underline = ui::CellUnderline::curly, line = red, .. } }
+        put{ &ui, &pen, text = "| ", style = p }
+        for c in ["e\u{301}", "n\u{303}", "a\u{30A}\u{301}", "x\u{305}", "o\u{308}\u{332}"] { put_cluster{ &ui, &pen, text = c, columns = 1, style = p } }
+        put{ &ui, &pen, text = " |", style = p }
+        for c in ["\u{1F600}", "\u{2764}\u{FE0F}", "\u{1F44D}\u{1F3FD}", "\u{1F469}\u{200D}\u{1F4BB}", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", "\u{1FAE0}"] {
+            put_cluster{ &ui, &pen, text = c, columns = 2, style = p }
+            put{ &ui, &pen, text = "|", style = p }
+        }
+        put{ &ui, &pen, text = " ❯✻⚠✓✗●○◆★☂⏵⏵⌘∑∞≠→ \u{F1234}|", style = p }
+        // The looks of a cursor.
+        go{ &pen, row = 4, column = 0 }
+        put{ &ui, &pen, text = "block hollow bar underline ", style = p }
+        put_wide{ &ui, &pen, text = "語", style = p }
+        ui::paint_cell_cursor{ &ui, grid, row = 4, column = 28, look = ui::CellCursor::hollow, color = ink, ink = ground }
+        ui::paint_cell_cursor{ &ui, grid, row = 4, column = 0, look = ui::CellCursor::block, color = ink, ink = ground }
+        ui::paint_cell_cursor{ &ui, grid, row = 4, column = 6, look = ui::CellCursor::hollow, color = ink, ink = ground }
+        ui::paint_cell_cursor{ &ui, grid, row = 4, column = 13, look = ui::CellCursor::bar, color = ink, ink = ground }
+        ui::paint_cell_cursor{ &ui, grid, row = 4, column = 17, look = ui::CellCursor::underline, color = ink, ink = ground }
+        go{ &pen, row = 4, column = 32 }
+        put{ &ui, &pen, text = "selected by the program", style = p }
+        ui::paint_cell_selection{ &ui, grid, row = 4, from = 32, to = 40, color = get_sheet_selection{ theme = ui.theme } }
+        go{ &pen, row = 5, column = 0 }
+        put{ &ui, &pen, text = "https://example.com/a/b?c=d ", style = ui::CellStyle{ ink = blue, .. } }
+        if over_link { ui::paint_cell_underline{ &ui, grid, row = 5, from = 0, to = 27, color = blue } }
+        // Powerline.
+        go{ &pen, row = 5, column = 32 }
+        let steps: [4]usize = [4, 2, 3, 5]
+        for s at i in steps {
+            let color = get_sheet_color{ dark, index = s }
+            put{ &ui, &pen, text = " main ", style = ui::CellStyle{ ink = ground, ground = color, .. } }
+            put{ &ui, &pen, text = "\u{E0B1} x ", style = ui::CellStyle{ ink = ground, ground = color, .. } }
+            put{ &ui, &pen, text = "\u{E0B0}", style = ui::CellStyle{ ink = color, ground = if i < 3 { get_sheet_color{ dark, index = steps[i + 1] } } else { ground }, .. } }
+        }
+        put{ &ui, &pen, text = " \u{E0B2}", style = ui::CellStyle{ ink = red, .. } }
+        put{ &ui, &pen, text = " x \u{E0B3} y ", style = ui::CellStyle{ ink = ground, ground = red, .. } }
+        // Boxes.
+        let boxes: [10][]u8 = [
+            "┌──┬──┐ ╭──┬──╮ ┏━━┳━━┓ ╔══╦══╗ ╒══╤══╕ ╓──╥──╖ ┍━━┯━━┑ ┎──┰──┒ ┌┄┄┬┈┈┐ ┏┅┅┳┉┉┓ ╌╌╌ ╍╍╍ ╶╴╷╵╸╹╺╻",
+            "│  │  │ │  │  │ ┃  ┃  ┃ ║  ║  ║ │  │  │ ║  ║  ║ │  │  │ ┃  ┃  ┃ ┆  ┊  ┆ ┇  ┋  ┇ ╎ ╏  ╼━╾╽╿      ",
+            "├──┼──┤ ├──┼──┤ ┣━━╋━━┫ ╠══╬══╣ ╞══╪══╡ ╟──╫──╢ ┝━━┿━━┥ ┠──╂──┨ ├┄┄┼┈┈┤ ┣┅┅╋┉┉┫ ╎ ╏  ╲╱╲╱╳╳    ",
+            "│  │  │ │  │  │ ┃  ┃  ┃ ║  ║  ║ │  │  │ ║  ║  ║ │  │  │ ┃  ┃  ┃ ┆  ┊  ┆ ┇  ┋  ┇ ╎ ╏  ╱╲╱╲╳╳    ",
+            "└──┴──┘ ╰──┴──╯ ┗━━┻━━┛ ╚══╩══╝ ╘══╧══╛ ╙──╨──╜ ┕━━┷━━┙ ┖──┸──┚ └┄┄┴┈┈┘ ┗┅┅┻┉┉┛                    ",
+            "┞┟┡┢┦┧┩┪┭┮┱┲┵┶┹┺┽┾╀╁╃╄╅╆╇╈╉╊",
+            "▁▂▃▄▅▆▇█ ▏▎▍▌▋▊▉█ ▀▄▀▄ ▌▐▌▐ ▔▕ ░░▒▒▓▓██ ▖▗▘▙▚▛▜▝▞▟ █▇▆▅▄▃▂▁",
+            "█▄▄█  ▗▄▖ ▟█▙ ⣿⣿ ⡏⠉⢹ ⢀⡠⠔⠒⠢⢄⡀ ⣀⣀⣠⣤⣴⣶⣾⣿⣿⣷⣶⣦⣤⣄⣀ ⠁⠂⠄⡀⠈⠐⠠⢀",
+            "█▀▀█  ▐█▌ ▜█▛ ⣿⣿ ⣇⣀⣸ ⠈⠑⠢⠤⠔⠊⠁ ⠉⠉⠙⠛⠻⠿⢿⣿⣿⡿⠿⠟⠛⠋⠉",
+            "🬀🬁🬂🬃🬄🬅🬆🬇🬈🬉🬊🬋🬌🬍🬎🬏🬐🬑🬒🬓🬔🬕🬖🬗🬘🬙🬚🬛🬜🬝🬞🬟🬠🬡🬢🬣🬤🬥🬦🬧🬨🬩🬪🬫🬬🬭🬮🬯🬰🬱🬲🬳🬴🬵🬶🬷🬸🬹🬺🬻 \u{1FB70}\u{1FB72}\u{1FB75}\u{1FB76}\u{1FB7B}\u{1FB7C}\u{1FB7D}\u{1FB7E}\u{1FB7F}\u{1FB80}\u{1FB81}\u{1FB82}\u{1FB85}\u{1FB87}\u{1FB8A}",
+        ]
+        for line at i in boxes {
+            go{ &pen, row = 7 + @as(i32, i), column = 0 }
+            put{ &ui, &pen, text = line, style = p }
+        }
+        // Octants, every one, and a picture of half blocks, each cell two colours.
+        for row in 0..3 {
+            go{ &pen, row = 17 + row, column = 0 }
+            for i in 0..77 {
+                let index = @as(u32, row) * 77 + @as(u32, i)
+                if index >= 230 { break }
+                let mut bytes: [4]u8 = [0xF0, 0x9C, 0, 0]
+                let code = 0x1CD00 + index
+                bytes[2] = @as(u8, 0x80 | ((code >> 6) & 63))
+                bytes[3] = @as(u8, 0x80 | (code & 63))
+                put{ &ui, &pen, text = bytes[..], style = p }
+            }
+        }
+        for row in 0..8 {
+            go{ &pen, row = 21 + row, column = 0 }
+            for x in 0..SHEET_COLUMNS {
+                let top = mix_sheet{ x, y = row * 2 }
+                let low = mix_sheet{ x, y = row * 2 + 1 }
+                put{ &ui, &pen, text = "▀", style = ui::CellStyle{ ink = top, ground = low, .. } }
+            }
+        }
+        go{ &pen, row = 30, column = 0 }
+        put{ &ui, &pen, text = "The quick brown fox jumps over the lazy dog. 0123456789 {}[]()<>/\\|~`!@#$%^&*-_=+;:'\",.?", style = p }
+    }
+
+    fn mix_sheet { x: i32, y: i32 } -> ui::Color {
+        return ui::Color{ r = @as(u8, x * 255 / SHEET_COLUMNS), g = @as(u8, y * 16), b = @as(u8, 255 - x * 255 / SHEET_COLUMNS), .. }
+    }
+}

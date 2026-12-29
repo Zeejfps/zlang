@@ -79,7 +79,7 @@ Nothing in the repository was modified (`git status` is clean), and nothing was 
 | A font rasteriser or shaper written in ctxlang | FreeType and HarfBuzz do both, and ZGF uses them. |
 | Bidirectional reordering (ZGF's `Bidi.cs`) | No program in this plan shows right-to-left text. A line that is wholly right-to-left still shapes correctly, because HarfBuzz orders the run; a line that mixes directions is not reordered. The port would be `Bidi.cs` (371 lines) and `ShapeBidi` in the font package, plus caret mapping in the text field. |
 | Finding system fonts and fallbacks automatically (ZGF's `SystemFallbackFonts`) | The owner's rule is that the program loads the fonts it wants. The program registers its fallback fonts the same way, in the order to try them. |
-| Synthetic bold | No widget asks for it. Bold is a bold face the program registers. (OpenType features are selected per font: section 2.7, "Features".) |
+| Synthetic bold | No widget asks for it. Bold is a bold face the program registers. An italic one may be the upright drawn slanted, where a monospace family has none (`add_slanted_face_file`: section 2.7, "Cells"). (OpenType features are selected per font: section 2.7, "Features".) |
 | Inline display of an IME composition | Committed text arrives and the OS candidate window is placed at the caret. Drawing the composition inside the field is a second editing path (its own caret and underline) with no program here that needs it. |
 | A web view, and HTML laid out as a page | No consumer needs a browser. Markdown, which zultree's transcript shows, is section 12.14 (ui/markdown over the md package), its code coloured by section 12.15 (ui/code over the syntax package); the HTML in it shows as text, and rich text is its runs of styled text broken as one (`ui::text::wrap_runs`). (Docking is section 12.4, selectable text 12.12, the multi-line editor 12.13.) |
 | Blur shadows (ZGF's `DrawBoxShadow`) | A fifth instance kind: one more pipeline, instance buffer and upload in each GPU backend, one more kind for the batcher to interleave under every popup, and nothing kotor's renderer could draw. Popups and dialogs are set off by a border and a scrim. ZGF's shadow shader exists to port if the owner wants it. |
@@ -642,6 +642,7 @@ namespace ui {
         line{ x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color, cap: Cap, clip: u16 },
         curve{ points: [4]CurvePoint, width: f32, color: Color, cap: Cap, dash: Dash, clip: u16 },      // section 12.21
         host{ slot: u32, rect: Rect },
+        cells{ cells: Cells, rect: Rect, first: u32, count: u32, tint: Color, clip: u16 },     // section 2.7, "Cells"
     }
     // A piece of a picture: how a sprite or an atlas entry is named; its size in texels.
     struct Region { image: Image = Image{ .. }, uv: Uv = Uv{ .. }, width: i32 = 0, height: i32 = 0 }
@@ -665,6 +666,7 @@ namespace ui {
 | `image` | The part `uv` of `image` over `rect`, multiplied by `tint`, corners rounded by `radius`. `uv` (0, 0) is the picture's top left. `rect` is where the picture ends up after `quarter` counterclockwise quarter turns; `angle` (radians, counterclockwise) then turns it about the rectangle's centre. `blend` is alpha or additive. |
 | `text` | One line of `text` in `font` at `size` (the line height wanted, a whole number of pixels) with the line box's top left at the pixel (`x`, `y`). Wrapping and alignment are already done. An outline font is shaped and rasterised at `size`; a glyph table is magnified by `size / height` with each glyph put on whole pixels (section 2.7). |
 | `line` | A straight segment `width` thick with the given cap, antialiased at any angle. |
+| `cells` | A grid of cells: `count` runs of `DrawList.cells` from `first` (section 2.7, "Cells"). |
 | `host` | A rectangle the host draws itself, in order: shapes before it are under it, shapes after are over it. |
 
 - **Clips are a table**, as in ZGF: each shape names what it is cut to by index. An entry's rectangle
@@ -774,6 +776,8 @@ What `stage` does with each shape:
   `ImageInstance`s on that image, tinted.
 - `line` becomes one `ShapeInstance` of type 2, as `RenderedCanvasBase.DrawLine` builds it: the padded
   bounding rectangle, the two end points, the half width, the cap in the flags.
+- `cells` becomes one run of `GlyphInstance`s, kept apart and smaller (`Quad`) until the draws are laid
+  out, and one item to the batcher.
 - `host` ends a pass. Draws never span passes.
 - The clip table is converted entry for entry.
 
@@ -832,6 +836,7 @@ Deliberate changes, each with its reason:
 | `u_projection` and `u_canvasMetrics` move from two plain uniforms into one `std140` block, the same in all eight files | Vulkan's GLSL does not allow plain non-opaque uniforms. A block is valid in OpenGL 4.1 too, so one source serves both backends. | With only this edit and the next, all eight files compile to SPIR-V with `glslc`, and the same files still validate as OpenGL GLSL 4.10 [compiled, `spv`]. |
 | `canvas_rect.frag` flips `gl_FragCoord.y` under `#ifdef VULKAN` | Vulkan counts `gl_FragCoord.y` from the top; the shader assumes the bottom. | Same probe. |
 | Explicit `layout(location = N)` on the values passed from vertex to fragment shader | SPIR-V matches them by location. The probe relied on `glslc` numbering them in declaration order, which holds today but is fragile. | Design intent. |
+| A line's square and cut ends are a coverage of their own, outside the distance whose `fwidth` smooths its sides | The derivative jumped at the ends and softened the pixels beside them, so lines that go on from one another showed where they meet. | `ui/tests/shots/curve.ctx`, lane B: every row of pixels is the same. In `conformance-gl` the pixels at the ends of its butt and square lines changed, about 140 a scale, by up to 96 levels at a corner. engine/render_vk's Slang port has not got it. |
 | Additive blend is a state of the draw | ZGF has one blend mode. kotor's art needs additive. No shader changes. | Design intent. |
 | `canvas_glyph` gains a distance-field branch (fill, outline and glow in one pass) and four instance attributes, each section marked `distance field (ui)` | Titles and banners whose size and glow animate (section 2.7, "Distance fields"). A glyph whose `field` is 0 takes the old path, unchanged. | `ui/tests/shots`: every coverage picture is the same, and `sdf.ctx` draws the new branch. |
 | `canvas_shape.frag` takes `fwidth(d)` before its clip discards (and a dash's gap is discarded with them, after it) | A derivative after a `discard` is undefined in GLSL: the quad's discarded neighbours have no `d`. The Vulkan port (Slang's `discard` is a demote) differed from ui/gl by up to 54 levels on 4 to 5 pixels where a round-capped line crosses a rounded clip's corner. | `engine/slice/tests/ui/backend.sh`, "scene against GL": those pixels now agree. Of the pictures `ui/tools/check` writes, only `conformance-gl` changed: 8 pixels at scale 1, 12 at 1.5, 8 at 2, each where a line's edge meets a round clip's (the butt line's four corners in the circle, the round-capped line at the rounded clip's corners); kotor's `uispike --against` still differs in 0 pixels. |
@@ -1057,6 +1062,41 @@ namespace ui {
   fields), it needs a three-channel atlas where every glyph now shares one R8 atlas, and the corners
   it saves are only lost past twice the field's size, beyond the 96-pixel titles this serves; a
   larger `SdfOpts.pixels` buys the same for a title drawn larger.
+
+**Cells: text on a grid.** Asked for by zultree3's terminal, made for any program: every cell the same
+whole pixels, whatever is in it (`ui/core/cells.ctx`, `ui/stage/cells.ctx`, `cell_shapes.ctx`,
+`ui/fonts/mono_face.ctx`).
+
+- **A cell** comes from the regular face alone, once: its width is an 'M's advance to the nearest pixel,
+  its height and baseline the face's line's (`measure_line`: the height up, the ascent to the
+  nearest). Cascadia Mono at 14 units is 8x17, 11x22, 12x25 and 16x33 at scales 1, 1.25, 1.5 and 2.
+  `fit_cells` leaves the pixels over at the right and the bottom, so text stays put while a window
+  is resized.
+- **One command.** A grid is one element and one `Cmd::cells`; its runs are in `DrawList.cells`. A run is
+  cells of one style: narrow, wide, or one cluster (a letter with its marks, a joined emoji). The
+  selection, a hovered link's line and the cursor are entries of their own, so a program changes them
+  without touching a line's runs. The staged level draws the grounds, the selection, a block cursor,
+  underlines, characters (the one under the block in the cursor's own ink), lines through them, then
+  the other cursors.
+- **One draw.** Everything is coverage in the glyph atlas, a plain rectangle too (one solid texel
+  stretched), so a grid is one run of glyph instances, and no backend or shader knows of it.
+- **A character** is shaped alone, so nothing is ligated, and composed into one bitmap for its cell or
+  two. A fallback face's, or a wider bold's, that is too wide or too high is shaped at the size that
+  fits; ink past an edge is moved in, or else cut. A character no face has is a box. Emoji are in
+  one colour: the atlas is coverage. A joined emoji is given the one face that makes the fewest
+  glyphs of it, in every text (`ui/fonts/shape.ctx`); on Windows Segoe UI Emoji is the last fallback.
+- **Shapes.** U+2500 to U+259F, Braille, sextants, octants, the eighths of U+1FB70 to U+1FB8B and
+  powerline's U+E0B0 to U+E0B3 are drawn by code to the cell's size. What joins has one place: a light
+  line is a tenth of the cell's width, a heavy one twice that, every part of a cell is cut at the same
+  pixel from the same edge. Shades are even, not dotted. The wedges of U+1FB3C to U+1FB6F are left to
+  the fonts.
+- **Faces.** `add_mono_faces` adds a family's four faces, of the platform's or by the usual names of its files.
+  Cascadia Mono, as Windows brings it, has bold as an instance of its variable file and no italic:
+  its upright is drawn slanted. A family with no bold shows the regular face.
+- **Cost**, of 200 by 60 cells at -O2 (`ui/tools/cells_bench`), in microseconds, the glyphs cached: a listing
+  is recorded in 10 and staged in 83; every cell a run with an ink and a ground of its own, 160 and
+  310. So a program records every line every frame: keeping what a line recorded would save a part
+  of those 10, and there is no call for it.
 
 **Glyph tables (`bitmap`): games, and tests.**
 
@@ -5518,9 +5558,9 @@ Asked for by zultree3 (its History is a table with a graph in one cell), made fo
   called when the rows change: what is gone is forgotten, and a cursor whose row is gone goes to
   the one in its place. A frame costs the rows in view, of a hundred or of a hundred thousand.
 - **A cell painted by the program.** `TableRow.height` is the row's pixels, the cell's too, and rows
-  stand edge to edge. What was missing was the stroke: a line's shader takes the derivative of a
-  distance that jumps at the line's end, so its edges are a few levels softer there and rows of
-  lines show their joints; and there was no curve. `ui::paint_curve{ &ui, points, width, color, cap, dash }`
+  stand edge to edge. What was missing was the stroke: a line's edges were softer beside its ends,
+  so rows of lines showed their joints (mended since: section 2.6, "The shaders"); and there was no
+  curve. `ui::paint_curve{ &ui, points, width, color, cap, dash }`
   strokes a quadratic B-spline of four points in one shape (`Cmd::curve`, `SHAPE_CURVE`), with butt,
   square or round ends and dashes that fade over a pixel. Its ends are a coverage of their own,
   outside the derivative.

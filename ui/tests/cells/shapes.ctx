@@ -1,0 +1,248 @@
+// The characters drawn as shapes, at every cell size a scale gives and at some no font has: what
+// joins from cell to cell is on the same pixels on both sides of the edge, and what parts a cell
+// covers it once.
+
+use std::{Mem, Test, alloc, arena, slice}
+
+struct Size { w: i32, h: i32 }
+// Cascadia Mono at 14 units at scales 1, 1.25, 1.5 and 2, others, and cells too small to read.
+const SIZES: [11]Size = [Size{ w = 8, h = 17 }, Size{ w = 11, h = 22 }, Size{ w = 12, h = 25 }, Size{ w = 16, h = 33 }, Size{ w = 7, h = 15 }, Size{ w = 9, h = 19 }, Size{ w = 10, h = 20 }, Size{ w = 23, h = 47 }, Size{ w = 40, h = 81 }, Size{ w = 5, h = 9 }, Size{ w = 6, h = 11 }]
+
+fn draw { mut heap: arena::Arena, size: Size, code: u32 } -> !ui_stage::Canvas {
+    let pixels = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = @as(usize, size.w * size.h) }
+    let c = ui_stage::Canvas{ pixels, w = size.w, h = size.h }
+    ui_stage::draw_cell_shape{ c, code, t = ui_stage::get_line_width{ width = size.w } }
+    return c
+}
+
+fn get { c: ui_stage::Canvas, x: i32, y: i32 } -> u8 { return c.pixels[y * c.w + x] }
+
+// How many pixels of side `side` (up, right, down, left) of `a` differ from the same side of `b`.
+fn count_apart { a: ui_stage::Canvas, b: ui_stage::Canvas, side: u32 } -> u32 {
+    let mut n: u32 = 0
+    if side == 0 or side == 2 {
+        let y = if side == 0 { 0 } else { a.h - 1 }
+        for x in 0..a.w { n = n + @as(u32, get{ c = a, x, y } != get{ c = b, x, y }) }
+    } else {
+        let x = if side == 3 { 0 } else { a.w - 1 }
+        for y in 0..a.h { n = n + @as(u32, get{ c = a, x, y } != get{ c = b, x, y }) }
+    }
+    return n
+}
+
+// Every arm of every box character reaches its edge on the pixels of the straight line of its
+// weight, which is the same on both edges; and a side with no arm is blank.
+#test
+fn joins_box_characters_on_every_side { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    // Lines across and down, light, heavy and double, and a blank.
+    let across: [4]u32 = [0x20, 0x2500, 0x2501, 0x2550]
+    let down: [4]u32 = [0x20, 0x2502, 0x2503, 0x2551]
+    for size in SIZES {
+        let mut wrong: u32 = 0
+        for code in 0x2500..0x2580 {
+            let mut arms = ui_stage::BOX_ARMS[code - 0x2500]
+            // The rounded corners, as the corners they are.
+            if code >= 0x256D and code <= 0x2570 { arms = match code { 0x256D => 0x14, 0x256E => 0x50, 0x256F => 0x41, else => 0x05 } }
+            if arms == 0 { continue }
+            let c = try draw{ &heap, size, code }
+            for side in 0..4 {
+                let weight = (arms >> @as(u32, side * 2)) & 3
+                let line = try draw{ &heap, size, code = if side % 2 == 0 { down[weight] } else { across[weight] } }
+                wrong = wrong + count_apart{ a = c, b = line, side = @as(u32, side) }
+            }
+        }
+        @expect(&t, wrong == 0)
+        for weight in 1..4 {
+            let row = try draw{ &heap, size, code = across[weight] }
+            for y in 0..size.h { wrong = wrong + @as(u32, get{ c = row, x = 0, y } != get{ c = row, x = size.w - 1, y }) }
+            let column = try draw{ &heap, size, code = down[weight] }
+            for x in 0..size.w { wrong = wrong + @as(u32, get{ c = column, x, y = 0 } != get{ c = column, x, y = size.h - 1 }) }
+        }
+        @expect(&t, wrong == 0)
+    }
+}
+
+// A cell that is all one piece of line: no hole where arms meet, and none cut off from the rest. The
+// lines of double ones are told from the light and heavy.
+#test
+fn draws_box_characters_in_one_piece { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut wrong: u32 = 0
+    for size in SIZES {
+        for code in 0x2500..0x2580 {
+            let arms = ui_stage::BOX_ARMS[code - 0x2500]
+            let mut double = false
+            for side in 0..4 { if ((arms >> @as(u32, side * 2)) & 3) == 3 { double = true } }
+            if arms == 0 or double { continue }
+            let c = try draw{ &heap, size, code }
+            wrong = wrong + @as(u32, try count_pieces{ &heap, c } != 1)
+        }
+    }
+    @expect(&t, wrong == 0)
+    // The double ones by eye, once: each as many pieces as its picture has.
+    let pieces = [0x2550, 2, 0x2554, 2, 0x2560, 3, 0x2566, 3, 0x256C, 4, 0x2552, 1, 0x2553, 1, 0x255E, 1, 0x255F, 2, 0x2564, 2, 0x2565, 1, 0x256A, 1, 0x256B, 1, 0x2561, 1, 0x2562, 2]
+    for i in 0..pieces.len / 2 {
+        for size in SIZES[..5] {
+            let c = try draw{ &heap, size, code = @as(u32, pieces[i * 2]) }
+            @expect(&t, try count_pieces{ &heap, c } == pieces[i * 2 + 1])
+        }
+    }
+}
+
+// The groups of covered pixels that touch by a side.
+fn count_pieces { mut heap: arena::Arena, c: ui_stage::Canvas } -> !u32 {
+    let mut left = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = c.pixels.len }
+    slice::copy(u8){ dst = left, src = c.pixels }
+    let mut stack = try alloc::make(i32, arena::Arena){ realloc = arena::alloc, &heap, count = c.pixels.len * 4 + 4 }
+    let mut pieces: u32 = 0
+    for i in 0..c.w * c.h {
+        if left[i] == 0 { continue }
+        pieces = pieces + 1
+        let mut n: usize = 1
+        stack[0] = i
+        while n > 0 {
+            n = n - 1
+            let at = stack[n]
+            if left[at] == 0 { continue }
+            left[at] = 0
+            let x = at % c.w
+            if x > 0 {
+                stack[n] = at - 1
+                n = n + 1
+            }
+            if x < c.w - 1 {
+                stack[n] = at + 1
+                n = n + 1
+            }
+            if at >= c.w {
+                stack[n] = at - c.w
+                n = n + 1
+            }
+            if at < c.w * (c.h - 1) {
+                stack[n] = at + c.w
+                n = n + 1
+            }
+        }
+    }
+    return pieces
+}
+
+// Whether each pixel of the cell is covered whole by exactly one of the two.
+fn is_whole { a: ui_stage::Canvas, b: ui_stage::Canvas } -> bool {
+    for p at i in a.pixels { if @as(u32, p) + @as(u32, b.pixels[i]) != 255 { return false } }
+    return true
+}
+
+// Halves, quarters, eighths, quadrants, sextants and octants: one and what it leaves out cover the
+// cell once, whichever blocks they are of.
+#test
+fn cuts_blocks_at_the_same_pixels { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    // Upper and lower half, left and right, the eighths from above with those from below, the ones from
+    // the right with those from the left, and quadrants.
+    let pairs: [15][2]u32 = [
+        [0x2580, 0x2584], [0x258C, 0x2590], [0x1FB82, 0x2586], [0x1FB83, 0x2585], [0x1FB84, 0x2583], [0x1FB85, 0x2582], [0x1FB87, 0x258A], [0x1FB88, 0x258B],
+        [0x1FB89, 0x258D], [0x1FB8A, 0x258E], [0x2596, 0x259C], [0x2597, 0x259B], [0x2598, 0x259F], [0x259D, 0x2599], [0x259A, 0x259E],
+    ]
+    for size in SIZES {
+        for p in pairs {
+            let a = try draw{ &heap, size, code = p[0] }
+            let b = try draw{ &heap, size, code = p[1] }
+            @expect(&t, is_whole{ a, b })
+        }
+        // A mosaic and its reverse, both ways round.
+        let mut wrong: u32 = 0
+        for bits in 0..256 {
+            for rows in [3, 4] {
+                if rows == 3 and bits > 63 { continue }
+                let a = try blank{ &heap, size }
+                let b = try blank{ &heap, size }
+                ui_stage::fill_mosaic{ c = a, bits = @as(u32, bits), rows }
+                ui_stage::fill_mosaic{ c = b, bits = @as(u32, if rows == 3 { 63 - bits } else { 255 - bits }), rows }
+                wrong = wrong + @as(u32, not is_whole{ a, b })
+            }
+        }
+        // Octants' upper halves are the quadrants' halves.
+        let upper = try blank{ &heap, size }
+        ui_stage::fill_mosaic{ c = upper, bits = 0x0F, rows = 4 }
+        let half = try draw{ &heap, size, code = 0x2580 }
+        @expect(&t, slice::eq_bytes{ a = upper.pixels, b = half.pixels })
+        // Every eighth shows, and each is at least the one before.
+        for from in [0x2581, 0x2589] {
+            let mut last: u32 = 0
+            for i in 0..7 {
+                let code = @as(u32, if from == 0x2581 { from + i } else { 0x258F - i })
+                let ink = count_ink{ c = try draw{ &heap, size, code } }
+                @expect(&t, ink > 0 and ink >= last)
+                last = ink
+            }
+        }
+        for code in [0x2591, 0x2592, 0x2593] {
+            let c = try draw{ &heap, size, code }
+            for p in c.pixels { wrong = wrong + @as(u32, p != (code - 0x2590) * 64) }
+        }
+        @expect(&t, wrong == 0)
+    }
+    // Unicode's names of a few octants, by their numbers.
+    @expect(&t, ui_stage::get_octant{ index = 0 } == 0x04 and ui_stage::get_octant{ index = 1 } == 0x06 and ui_stage::get_octant{ index = 0xE5 } == 0xFE)
+}
+
+fn blank { mut heap: arena::Arena, size: Size } -> !ui_stage::Canvas {
+    return ui_stage::Canvas{ pixels = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = @as(usize, size.w * size.h) }, w = size.w, h = size.h }
+}
+
+fn count_ink { c: ui_stage::Canvas } -> u32 {
+    let mut n: u32 = 0
+    for p in c.pixels { n = n + @as(u32, p > 0) }
+    return n
+}
+
+// Every Braille pattern has its dots apart from one another, as many as its bits.
+#test
+fn draws_brailles_dots_apart { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut wrong: u32 = 0
+    for size in SIZES[..9] {
+        for dots in 0..256 {
+            let mut bits: u32 = 0
+            for i in 0..8 { bits = bits + @as(u32, (dots >> @as(u32, i)) & 1) }
+            let c = try draw{ &heap, size, code = 0x2800 + @as(u32, dots) }
+            wrong = wrong + @as(u32, try count_pieces{ &heap, c } != bits)
+        }
+    }
+    @expect(&t, wrong == 0)
+}
+
+// The triangle's flat side is whole but for its two corners, the ones that point left are the others
+// mirrored, and a wave goes on where the next cell's begins.
+#test
+fn draws_separators_and_waves_that_meet_their_neighbours { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    for size in SIZES {
+        let right = try draw{ &heap, size, code = 0xE0B0 }
+        let left = try draw{ &heap, size, code = 0xE0B2 }
+        let thin = try draw{ &heap, size, code = 0xE0B1 }
+        let thin_left = try draw{ &heap, size, code = 0xE0B3 }
+        let mut wrong: u32 = 0
+        for y in 0..size.h {
+            if y > 0 and y < size.h - 1 { wrong = wrong + @as(u32, get{ c = right, x = 0, y } != 255) }
+            for x in 0..size.w {
+                if get{ c = right, x, y } != get{ c = left, x = size.w - 1 - x, y } or get{ c = thin, x, y } != get{ c = thin_left, x = size.w - 1 - x, y } { wrong = wrong + 1 }
+            }
+        }
+        @expect(&t, wrong == 0)
+        if size.w < 7 { continue }
+        // The wave's ends are half a pixel either side of its middle: they differ by its slope at most.
+        let wave = try blank{ &heap, size }
+        let thick = ui_stage::get_line_width{ width = size.w }
+        ui_stage::draw_wave{ c = wave, top = size.h - 4 * thick, room = 4 * thick, t = thick }
+        let mut first: u32 = 0
+        let mut last: u32 = 0
+        for y in 0..size.h {
+            first = first + get{ c = wave, x = 0, y }
+            last = last + get{ c = wave, x = size.w - 1, y }
+        }
+        @expect(&t, @max(first, last) - @min(first, last) < 20)
+    }
+}

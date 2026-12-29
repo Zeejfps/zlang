@@ -99,9 +99,15 @@ What follows from it, and what a reviewer checks:
   a frame looks up only the rows it records. A column's width the user set is the program's too, in
   logical units, 0 for the column's own.
 - Strokes that go on from one another (a graph's lanes from row to row) are `paint_curve`s with butt
-  ends on whole pixels: each is one shape, cut square exactly at its ends. A `paint_line`'s edges
-  soften beside its ends, so two of them show where they meet. A shape added to `Cmd` is matched in
+  ends on whole pixels: each is one shape, cut square exactly at its ends, as a `paint_line` with
+  `Cap::butt` is. A shape added to `Cmd` is matched in
   emit, the staged level and the dump, and its shader kind in every port of `canvas_shape`.
+- Text on a grid of cells (a terminal's, PLAN.md section 2.7, "Cells") is one element however many
+  cells it has: `measure_cells`, `fit_cells`, `paint_cell_grid`, then `paint_cells` a run of one
+  style, never a paint a cell. Its boxes, blocks and Braille are shapes in the glyph atlas
+  (ui/stage/cell_shapes.ctx): a new one is cut with `cut_at` and `get_band`, so that it joins, and
+  ui/tests/cells checks its edges. Its buffers start small and grow on the heap a program gives the
+  Ui (`ui::give_heap`) and the staged level (`ui_stage::give_heap`): a terminal gives both.
 - Selectable text (PLAN.md section 12.12) keeps its ends as the program's places, a row's key, a
   text of the row (`part`) and a byte (`ui::TextSpot`), in a `TextSelection` the program owns, never
   as pixels or elements, so a selection lives through scrolling, rows added and rows never recorded.
@@ -253,6 +259,8 @@ kotor/tools/ctxc test image/tests                      # 12.16: image (outside u
 kotor/tools/ctxc test ui/tests/picture                 # 12.16: pasted pictures (the editor, Ctrl+Shift+V), dropped files' targets, textures by ticket and their lifetime, thumbnails and the view at scales 1 and 1.5
 kotor/tools/ctxc test ui/tests/desk                    # 12.10: ui/desk's loop on a headless desk, woken from another task (a wait with no end ended, many wakes one turn, ask_tick); 12.17: notifications by the focus rule, a click to the program; 12.20: the folder picker's asks kept and answered to their window, a picker's event, a script's folder lines; needs an OpenGL window, else skipped
 kotor/tools/ctxc test ui/tests/sdl                     # the SDL host's conversions, from raw SDL_Event bytes to a Ui, the placement rule (12.5) with monitors as rectangles, the pointer's look (12.9: the drawn hands from Lucide through FreeType), notifications' bytes (12.17: a toast's XML, D-Bus messages against jeepney's, the tags, a click's event), and the folder picker's (12.20: IFileOpenDialog driven through its table against objects of the test's own, the portal's OpenFile and Response against jeepney's, zenity's words) (no window)
+kotor/tools/ctxc test ui/tests/cells                   # 2.7, "Cells": the shapes' joins at every cell size, a grid recorded and staged (goldens cells-1x, -1.5x), real monospace faces kept in their cells (skipped without one)
+kotor/tools/ctxc run ui/tools/cells_bench              # how long a grid of 200 by 60 cells takes to record and stage
 kotor/tools/ctxc test ui/tests/shots                   # stages 3 and 4: pictures from the OpenGL backend in ui/out (UI_SHOTS_DIR); look at them
 kotor/tools/ctxc test ui/tests/widgets slider          # only the tests whose names contain `slider` (any number of filters)
 kotor/tools/ctxc test ui/tests/widgets --list          # the tests, FILE:LINE: NAME, without running them (also -v, --jobs N, --timeout S)
@@ -275,6 +283,7 @@ kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Editor --script ui/
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Markdown --script ui/samples/gallery/markdown.txt   # markdown and its code (PLAN.md sections 12.14, 12.15): ui/out/gallery-Markdown-*.png
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Images --script ui/samples/gallery/images.txt   # pictures dropped and shown (PLAN.md section 12.16): ui/out/gallery-Images-*.png
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Notices --script ui/samples/gallery/notices.txt   # desktop notifications (PLAN.md section 12.17): ui/out/gallery-Notices-*.png; in a window, press Notify and switch away
+kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Cells --size 1040x780 --script ui/samples/gallery/cells.txt   # a grid of cells (PLAN.md section 2.7, "Cells"): ui/out/gallery-Cells*.png
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Dock --shot ui/out/gallery-Dock.png   # docking (PLAN.md section 12.4); a --script of move, down, move, frames shows a drag's preview
 kotor/tools/ctxc run ui/samples/windows                # several windows (PLAN.md section 12.5): drag a card between two, an owned window, a preview
 kotor/tools/ctxc run ui/samples/windows -- --headless --script ui/samples/windows/tour.txt --shots ui/out   # its walk-through; ui/out/windows-*.png, one a window
@@ -299,7 +308,7 @@ ui/tools/check                                         # everything: the shader 
 demo_gl's options: `--font PATH` (default the platform's, `C:/Windows/Fonts/segoeui.ttf` on
 Windows), `--icons PATH` (the icon font; default Lucide's, `ui/icons/lucide/lucide.ttf` from the
 repository's root; without one the marks are lines), `--theme dark|light|system` (system: the OS's choice, followed as it changes; the title
-bar follows the palette shown), `--page TITLE` (a listed gallery page: Basic, Text, Windows, Data, Frames, Titles, Motion, Split, Dock, List, Editor, Markdown, Images, Notices),
+bar follows the palette shown), `--page TITLE` (a listed gallery page: Basic, Text, Windows, Data, Frames, Titles, Motion, Split, Dock, List, Editor, Markdown, Images, Notices, Cells),
 `--scale S` (device pixels a logical unit; in a window, the monitor's scale times S), `--size WxH`
 (the surface in logical units, default 1040x720), `--lang TAG` (the language, a BCP 47 tag;
 `en-XA` is the test language; default the OS's languages), `--script PATH` (drive the gallery with a
@@ -560,6 +569,9 @@ ui/
                 its lines scroll across, take_shift; only the columns in view drawn from a line's marks,
                 LineColumn and mark_columns; its gutter painted over the code; its bar, add_across_bar);
                 a diff view's gutter fill and the gap after it (DiffLook.gutter_fill, gap; fill_gutter, draw_numbers)
+    cells.ctx   a grid of cells (2.7): CellFonts, Cells (measure_cells), CellPlace (fit_cells), CellSpot (find_cell),
+                get_cell_rect, CellGrid (paint_cell_grid), paint_cells (CellStyle, CellShape, CellUnderline),
+                paint_cell_selection, paint_cell_underline, paint_cell_cursor (CellCursor); CellRun, what the list holds
     select.ctx  selectable text (12.12): TextSpot (END_PART, END_AT), TextSelection (the program's: make_text_selection,
                 has_selection, clear_selection, select_all), SelectOpts (focus, first), Selecting, begin_selection,
                 end_selection (true: Ctrl+C asked for a copy),
@@ -742,7 +754,10 @@ ui/
                                    a font with OpenType features from make_font_with, describe_face_with
                                    (Feature, make_tag: a style of the face, its runs cached apart);
                                    fallback.ctx: list_fallback_files, add_fallback_files (the platform's
-                                   CJK faces, the language's first, and a face of symbols);
+                                   CJK faces, the language's first, a face of symbols, and on Windows emoji);
+                                   mono_face.ctx: add_mono_faces (a monospace family's four faces, by its
+                                   name), add_mono_files, list_mono_families, make_cell_fonts;
+                                   add_slanted_face_file for an italic a family lacks;
                                    text_face.ctx: add_text_face (a `--font` path, else the platform's
                                    text font), add_icon_face (an `--icons` path, else Lucide's: ICON_FONT),
                                    StyleFaces and add_style_faces (the platform's bold, italic, bold italic
@@ -916,6 +931,9 @@ ui/
                                    busy); keys.ctx and data.ctx each draw a scene in en-XA (the menus' shortcuts,
                                    the colour edit)
   tests/draw/strings.ctx           the checked-in strings files are what the generator makes of their .ftl
+  tests/cells/                     grids of cells (2.7): shapes.ctx (joins, parts of a cell), main.ctx (a Ui and the staged
+                                   level, in the test font), fonts.ctx (real faces); tests/shots/cells.ctx has their pixels
+  tools/cells_bench/               a grid's cost, recorded and staged
   tools/lucide/                    writes widgets/lucide.ctx from icons/lucide/codepoints.json (--check: only compares)
   tools/check                      the shader check, `ctxc test` on every package, the samples' tours, uicompat
   out/                             (ignored) screenshots

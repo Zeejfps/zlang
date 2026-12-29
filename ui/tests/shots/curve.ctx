@@ -3,9 +3,7 @@
 // two rows or an overlap at a joint would show as a lighter or a darker pixel.
 //
 //  - Lane A goes straight down through every row, as four points on a line. Every row of pixels of
-//    it is the same. (Lane B is the same as a `paint_line` with a butt cap, to look at: that one's
-//    edges soften by a few levels in the pixels beside its ends, where the shader's derivative
-//    jumps, so what must meet without a trace is a curve.)
+//    it is the same, and so is every one of lane B, which is `paint_line`s with butt caps.
 //  - Lanes C and D leave A's column for another and come back, an S each way: their colour along
 //    the middle is one level, the join of the S's two halves included, and their strokes meet the
 //    straight ones on the rows' edges.
@@ -91,8 +89,8 @@ fn shoot_curve_scale { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Are
     try write_shot{ &io, &fs, &heap, shot, name, out_dir }
 
     // The straight lanes: every pixel row is the first inner one.
-    let split = @as(i32, 30.0 * scale)
-    @expect(&t, count_uneven{ shot, from = 0, to = split, row } == 0)
+    @expect(&t, count_uneven{ shot, from = 0, to = @as(i32, 30.0 * scale), row } == 0)
+    @expect(&t, count_uneven{ shot, from = @as(i32, 30.0 * scale), to = @as(i32, 50.0 * scale), row } == 0)
     // The two that wander: nowhere lighter than one stroke's 128, and each row's ink (the stroke's
     // width across, more where it leans) never less than the straight one's.
     let mut most: u8 = 0

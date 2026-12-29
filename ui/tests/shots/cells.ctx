@@ -1,0 +1,130 @@
+// A grid of cells on the GPU, at the cells Cascadia Mono has at 14 units at scales 1, 1.25, 1.5 and 2.
+// Its shapes are what a CPU drew into the atlas, so the check is that they arrive as they are:
+//
+//  - every shape's cell has, pixel by pixel, the coverage ui_stage::draw_cell_shape gives it;
+//  - full blocks in a translucent colour, a quad each, are one even colour: no cell overlaps the
+//    next or leaves a gap; so are lower halves over upper ones, and each kind of line goes across the
+//    grid without a change;
+//  - grounds of two colours meet on the cells' edges.
+//
+// Writes cells-gl-1x.png, -1.25x, -1.5x and -2x beside the other pictures.
+
+use std::{Fs, Io, Mem, Proc, Test, alloc, arena, fs, slice}
+
+const CELL_COLUMNS: i32 = 32
+const HALF_WHITE: ui::Color = ui::Color{ r = 255, g = 255, b = 255, a = 128 }
+const FULL_WHITE: ui::Color = ui::Color{ r = 255, g = 255, b = 255, .. }
+
+#test
+fn joins_cells_pixel_by_pixel_at_four_scales { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    skip_without_gl_window{ &t, &sdl, &heap }
+    let mut log: [16384]u8
+    let mut out_buf: [1024]u8
+    shoot_cells{ &io, &fs, &sdl, &t, &heap, out_dir = get_out_dir{ &t, &proc, buf = out_buf[..] }, log = log[..] } iferr err{ error } {
+        say_gl_error{ &io, &sdl, error, log = log[..] }
+        return error
+    }
+}
+
+fn shoot_cells { mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut t: Test, mut heap: arena::Arena, out_dir: []u8, log: []mut u8 } -> ! {
+    try ui_sdl::init{ &sdl }
+    defer ui_sdl::quit{ &sdl }
+    let mut host = try ui_sdl::open_gl_window{ &sdl, realloc = arena::alloc, &heap, title = "ui cells", width = 200, height = 200, hidden = true, resizable = false, clipboard = 64 }
+    defer ui_sdl::close_window{ &sdl, &host }
+    let mut dev = try ui_gl::open{ get_proc = ui_sdl::get_gl_proc{ &sdl, _ }, realloc = arena::alloc, &heap, options = ui_gl::Options{ .. }, log }
+    defer ui_gl::close{ &dev }
+    let mut staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{ .. } }
+    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }
+    let font = ui::add_font{ &ui, font = try ui_test::make_test_font{ realloc = arena::alloc, &heap } } ifnull { return ui_check::refused }
+    _ = fs::make_dir{ &fs, path = out_dir }
+    let names: [4][]u8 = ["cells-gl-1x", "cells-gl-1.25x", "cells-gl-1.5x", "cells-gl-2x"]
+    let sizes: [4][2]i32 = [[8, 17], [11, 22], [12, 25], [16, 33]]
+    for size at i in sizes {
+        let cells = ui::Cells{ fonts = [font; 4], size = 16, width = size[0], height = size[1], ascent = size[1] * 3 / 4, natural = @as(f32, size[0]) }
+        try shoot_cell_size{ &io, &fs, &t, &heap, &dev, &staged, &ui, cells, name = names[i], out_dir }
+    }
+}
+
+// The character `code` as UTF-8 in `buf`.
+fn encode { code: u32, buf: []mut u8 } -> []u8 { return buf[..ui_stage::write_utf8{ code, out = buf }] }
+
+// The shapes shown, in ranges.
+const SHAPES: [5][2]u32 = [[0x2500, 0x25A0], [0x2800, 0x2900], [0xE0B0, 0xE0B4], [0x1FB00, 0x1FB3C], [0x1FB70, 0x1FB8C]]
+
+fn get_shape { at: i32 } -> ?u32 {
+    let mut left = @as(u32, at)
+    for r in SHAPES {
+        if left < r[1] - r[0] { return r[0] + left }
+        left = left - (r[1] - r[0])
+    }
+    return null
+}
+
+fn shoot_cell_size { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, mut dev: ui_gl::Device, mut staged: ui_stage::Staged, mut ui: ui::Ui, cells: ui::Cells, name: []u8, out_dir: []u8 } -> ! {
+    let rows: i32 = 26
+    let w = cells.width * CELL_COLUMNS
+    let h = cells.height * rows
+    try ui_gl::make_target{ &dev, width = @as(u32, w), height = @as(u32, h) }
+    ui::begin_frame{ &ui, frame = ui::FrameInfo{ width = w, height = h, scale = 1.0, dt = 0.016 } }
+    let grid = ui::paint_cell_grid{ &ui, cells, place = ui::CellPlace{ x = 0, y = 0, columns = CELL_COLUMNS, rows } }
+    // Rows 0 to 5: what goes on from cell to cell, each cell a run of its own.
+    let bands: [6]u32 = [0x2588, 0x2584, 0x2580, 0x2500, 0x2501, 0x2550]
+    let mut buf: [4]u8
+    for code at row in bands {
+        for column in 0..CELL_COLUMNS { ui::paint_cells{ &ui, grid, row = @as(i32, row), column, columns = 1, text = encode{ code, buf = buf[..] }, shape = ui::CellShape::narrow, style = ui::CellStyle{ ink = HALF_WHITE, .. } } }
+    }
+    // Row 6: grounds, a cell each.
+    for column in 0..CELL_COLUMNS { ui::paint_cells{ &ui, grid, row = 6, column, columns = 1, text = "", shape = ui::CellShape::narrow, style = ui::CellStyle{ ink = FULL_WHITE, ground = if column % 2 == 0 { HALF_WHITE } else { FULL_WHITE }, .. } } }
+    // The shapes, from row 8.
+    let mut count: i32 = 0
+    while true {
+        let code = get_shape{ at = count } ifnull { break }
+        ui::paint_cells{ &ui, grid, row = 8 + count / CELL_COLUMNS, column = count % CELL_COLUMNS, columns = 1, text = encode{ code, buf = buf[..] }, shape = ui::CellShape::narrow, style = ui::CellStyle{ ink = FULL_WHITE, .. } }
+        count = count + 1
+    }
+    ui::end_frame{ &ui }
+    @expect(&t, 8 + count / CELL_COLUMNS < rows and ui.stats.dropped == 0 and ui.stats.problems == 0)
+    ui_stage::stage{ out = &staged, list = &ui.draw, provider = null }
+    @expect(&t, staged.dropped == 0 and staged.draw_count == 1)
+    ui_gl::clear{ &dev, color = ui::Color{ .. } }
+    try ui_gl::render{ &dev, staged = &staged }
+    let pixels = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = @as(usize, w) * @as(usize, h) * 4 }
+    try ui_gl::read_pixels{ &dev, into = pixels }
+    let shot = Shot{ pixels, width = @as(u32, w), height = @as(u32, h) }
+    try write_shot{ &io, &fs, &heap, shot, name, out_dir }
+
+    // Full blocks, and lower halves over upper ones: one colour, that of one layer.
+    let half = cells.height / 2
+    let mut uneven: u32 = 0
+    for y in 0..cells.height * 2 + half {
+        if y >= cells.height and y < cells.height * 2 - half { continue }
+        for x in 0..w { uneven = uneven + @as(u32, get_red{ shot, x, y } != 128) }
+    }
+    @expect(&t, uneven == 0)
+    // The lines: every column of pixels as the first.
+    for y in cells.height * 3..cells.height * 6 {
+        for x in 0..w { uneven = uneven + @as(u32, get_red{ shot, x, y } != get_red{ shot, x = 0, y }) }
+    }
+    @expect(&t, uneven == 0)
+    for y in cells.height * 6..cells.height * 7 {
+        for x in 0..w { uneven = uneven + @as(u32, get_red{ shot, x, y } != (if x / cells.width % 2 == 0 { 128 } else { 255 })) }
+    }
+    @expect(&t, uneven == 0)
+
+    // Each shape as it was drawn.
+    let c = ui_stage::Canvas{ pixels = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = @as(usize, cells.width * cells.height) }, w = cells.width, h = cells.height }
+    let mut apart: u32 = 0
+    for i in 0..count {
+        let code = get_shape{ at = i } ifnull { break }
+        slice::fill(u8){ s = c.pixels, v = 0 }
+        ui_stage::draw_cell_shape{ c, code, t = ui_stage::get_line_width{ width = cells.width } }
+        for y in 0..cells.height {
+            for x in 0..cells.width {
+                let red = get_red{ shot, x = i % CELL_COLUMNS * cells.width + x, y = (8 + i / CELL_COLUMNS) * cells.height + y }
+                apart = apart + @as(u32, not is_near{ a = red, b = c.pixels[y * cells.width + x], slack = 1 })
+            }
+        }
+    }
+    @expect(&t, apart == 0)
+}

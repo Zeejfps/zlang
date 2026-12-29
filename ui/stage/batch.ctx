@@ -49,6 +49,10 @@ namespace ui_stage {
         let i = @as(usize, item.index)
         let mut b = Box{ min_x = 0.0, min_y = 0.0, max_x = 0.0, max_y = 0.0 }
         let mut clip: u32 = 0
+        if item.grid {
+            let g = paint.grids[i]
+            return cut_box{ paint, b = Box{ min_x = @as(f32, g.x), min_y = @as(f32, g.y), max_x = @as(f32, g.x) + @as(f32, g.w), max_y = @as(f32, g.y) + @as(f32, g.h) }, clip = g.clip }
+        }
         match item.kind {
             rect => {
                 let r = paint.rects[i]
@@ -71,12 +75,12 @@ namespace ui_stage {
                 clip = s.clip
             }
         }
+        return cut_box{ paint, b, clip }
+    }
+
+    fn cut_box { paint: Paint, b: Box, clip: u32 } -> Box {
         let c = paint.clips[clip]
-        if c.left > b.min_x { b.min_x = c.left }
-        if c.bottom > b.min_y { b.min_y = c.bottom }
-        if c.right < b.max_x { b.max_x = c.right }
-        if c.top < b.max_y { b.max_y = c.top }
-        return b
+        return Box{ min_x = @max(b.min_x, c.left), min_y = @max(b.min_y, c.bottom), max_x = @min(b.max_x, c.right), max_y = @min(b.max_y, c.top) }
     }
 
     fn is_overlapping { b: Box, batch: Batch } -> bool {
@@ -131,7 +135,7 @@ namespace ui_stage {
             out.next[batch.tail] = at
         }
         batch.tail = at
-        batch.count = batch.count + 1
+        batch.count = batch.count + (if item.grid { out.front.grids[item.index].count } else { 1 })
         out.batches[t] = batch
         out.next[at] = NONE
     }
@@ -194,6 +198,11 @@ namespace ui_stage {
                         rects = rects + 1
                     }
                     glyph => {
+                        if item.grid {
+                            glyphs = lay_out_grid{ &out, grid = out.front.grids[i], at = glyphs }
+                            at = out.next[at]
+                            continue
+                        }
                         let mut g = out.front.glyphs[i]
                         g.u = g.u / aw
                         g.v = g.v / ah

@@ -312,7 +312,7 @@ fn get_colors { cmd: ui::Cmd } -> [5]ui::Color {
         rect{ style } => { return [style.fill, style.border_color.top, style.border_color.right, style.border_color.bottom, style.border_color.left] }
         image{ tint } => { return [tint, none, none, none, none] }
         text{ color } => { return [color, none, none, none, none] }
-        line{ color } | curve{ color } => { return [color, none, none, none, none] }
+        line{ color } | curve{ color } | cells{ tint = color } => { return [color, none, none, none, none] }
         host => { return [none, none, none, none, none] }
     }
 }
@@ -324,6 +324,7 @@ fn get_kind { cmd: ui::Cmd } -> u8 {
         text => { return 2 }
         line | curve => { return 3 }
         host => { return 4 }
+        cells => { return 5 }
     }
 }
 

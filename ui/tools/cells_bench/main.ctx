@@ -1,0 +1,100 @@
+// Prints how long a frame of one grid of 200 by 60 cells takes, the best and the middle of many, in
+// microseconds: recorded (begin_frame to end_frame) and staged, with every glyph cached:
+//
+//   kotor/tools/ctxc run ui/tools/cells_bench            from the repository's root
+//
+//   ordinary   a listing: some eight runs a line, four fifths of the cells with a character
+//   coloured   every cell a run of its own, with a colour and a ground no other has
+//   blocks     the same with a half block in each cell, as pictures are drawn
+//   still      the coloured one again, nothing changed: what an idle frame costs
+//
+// The other three change every frame, as each line of a program that writes does.
+
+use std::{Clock, Io, Mem, arena, clock, heap, io, mem}
+
+const COLUMNS: i32 = 200
+const ROWS: i32 = 60
+const FRAMES: usize = 400
+const LINE: []u8 = "-rw-r--r-- 1 someone users   48213 Nov 28 14:03 ui/core/cells.ctx                    text on a grid of cells, as a terminal shows it; every cell is the same whole pixels, whatever is in it, and more of the line."
+
+enum Screen: u8 { ordinary, coloured, blocks, still }
+
+fn main { mut io: Io, mut mem: Mem, mut clock: Clock, mut fonts: ui_fonts::Fonts } -> ! {
+    let buf = mem::reserve{ &mem, size = 1 << 29 } ifnull { @panic("no memory") }
+    let mut a = arena::new{ buf }
+    let mut h = heap::new{ &mem }
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, heap = &a, cap = ui_fonts::Capacity{ .. } }
+    defer ui_fonts::close{ &lib }
+    let mut ui = try ui::make{ realloc = arena::alloc, heap = &a, cap = ui::Capacity{ .. } }
+    ui::give_heap{ &ui, heap = &h }
+    ui::set_provider{ &ui, provider = ui_fonts::get_provider{ lib = &lib } }
+    let faces = ui_fonts::add_mono_faces{ &lib, family = null }
+    let fonts = ui_fonts::make_cell_fonts{ &lib, &ui, faces } ifnull {
+        io::println_fmt{ &io, text = @fmt("no monospace font") }
+        return
+    }
+    let mut staged = try ui_stage::make{ realloc = arena::alloc, heap = &a, cap = ui_stage::Capacity{ .. } }
+    ui_stage::give_heap{ out = &staged, heap = &h }
+    let names: [4][]u8 = ["ordinary", "coloured", "blocks", "still"]
+    let mut record: [FRAMES]u64
+    let mut stage: [FRAMES]u64
+    for screen at k in [Screen::ordinary, Screen::coloured, Screen::blocks, Screen::still] {
+        for i in 0..FRAMES + 2 {
+            let from = clock::read_monotonic{ &clock }
+            ui::begin_frame{ &ui, frame = ui::FrameInfo{ width = 1920, height = 1200, scale = 1.0, dt = 0.016 } }
+            let cells = ui::measure_cells{ &ui, fonts, size = 14.0 }
+            let place = ui::CellPlace{ x = 0, y = 0, columns = COLUMNS, rows = ROWS }
+            let grid = ui::paint_cell_grid{ &ui, cells, place }
+            paint_screen{ &ui, grid, screen, turn = if screen == Screen::still { 0 } else { i } }
+            ui::end_frame{ &ui }
+            let middle = clock::read_monotonic{ &clock }
+            ui_stage::stage{ out = &staged, list = &ui.draw, provider = ui.provider }
+            let end = clock::read_monotonic{ &clock }
+            if ui.stats.dropped + ui.stats.problems + staged.dropped > 0 { @panic("the frame did not fit") }
+            if i < 2 { continue }
+            record[i - 2] = middle - from
+            stage[i - 2] = end - middle
+        }
+        sort{ times = record[..] }
+        sort{ times = stage[..] }
+        io::println_fmt{ &io, text = @fmt("{:<9} {:>6} glyphs {:>2} draws   recorded {:>6.1} {:>6.1}   staged {:>6.1} {:>6.1}", names[k], staged.glyph_count, staged.draw_count,
+            to_us{ ns = record[0] }, to_us{ ns = record[FRAMES / 2] }, to_us{ ns = stage[0] }, to_us{ ns = stage[FRAMES / 2] }) }
+    }
+}
+
+fn sort { times: []mut u64 } {
+    for i in 1..times.len {
+        let t = times[i]
+        let mut at = i
+        while at > 0 and times[at - 1] > t {
+            times[at] = times[at - 1]
+            at = at - 1
+        }
+        times[at] = t
+    }
+}
+
+fn to_us { ns: u64 } -> f64 { return @as(f64, ns) / 1000.0 }
+
+fn paint_screen { mut ui: ui::Ui, grid: ui::CellGrid, screen: Screen, turn: usize } {
+    for row in 0..ROWS {
+        if screen == Screen::ordinary {
+            let mut at: i32 = 0
+            for width at i in [10, 4, 14, 8, 13, 20, 60, 71] {
+                let shade = @as(u8, (i * 30 + turn) % 256)
+                ui::paint_cells{ &ui, grid, row, column = at, columns = width, text = LINE[at..at + width], shape = ui::CellShape::narrow, style = ui::CellStyle{ ink = ui::Color{ r = 200, g = shade, b = 90, .. }, bold = i == 5, .. } }
+                at = at + width
+            }
+            continue
+        }
+        for column in 0..COLUMNS {
+            let n = @as(u32, row * COLUMNS + column) + @as(u32, turn)
+            let ink = ui::Color{ r = @trunc(u8, n), g = @trunc(u8, n >> 8), b = 200, .. }
+            let ground = ui::Color{ r = 40, g = @trunc(u8, n), b = @trunc(u8, n >> 8), .. }
+            let at = (n % 26) + 97
+            let letters: []u8 = "abcdefghijklmnopqrstuvwxyz"
+            let text = if screen == Screen::blocks { "▀" } else { letters[at - 97..at - 96] }
+            ui::paint_cells{ &ui, grid, row, column, columns = 1, text, shape = ui::CellShape::narrow, style = ui::CellStyle{ ink, ground, .. } }
+        }
+    }
+}

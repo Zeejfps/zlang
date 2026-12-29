@@ -1,0 +1,252 @@
+// ui: text on a grid of cells, as a terminal shows it (plan section 2.7, "Cells"): every cell the
+// same whole pixels, whatever is in it.
+//
+//   let cells = ui::measure_cells{ &ui, fonts, size = 14.0 }        // the faces, and a cell's pixels
+//   let place = ui::fit_cells{ cells, rect }                        // the columns and rows a rectangle holds
+//   let grid = ui::paint_cell_grid{ &ui, cells, place }             // in the open element's pixels
+//   ui::paint_cells{ &ui, grid, row, column, columns, text, shape = ui::CellShape::narrow, style }
+//   ui::paint_cell_selection{ &ui, grid, row, from, to, color }
+//   ui::paint_cell_cursor{ &ui, grid, row, column, look, color, ink }
+//   let spot = ui::find_cell{ cells, place, x, y }                  // the cell under the pointer
+//
+// A grid is one element and one command of the draw list, `Cmd::cells`, however many cells it has:
+// its runs go into the list's own array (`DrawList.cells`), which starts small and grows on the
+// program's heap (`ui::give_heap`). The staged level turns them into quads (ui/stage/cells.ctx),
+// drawn in this order whatever the order of the calls: the grounds, the selection, a block cursor,
+// underlines, the characters, lines through and over them, and any other cursor.
+//
+// A cell's size comes from the regular face alone, once: its width is the advance of an 'M' to
+// the nearest pixel, its height the face's line height rounded up and its baseline the ascent to
+// the nearest pixel (`measure_line`, so a cell is as high as a line of text). Characters keep to
+// their cells: each is shaped alone, so no ligature is made, a wider one is made smaller, and
+// nothing is drawn outside its cell.
+use std::{alloc, heap, slice}
+
+namespace ui {
+    // The faces of a grid; one that is null is drawn in the closest there is (`get_style_font`'s
+    // rule). ui_fonts::make_cell_fonts registers the platform's.
+    struct CellFonts { regular: Font, bold: ?Font = null, italic: ?Font = null, bold_italic: ?Font = null }
+
+    // A grid's faces (by bold, 1, and italic, 2) at a pixel size, and a cell in pixels. `natural` is
+    // the width before it was rounded, which tells a character of the face from one too wide for it.
+    struct Cells { fonts: [4]Font, size: i32, width: i32, height: i32, ascent: i32, natural: f32 }
+
+    // Cells are at most this many pixels a side.
+    const MAX_CELL: i32 = 4096
+
+    enum CellUnderline: u8 { none, single, double, curly, dotted, dashed }
+
+    // How a run's text is on its columns: each character on one, each on two, or all of it one
+    // character (a letter with its marks, a joined emoji) on the run's one or two columns.
+    enum CellShape: u8 { narrow, wide, cluster }
+
+    // `ground` with alpha 0 is none; `line` is the underline's colour, null for the ink's. `dim`
+    // draws the characters and their lines half through.
+    struct CellStyle {
+        ink: Color, ground: Color = Color{ a = 0, .. }, line: ?Color = null, underline: CellUnderline = CellUnderline::none,
+        bold: bool = false, italic: bool = false, dim: bool = false, struck: bool = false, overlined: bool = false,
+    }
+
+    enum CellCursor: u8 { block, hollow, bar, underline }
+
+    // What an entry of `DrawList.cells` is: cells of text, or a layer over some.
+    enum CellPart: u8 { text, selection, link, block, hollow, bar, underline }
+
+    // `faces`: which of the grid's faces (`Cells.fonts`); `ink` is a layer's colour, and `ground` a
+    // block cursor's character's.
+    struct CellRun {
+        text: Span, row: u16, column: u16, columns: u16, part: CellPart, shape: CellShape,
+        underline: CellUnderline, face: u8, struck: bool, overlined: bool,
+        ink: Color, ground: Color, line: Color,
+    }
+
+    // Where a grid is, in the pixels of whoever placed it, and its size in cells.
+    struct CellPlace { x: i32 = 0, y: i32 = 0, columns: i32 = 0, rows: i32 = 0 }
+
+    // A grid being painted (`paint_cell_grid`): what the calls after it paint into.
+    struct CellGrid { paint: u32, first: u32, frame: u64 }
+
+    // The cell at a point, held to the grid. `right` is whether the point is in its right half: a
+    // selection's end is before column `column + right`. `inside`: whether the point is on the grid.
+    struct CellSpot { column: i32 = 0, row: i32 = 0, right: bool = false, inside: bool = false }
+
+    // Alpha of dim text, of 255.
+    const CELL_DIM: u32 = 140
+
+    // How many runs a list has room for before it grows.
+    const CELL_RUNS: usize = 1024
+
+    // The faces at `size` logical units (`to_font_size`'s whole pixels), and a cell of them.
+    fn measure_cells { mut ui: Ui, fonts: CellFonts, size: f32 } -> Cells {
+        let pixels = to_font_size{ ui, size }
+        let bold = fonts.bold ifnull fonts.regular
+        let italic = fonts.italic ifnull fonts.regular
+        let both = fonts.bold_italic ifnull (fonts.bold ifnull (fonts.italic ifnull fonts.regular))
+        let natural = text::sum_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = fonts.regular, size = pixels, text = "M" }
+        let line = measure_line{ &ui, font = fonts.regular, size = pixels }
+        let height = clamp_i32{ v = line.height, lo = 1, hi = MAX_CELL }
+        return Cells{
+            fonts = [fonts.regular, bold, italic, both], size = pixels, natural,
+            width = clamp_i32{ v = round_pixels{ v = natural }, lo = 1, hi = MAX_CELL }, height, ascent = clamp_i32{ v = line.ascent, lo = 0, hi = height },
+        }
+    }
+
+    // The whole cells `rect` holds, from its top left. The pixels left over are at the right and the
+    // bottom, so text keeps its place while a window is resized; the program's own fill, behind the
+    // grid, shows there. At least one cell, in a rectangle smaller than one.
+    fn fit_cells { cells: Cells, rect: Rect } -> CellPlace {
+        return CellPlace{ x = rect.x, y = rect.y, columns = clamp_i32{ v = rect.w / @max(cells.width, 1), lo = 1, hi = 65535 }, rows = clamp_i32{ v = rect.h / @max(cells.height, 1), lo = 1, hi = 65535 } }
+    }
+
+    // The cell under (`x`, `y`), in the pixels `place` is in; a point off the grid is at the nearest.
+    fn find_cell { cells: Cells, place: CellPlace, x: i32, y: i32 } -> CellSpot {
+        let w = @as(i64, @max(cells.width, 1))
+        let h = @as(i64, @max(cells.height, 1))
+        let dx = @as(i64, x) - @as(i64, place.x)
+        let dy = @as(i64, y) - @as(i64, place.y)
+        let wide = w * place.columns
+        let high = h * place.rows
+        let inside = dx >= 0 and dy >= 0 and dx < wide and dy < high
+        let cx = @clamp(dx, 0, @max(wide - 1, 0))
+        let cy = @clamp(dy, 0, @max(high - 1, 0))
+        return CellSpot{ column = @as(i32, cx / w), row = @as(i32, cy / h), right = (cx % w) * 2 >= w, inside }
+    }
+
+    // The rectangle of `columns` cells from (`column`, `row`), in the pixels `place` is in.
+    fn get_cell_rect { cells: Cells, place: CellPlace, column: i32, row: i32, columns: i32 } -> Rect {
+        return Rect{
+            x = hold_pixels{ v = @as(i64, place.x) + @as(i64, column) * @as(i64, cells.width) },
+            y = hold_pixels{ v = @as(i64, place.y) + @as(i64, row) * @as(i64, cells.height) },
+            w = hold_pixels{ v = @as(i64, columns) * @as(i64, cells.width) }, h = cells.height,
+        }
+    }
+
+    // A grid at `place`, in the open element's pixels. The calls below paint into it, until another
+    // is painted.
+    fn paint_cell_grid { mut ui: Ui, cells: Cells, place: CellPlace } -> CellGrid {
+        let first = ui.draw.cell_count
+        let mut grid = CellGrid{ paint = tree::NONE, first, frame = ui.frame }
+        if not tree::can_record{ &ui } { return grid }
+        for font in cells.fonts {
+            if not draw::has_font{ list = ui.draw, font } {
+                report_problem{ &ui, kind = ProblemKind::unknown_font, id = NO_ID }
+                return grid
+            }
+        }
+        let size = get_cell_rect{ cells, place, column = 0, row = 0, columns = place.columns }
+        let rect = Rect{ x = size.x, y = size.y, w = size.w, h = hold_pixels{ v = @as(i64, place.rows) * @as(i64, cells.height) } }
+        let slot = ui.tree.paint_count
+        tree::add_paint{ &ui, cmd = Cmd::cells{ cells, rect, first, count = 0, tint = WHITE, clip = 0 } }
+        if ui.tree.paint_count > slot { grid.paint = slot }
+        return grid
+    }
+
+    // Cells of row `row` from `column`, `columns` of them, showing `text` as `shape` says. Cells
+    // past the text are blank, with the style's ground and lines; text past them is left out.
+    // Paint a line's runs in order, left to right, and only cells that show something.
+    fn paint_cells { mut ui: Ui, grid: CellGrid, row: i32, column: i32, columns: i32, text: []u8, shape: CellShape, style: CellStyle } {
+        if not has_grid_room{ &ui, grid } { return }
+        let start = @as(usize, ui.draw.text_len)
+        if text.len > ui.draw.text.len - start {
+            report_drop{ &ui, kind = ProblemKind::text_full }
+            return
+        }
+        for b at i in text { ui.draw.text[start + i] = b }
+        ui.draw.text_len = @as(u32, start + text.len)
+        ui.pending = ui.draw.text_len
+        let mut ink = style.ink
+        let mut line = style.line ifnull ink
+        if style.dim {
+            ink.a = @as(u8, @as(u32, ink.a) * CELL_DIM / 255)
+            line.a = @as(u8, @as(u32, line.a) * CELL_DIM / 255)
+        }
+        add_run{ &ui, grid, row, column, columns, run = CellRun{
+            text = Span{ start = @as(u32, start), len = @as(u32, text.len) }, row = 0, column = 0, columns = 0, part = CellPart::text, shape,
+            underline = style.underline, face = @as(u8, style.bold) + @as(u8, style.italic) * 2, struck = style.struck, overlined = style.overlined,
+            ink, ground = style.ground, line,
+        } }
+    }
+
+    // A layer over columns `from` to before `to` of a row: over their grounds and under their
+    // characters. A translucent colour lets the grounds show, and with them ink that only reads on
+    // them (an inverse cell's); an opaque one hides them.
+    fn paint_cell_selection { mut ui: Ui, grid: CellGrid, row: i32, from: i32, to: i32, color: Color } {
+        add_layer{ &ui, grid, row, column = from, columns = sub_pixels{ a = to, b = from }, part = CellPart::selection, color, ink = color }
+    }
+
+    // A line under columns `from` to before `to` of a row, whatever their style: a link's, while
+    // the pointer is on it.
+    fn paint_cell_underline { mut ui: Ui, grid: CellGrid, row: i32, from: i32, to: i32, color: Color } {
+        add_layer{ &ui, grid, row, column = from, columns = sub_pixels{ a = to, b = from }, part = CellPart::link, color, ink = color }
+    }
+
+    // The cursor on a cell, painted after the grid's text: on a character of two columns, either of
+    // them, it has both. A block's character is drawn in `ink`; the other looks leave it as it is.
+    fn paint_cell_cursor { mut ui: Ui, grid: CellGrid, row: i32, column: i32, look: CellCursor, color: Color, ink: Color } {
+        if not is_grid_open{ ui, grid } { return }
+        let mut at = column
+        let mut columns: i32 = 1
+        for r in ui.draw.cells[grid.first..ui.draw.cell_count] {
+            if r.part != CellPart::text or r.row != row or column < r.column or column >= @as(i32, r.column) + @as(i32, r.columns) { continue }
+            if r.shape == CellShape::wide or (r.shape == CellShape::cluster and r.columns == 2) {
+                at = column - (column - @as(i32, r.column)) % 2
+                columns = 2
+            }
+        }
+        let part = match look { block => CellPart::block, hollow => CellPart::hollow, bar => CellPart::bar, underline => CellPart::underline }
+        add_layer{ &ui, grid, row, column = at, columns, part, color, ink }
+    }
+
+    fn add_layer { mut ui: Ui, grid: CellGrid, row: i32, column: i32, columns: i32, part: CellPart, color: Color, ink: Color } {
+        if not has_grid_room{ &ui, grid } { return }
+        add_run{ &ui, grid, row, column, columns, run = CellRun{
+            text = Span{ .. }, row = 0, column = 0, columns = 0, part, shape = CellShape::narrow, underline = CellUnderline::none, face = 0, struck = false, overlined = false,
+            ink = color, ground = ink, line = color,
+        } }
+    }
+
+    // Whether what is painted into `grid` still goes there: it is of this frame, and the last one.
+    fn is_grid_open { ui: Ui, grid: CellGrid } -> bool {
+        if grid.paint == tree::NONE or grid.frame != ui.frame or not ui.in_frame or grid.paint >= ui.tree.paint_count { return false }
+        return match ui.tree.paints[grid.paint] { cells{ first, count } => first == grid.first and first + count == ui.draw.cell_count, else => false }
+    }
+
+    // Room for one more run, counting a drop where there is none.
+    fn has_grid_room { mut ui: Ui, grid: CellGrid } -> bool {
+        if not is_grid_open{ ui, grid } {
+            // A grid that was itself refused has said why.
+            if grid.paint != tree::NONE { report_drop{ &ui, kind = ProblemKind::shapes_full } }
+            return false
+        }
+        if ui.draw.cell_count < ui.draw.cells.len or grow_runs{ &ui } { return true }
+        report_drop{ &ui, kind = ProblemKind::shapes_full }
+        return false
+    }
+
+    fn grow_runs { mut ui: Ui } -> bool {
+        let h = ui.heap ifnull { return false }
+        let old = ui.draw.cells
+        let fresh = alloc::make(CellRun, heap::Heap){ realloc = heap::alloc, heap = h, count = @max(old.len * 2, CELL_RUNS) } iferr { return false }
+        slice::copy(CellRun){ dst = fresh[..old.len], src = old }
+        if ui.draw.cells_grown { _ = alloc::resize(CellRun, heap::Heap){ realloc = heap::alloc, heap = h, mem = old, count = 0 } iferr {} }
+        ui.draw.cells = fresh
+        ui.draw.cells_grown = true
+        return true
+    }
+
+    // Puts `run` on its cells. What is left of or above the grid, or empty, is not kept; what is
+    // past its other edges the staged level leaves out.
+    fn add_run { mut ui: Ui, grid: CellGrid, row: i32, column: i32, columns: i32, run: CellRun } {
+        if row < 0 or row > 65535 or column < 0 or column > 65535 or columns < 1 { return }
+        let mut placed = run
+        placed.row = @as(u16, row)
+        placed.column = @as(u16, column)
+        placed.columns = @saturate(u16, columns)
+        ui.draw.cells[ui.draw.cell_count] = placed
+        ui.draw.cell_count = ui.draw.cell_count + 1
+        match &ui.tree.paints[grid.paint] {
+            cells{ &count } => { count = count + 1 }
+            else => {}
+        }
+    }
+}

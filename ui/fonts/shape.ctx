@@ -9,6 +9,11 @@
 // order, with HarfBuzz's guess of script and language, so clusters never go down, which is what the
 // core's caret and wrapping step by.
 //
+// What belongs to the character before it stays in that one's face, so that the two are shaped as
+// one: a variation selector and a joiner always, a combining mark where the face has it. Characters
+// that a zero width joiner joins (an emoji family) are given one face for all, the one that makes
+// the fewest glyphs of them.
+//
 // A font made with OpenType features (a style, library.ctx) shapes every run, a fallback face's
 // too, with its features, passed to hb_shape as hb_feature_t over the whole text.
 //
@@ -183,6 +188,62 @@ namespace ui_fonts {
         return 0
     }
 
+    // What has no look of its own and changes the character before it: the joiners and the variation
+    // selectors.
+    fn is_selector { code: u32 } -> bool {
+        return match code { 0x200C | 0x200D | 0xFE00..=0xFE0F | 0xE0100..=0xE01EF | 0xE0020..=0xE007F => true, else => false }
+    }
+
+    // What is drawn as part of the character before it: a mark, or an emoji's skin tone.
+    fn is_mark { code: u32 } -> bool { return ui::is_combining{ code } or (code >= 0x1F3FB and code <= 0x1F3FF) }
+
+    fn has_char { mut lib: Library, face: usize, code: u32 } -> bool {
+        let f = lib.faces[face].ft ifnull { return false }
+        return FT_Get_Char_Index{ &lib.fonts, face = f, charcode = code } != 0
+    }
+
+    // The end of the characters that zero width joiners join from `at`, with their selectors and skin
+    // tones; `at` when none is joined.
+    fn find_joined_end { text: []u8, at: usize } -> usize {
+        let mut end = at + @as(usize, ui::decode_char{ text, at, encoding = ui::Encoding::utf8 }.len)
+        let mut joined = at
+        while end < text.len {
+            let d = ui::decode_char{ text, at = end, encoding = ui::Encoding::utf8 }
+            end = end + @as(usize, d.len)
+            if d.code == 0x200D and end < text.len {
+                end = end + @as(usize, ui::decode_char{ text, at = end, encoding = ui::Encoding::utf8 }.len)
+                joined = end
+            } else if is_selector{ code = d.code } or is_mark{ code = d.code } {
+                if joined > at { joined = end }
+            } else { break }
+        }
+        return joined
+    }
+
+    // The face of `chain` that makes the fewest glyphs of bytes [start, end), the first of equals,
+    // among those that have every character in them; null when none does.
+    fn pick_joined_face { mut lib: Library, chain: [MAX_FALLBACKS + 1]usize, count: usize, size: usize, pixels: u32, text: []u8, start: usize, end: usize, n: usize, features: []HbFeature } -> ?usize {
+        let mut best: ?usize = null
+        let mut fewest: usize = 0
+        for k in 0..count {
+            let mut has_all = true
+            let mut at = start
+            while at < end {
+                let d = ui::decode_char{ text, at, encoding = ui::Encoding::utf8 }
+                at = at + @as(usize, d.len)
+                if not is_selector{ code = d.code } and not has_char{ &lib, face = chain[k], code = d.code } { has_all = false }
+            }
+            if not has_all { continue }
+            // Shaped where the run would go, which the run is then written over.
+            let made = shape_one{ &lib, chain, size, pixels, k, text, start, end, n, features } - n
+            if best == null or made < fewest {
+                best = k
+                fewest = made
+            }
+        }
+        return best
+    }
+
     // Shapes `text` into the scratch buffer: runs split by the face that covers each character, each
     // shaped with its face's variant at `pixels` (the face asked for is face slot `face`, sized `size`)
     // and `features`. The glyphs written.
@@ -202,16 +263,30 @@ namespace ui_fonts {
         let mut run_start: usize = 0
         let mut run_face: usize = 0
         let mut at: usize = 0
+        // Up to where characters are joined, and the face they are all in.
+        let mut joined_end: usize = 0
+        let mut joined_face: usize = 0
         while at < text.len {
             let d = ui::decode_char{ text, at, encoding = ui::Encoding::utf8 }
             if d.code == ui::BAD_CHAR and d.len == 1 { lib.stats.invalid = lib.stats.invalid + 1 }
-            let k = if count > 1 { pick_face{ &lib, chain, count, code = d.code } } else { 0 }
+            let next = at + @as(usize, d.len)
+            if count > 1 and at >= joined_end and d.code >= 128 {
+                let end = find_joined_end{ text, at }
+                if end > next {
+                    if let k = pick_joined_face{ &lib, chain, count, size, pixels, text, start = at, end, n, features } {
+                        joined_end = end
+                        joined_face = k
+                    }
+                }
+            }
+            let stays = at > 0 and (is_selector{ code = d.code } or (is_mark{ code = d.code } and has_char{ &lib, face = chain[run_face], code = d.code }))
+            let k = if count < 2 { 0 } else if at < joined_end { joined_face } else if stays { run_face } else { pick_face{ &lib, chain, count, code = d.code } }
             if at > 0 and k != run_face {
                 n = shape_one{ &lib, chain, size, pixels, k = run_face, text, start = run_start, end = at, n, features }
                 run_start = at
             }
             run_face = k
-            at = at + @as(usize, d.len)
+            at = next
         }
         return shape_one{ &lib, chain, size, pixels, k = run_face, text, start = run_start, end = text.len, n, features }
     }

@@ -1,0 +1,146 @@
+// ui_fonts: a monospace family for a grid of cells (ui/core/cells.ctx): its regular, bold, italic and
+// bold italic faces, of the platform's families or of files the program names.
+//
+//   let faces = ui_fonts::add_mono_faces{ &lib, family = null }              // or "Consolas"
+//   let fonts = ui_fonts::make_cell_fonts{ &lib, &ui, faces } ifnull { ... } // a window's, once a Ui
+//   let cells = ui::measure_cells{ &ui, fonts, size = 14.0 }
+//
+// A family is found by its files' names: the ones listed here, and any whose files are named as most
+// are (`JetBrainsMono-Regular.ttf`, `-Bold`, `-Italic`, `-BoldItalic`) in a folder of the platform's
+// that is listed here. ui reads no font's name to find it, and no folder. A family without an italic
+// file has its upright one drawn slanted (Cascadia Mono as Windows brings it); one without a bold
+// file has none, and its bold text is in the regular face, as everywhere in ui. Only Windows' have
+// been run.
+
+use std::{slice, target}
+
+namespace ui_fonts {
+    // The faces add_mono_faces added, null for one it did not, and the family they are of.
+    struct MonoFaces { family: []u8 = "", regular: ?Face = null, bold: ?Face = null, italic: ?Face = null, bold_italic: ?Face = null }
+
+    // The files of a family, regular, bold, italic and bold italic, in the first of the platform's
+    // folders below that has the regular one. An empty path is none; `index` is a face of a collection, or an instance of
+    // a variable font in its high 16 bits, counted from 1.
+    struct MonoFamily { name: []u8, files: [4]StyleFile }
+
+    const NONE_FILE: StyleFile = StyleFile{ path = "", .. }
+    const FONTS_WINDOWS: [1][]u8 = ["C:/Windows/Fonts"]
+    const FONTS_MACOS: [4][]u8 = ["/System/Library/Fonts", "/System/Library/Fonts/Supplemental", "/Library/Fonts", "/System/Applications/Utilities/Terminal.app/Contents/Resources/Fonts"]
+    // Debian and Ubuntu (a folder a family), Arch, Fedora, openSUSE.
+    const FONTS_LINUX: [11][]u8 = ["/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/truetype/liberation", "/usr/share/fonts/truetype/noto", "/usr/share/fonts/TTF", "/usr/share/fonts/noto", "/usr/share/fonts/liberation", "/usr/share/fonts/dejavu-sans-mono-fonts", "/usr/share/fonts/liberation-mono-fonts", "/usr/share/fonts/google-noto-vf", "/usr/share/fonts/truetype", "/usr/local/share/fonts"]
+
+    // Cascadia Mono's bold is the sixth instance of its one file.
+    const CASCADIA_BOLD: u32 = 6 << 16
+    const MONO_FAMILIES_WINDOWS: [4]MonoFamily = [
+        MonoFamily{ name = "Cascadia Mono", files = [StyleFile{ path = "CascadiaMono.ttf", .. }, StyleFile{ path = "CascadiaMono.ttf", index = CASCADIA_BOLD }, StyleFile{ path = "CascadiaMonoItalic.ttf", .. }, StyleFile{ path = "CascadiaMonoItalic.ttf", index = CASCADIA_BOLD }] },
+        MonoFamily{ name = "Consolas", files = [StyleFile{ path = "consola.ttf", .. }, StyleFile{ path = "consolab.ttf", .. }, StyleFile{ path = "consolai.ttf", .. }, StyleFile{ path = "consolaz.ttf", .. }] },
+        MonoFamily{ name = "Courier New", files = [StyleFile{ path = "cour.ttf", .. }, StyleFile{ path = "courbd.ttf", .. }, StyleFile{ path = "couri.ttf", .. }, StyleFile{ path = "courbi.ttf", .. }] },
+        MonoFamily{ name = "Lucida Console", files = [StyleFile{ path = "lucon.ttf", .. }, NONE_FILE, NONE_FILE, NONE_FILE] },
+    ]
+    const MONO_FAMILIES_MACOS: [4]MonoFamily = [
+        MonoFamily{ name = "Menlo", files = [StyleFile{ path = "Menlo.ttc", .. }, StyleFile{ path = "Menlo.ttc", index = 1 }, StyleFile{ path = "Menlo.ttc", index = 2 }, StyleFile{ path = "Menlo.ttc", index = 3 }] },
+        MonoFamily{ name = "SF Mono", files = [StyleFile{ path = "SF-Mono-Regular.otf", .. }, StyleFile{ path = "SF-Mono-Bold.otf", .. }, StyleFile{ path = "SF-Mono-RegularItalic.otf", .. }, StyleFile{ path = "SF-Mono-BoldItalic.otf", .. }] },
+        MonoFamily{ name = "Monaco", files = [StyleFile{ path = "Monaco.ttf", .. }, NONE_FILE, NONE_FILE, NONE_FILE] },
+        MonoFamily{ name = "Courier New", files = [StyleFile{ path = "Courier New.ttf", .. }, StyleFile{ path = "Courier New Bold.ttf", .. }, StyleFile{ path = "Courier New Italic.ttf", .. }, StyleFile{ path = "Courier New Bold Italic.ttf", .. }] },
+    ]
+    const MONO_FAMILIES_LINUX: [4]MonoFamily = [
+        MonoFamily{ name = "DejaVu Sans Mono", files = [StyleFile{ path = "DejaVuSansMono.ttf", .. }, StyleFile{ path = "DejaVuSansMono-Bold.ttf", .. }, StyleFile{ path = "DejaVuSansMono-Oblique.ttf", .. }, StyleFile{ path = "DejaVuSansMono-BoldOblique.ttf", .. }] },
+        MonoFamily{ name = "Noto Sans Mono", files = [StyleFile{ path = "NotoSansMono-Regular.ttf", .. }, StyleFile{ path = "NotoSansMono-Bold.ttf", .. }, NONE_FILE, NONE_FILE] },
+        MonoFamily{ name = "Noto Sans Mono", files = [StyleFile{ path = "NotoSansMono[wght].ttf", .. }, NONE_FILE, NONE_FILE, NONE_FILE] },
+        MonoFamily{ name = "Liberation Mono", files = [StyleFile{ path = "LiberationMono-Regular.ttf", .. }, StyleFile{ path = "LiberationMono-Bold.ttf", .. }, StyleFile{ path = "LiberationMono-Italic.ttf", .. }, StyleFile{ path = "LiberationMono-BoldItalic.ttf", .. }] },
+    ]
+
+    // The platform's families, in the order they are tried, there or not.
+    fn list_mono_families {} -> []MonoFamily {
+        return match target::OS { windows => MONO_FAMILIES_WINDOWS[..], macos => MONO_FAMILIES_MACOS[..], linux => MONO_FAMILIES_LINUX[..] }
+    }
+
+    fn list_folders {} -> [][]u8 {
+        return match target::OS { windows => FONTS_WINDOWS[..], macos => FONTS_MACOS[..], linux => FONTS_LINUX[..] }
+    }
+
+    // The faces of `family`, or of the first of the platform's that is there: when none is named, and
+    // when the one named isn't found, which `MonoFaces.family` tells. `regular` is null when there is
+    // no monospace face at all.
+    fn add_mono_faces { mut lib: Library, family: ?[]u8 } -> MonoFaces {
+        let families = list_mono_families{}
+        if let name = family {
+            for f in families {
+                if f.name != name { continue }
+                let faces = add_family{ &lib, family = f, folders = list_folders{} }
+                if faces.regular != null { return faces }
+            }
+            // By the usual names of a family's files: its own without the spaces, and the style.
+            let mut stem: [64]u8
+            let mut len: usize = 0
+            for b in name {
+                if b != ' ' and len < stem.len {
+                    stem[len] = b
+                    len = len + 1
+                }
+            }
+            let mut names: [4][96]u8
+            let mut files = [NONE_FILE; 4]
+            let styles: [4][]u8 = ["-Regular.ttf", "-Bold.ttf", "-Italic.ttf", "-BoldItalic.ttf"]
+            for style at i in styles { files[i].path = join_name{ a = stem[..len], b = style, out = names[i][..] } }
+            let f = add_family{ &lib, family = MonoFamily{ name, files }, folders = list_folders{} }
+            if f.regular != null { return MonoFaces{ family = name, regular = f.regular, bold = f.bold, italic = f.italic, bold_italic = f.bold_italic } }
+        }
+        for f in families {
+            let faces = add_family{ &lib, family = f, folders = list_folders{} }
+            if faces.regular != null { return faces }
+        }
+        return MonoFaces{ .. }
+    }
+
+    // Faces from files of the program's choice: regular, bold, italic, bold italic, an empty path for
+    // one there is none of.
+    fn add_mono_files { mut lib: Library, name: []u8, files: [4]StyleFile } -> MonoFaces {
+        return add_family{ &lib, family = MonoFamily{ name, files }, folders = [""] }
+    }
+
+    fn join_name { a: []u8, b: []u8, out: []mut u8 } -> []u8 {
+        if a.len == 0 or a.len + b.len > out.len { return "" }
+        slice::copy(u8){ dst = out[..a.len], src = a }
+        slice::copy(u8){ dst = out[a.len..a.len + b.len], src = b }
+        return out[..a.len + b.len]
+    }
+
+    fn add_family { mut lib: Library, family: MonoFamily, folders: [][]u8 } -> MonoFaces {
+        let files = family.files
+        for folder in folders {
+            let regular = add_named{ &lib, folder, file = files[0], slanted = false } ifnull { continue }
+            let bold = add_named{ &lib, folder, file = files[1], slanted = false }
+            let mut italic = add_named{ &lib, folder, file = files[2], slanted = false }
+            if italic == null { italic = add_named{ &lib, folder, file = files[0], slanted = true } }
+            let mut bold_italic = add_named{ &lib, folder, file = files[3], slanted = false }
+            if bold_italic == null and bold != null { bold_italic = add_named{ &lib, folder, file = files[1], slanted = true } }
+            return MonoFaces{ family = family.name, regular, bold, italic, bold_italic }
+        }
+        return MonoFaces{ .. }
+    }
+
+    fn add_named { mut lib: Library, folder: []u8, file: StyleFile, slanted: bool } -> ?Face {
+        if file.path.len == 0 { return null }
+        let mut path: [512]u8
+        let mut len: usize = 0
+        for part in [folder, if folder.len > 0 { "/" } else { "" }, file.path] {
+            if len + part.len > path.len { return null }
+            slice::copy(u8){ dst = path[len..len + part.len], src = part }
+            len = len + part.len
+        }
+        if slanted { return add_slanted_face_file{ &lib, path = path[..len], index = file.index } iferr { return null } }
+        return add_face_file{ &lib, path = path[..len], index = file.index } iferr { return null }
+    }
+
+    // The faces as fonts of `ui`. Null when there is no regular one or the font table is full.
+    fn make_cell_fonts { mut lib: Library, mut ui: ui::Ui, faces: MonoFaces } -> ?ui::CellFonts {
+        let face = faces.regular ifnull { return null }
+        let regular = make_font{ &lib, &ui, face } ifnull { return null }
+        let mut fonts = ui::CellFonts{ regular, .. }
+        if let f = faces.bold { fonts.bold = make_font{ &lib, &ui, face = f } }
+        if let f = faces.italic { fonts.italic = make_font{ &lib, &ui, face = f } }
+        if let f = faces.bold_italic { fonts.bold_italic = make_font{ &lib, &ui, face = f } }
+        return fonts
+    }
+}

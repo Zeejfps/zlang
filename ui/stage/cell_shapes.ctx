@@ -1,0 +1,444 @@
+// ui_stage: the characters of a grid of cells that are drawn as shapes and not from a font, so that
+// they join from cell to cell at every cell size: box drawing (U+2500 to U+257F), block elements
+// (U+2580 to U+259F), Braille (U+2800 to U+28FF), sextants, eighths and wider blocks (U+1FB00 to
+// U+1FB3B, U+1FB70 to U+1FB8B), octants (U+1CD00 to U+1CDE5) with the blocks that complete them, and
+// the powerline separators U+E0B0 to U+E0B3; and the lines under text that are more than a rectangle.
+//
+// Each is 8-bit coverage over a whole cell, top row first, and touches its cell's edges where the
+// character does. What joins is the same in every cell: a light line is as thick and lies on the
+// same pixels in all of them, halves and eighths are cut at the same pixels from the same edge, and
+// only slanted and round strokes have pixels that are partly covered.
+
+use std::math as libm
+
+namespace ui_stage {
+    // One cell, or two, being drawn.
+    struct Canvas { pixels: []mut u8, w: i32, h: i32 }
+
+    // The thickness of a light line in cells `width` pixels wide: a tenth of it.
+    fn get_line_width { width: i32 } -> i32 { return @max(1, (width + 5) / 10) }
+
+    // Whether `code` is drawn as a shape.
+    fn is_cell_shape { code: u32 } -> bool {
+        if code < 0x2500 { return false }
+        return match code {
+            0x2500..=0x259F | 0x2800..=0x28FF | 0xE0B0..=0xE0B3 | 0x1FB00..=0x1FB3B | 0x1FB70..=0x1FB8B | 0x1CD00..=0x1CDE5 => true,
+            0x1CEA0 | 0x1CEA3 | 0x1CEA8 | 0x1CEAB | 0x1FBE6 | 0x1FBE7 => true,
+            else => false,
+        }
+    }
+
+    // Draws the shape `code` over the whole of `c`, which is blank. `t`: a light line's thickness.
+    fn draw_cell_shape { c: Canvas, code: u32, t: i32 } {
+        match code {
+            0x2500..=0x257F => draw_box{ c, code, t }
+            0x2580..=0x259F => draw_block{ c, code }
+            0x2800..=0x28FF => draw_braille{ c, dots = code - 0x2800 }
+            0xE0B0..=0xE0B3 => draw_separator{ c, code, t }
+            0x1FB00..=0x1FB3B => {
+                // The sextants in order of their pattern, without the two that are half blocks.
+                let mut bits = code - 0x1FB00 + 1
+                if bits >= 21 { bits = bits + 1 }
+                if bits >= 42 { bits = bits + 1 }
+                fill_mosaic{ c, bits, rows = 3 }
+            }
+            0x1FB70..=0x1FB8B => draw_eighths{ c, code }
+            0x1CEA0 => fill_mosaic{ c, bits = 0x80, rows = 4 }
+            0x1CEA3 => fill_mosaic{ c, bits = 0x40, rows = 4 }
+            0x1CEA8 => fill_mosaic{ c, bits = 0x01, rows = 4 }
+            0x1CEAB => fill_mosaic{ c, bits = 0x02, rows = 4 }
+            0x1FBE6 => fill_mosaic{ c, bits = 0x14, rows = 4 }
+            0x1FBE7 => fill_mosaic{ c, bits = 0x28, rows = 4 }
+            0x1CD00..=0x1CDE5 => fill_mosaic{ c, bits = get_octant{ index = code - 0x1CD00 }, rows = 4 }
+            else => {}
+        }
+    }
+
+    // ---- pixels
+
+    // Covers [x0, x1) by [y0, y1), cut to the cell, to at least `v`.
+    fn fill_part { c: Canvas, x0: i32, y0: i32, x1: i32, y1: i32, v: u8 } {
+        let left = @max(x0, 0)
+        let right = @min(x1, c.w)
+        if right <= left { return }
+        for y in @max(y0, 0)..@max(@min(y1, c.h), @max(y0, 0)) {
+            let row = @as(usize, y) * @as(usize, c.w)
+            for &p in c.pixels[row + @as(usize, left)..row + @as(usize, right)] { p = @max(p, v) }
+        }
+    }
+
+    // Covers the pixel (x, y) by `share` of it, 0 to 1.
+    fn cover { c: Canvas, x: i32, y: i32, share: f32 } {
+        if x < 0 or y < 0 or x >= c.w or y >= c.h or not (share > 0.0) { return }
+        let at = @as(usize, y) * @as(usize, c.w) + @as(usize, x)
+        c.pixels[at] = @max(c.pixels[at], @round_saturate(u8, share * 255.0))
+    }
+
+    // Part `i` of `n` of `size` pixels, to the nearest pixel: where every cut of a cell is.
+    fn cut_at { size: i32, i: i32, n: i32 } -> i32 { return (size * i * 2 + n) / (n * 2) }
+
+    // ---- box drawing
+
+    // A box character's four arms, each 0 none, 1 light, 2 heavy, 3 double, two bits each: up, right,
+    // down, left from the lowest. 0: one that isn't made of arms (dashes, arcs, diagonals). From the
+    // characters' names in Unicode.
+    const BOX_ARMS: [128]u8 = [
+        0x44, 0x88, 0x11, 0x22, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x14, 0x18, 0x24, 0x28,
+        0x50, 0x90, 0x60, 0xA0, 0x05, 0x09, 0x06, 0x0A, 0x41, 0x81, 0x42, 0x82, 0x15, 0x19, 0x16, 0x25,
+        0x26, 0x1A, 0x29, 0x2A, 0x51, 0x91, 0x52, 0x61, 0x62, 0x92, 0xA1, 0xA2, 0x54, 0x94, 0x58, 0x98,
+        0x64, 0xA4, 0x68, 0xA8, 0x45, 0x85, 0x49, 0x89, 0x46, 0x86, 0x4A, 0x8A, 0x55, 0x95, 0x59, 0x99,
+        0x56, 0x65, 0x66, 0x96, 0x5A, 0xA5, 0x69, 0x9A, 0xA9, 0xA6, 0x6A, 0xAA, 0x00, 0x00, 0x00, 0x00,
+        0xCC, 0x33, 0x1C, 0x34, 0x3C, 0xD0, 0x70, 0xF0, 0x0D, 0x07, 0x0F, 0xC1, 0x43, 0xC3, 0x1D, 0x37,
+        0x3F, 0xD1, 0x73, 0xF3, 0xDC, 0x74, 0xFC, 0xCD, 0x47, 0xCF, 0xDD, 0x77, 0xFF, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x40, 0x01, 0x04, 0x10, 0x80, 0x02, 0x08, 0x20, 0x48, 0x21, 0x84, 0x12,
+    ]
+
+    const NO_ARM: u8 = 0
+    const HEAVY: u8 = 2
+    const DOUBLE: u8 = 3
+
+    fn draw_box { c: Canvas, code: u32, t: i32 } {
+        match code {
+            0x2504 | 0x2508 | 0x254C => draw_dashes{ c, count = match code { 0x2504 => 3, 0x2508 => 4, else => 2 }, thick = t, t, down = false }
+            0x2505 | 0x2509 | 0x254D => draw_dashes{ c, count = match code { 0x2505 => 3, 0x2509 => 4, else => 2 }, thick = t * 2, t, down = false }
+            0x2506 | 0x250A | 0x254E => draw_dashes{ c, count = match code { 0x2506 => 3, 0x250A => 4, else => 2 }, thick = t, t, down = true }
+            0x2507 | 0x250B | 0x254F => draw_dashes{ c, count = match code { 0x2507 => 3, 0x250B => 4, else => 2 }, thick = t * 2, t, down = true }
+            0x256D..=0x2570 => draw_arc{ c, right = code == 0x256D or code == 0x2570, down = code == 0x256D or code == 0x256E, t }
+            0x2571..=0x2573 => {
+                let w = @as(f32, c.w)
+                let h = @as(f32, c.h)
+                if code != 0x2572 { draw_stroke{ c, x0 = 0.0, y0 = h, x1 = w, y1 = 0.0, t = @as(f32, t) } }
+                if code != 0x2571 { draw_stroke{ c, x0 = 0.0, y0 = 0.0, x1 = w, y1 = h, t = @as(f32, t) } }
+            }
+            else => {
+                let arms = BOX_ARMS[code - 0x2500]
+                // The arms down and up are the ones right and left of the cell turned on its side.
+                draw_arms{ c, near = (arms >> 6) & 3, far = (arms >> 2) & 3, before = arms & 3, after = (arms >> 4) & 3, t, down = false }
+                draw_arms{ c, near = arms & 3, far = (arms >> 4) & 3, before = (arms >> 6) & 3, after = (arms >> 2) & 3, t, down = true }
+            }
+        }
+    }
+
+    // Where a line `thick` pixels thick lies across `size` pixels.
+    struct Band { lo: i32, hi: i32 }
+    fn get_band { size: i32, thick: i32 } -> Band {
+        let lo = (size - thick) / 2
+        return Band{ lo, hi = lo + thick }
+    }
+
+    // fill_part with along and across swapped for a line that runs down.
+    fn fill_along { c: Canvas, down: bool, from: i32, to: i32, lo: i32, hi: i32 } {
+        if down { fill_part{ c, x0 = lo, y0 = from, x1 = hi, y1 = to, v = 255 } } else { fill_part{ c, x0 = from, y0 = lo, x1 = to, y1 = hi, v = 255 } }
+    }
+
+    // The two arms of one line through the cell: `near` from the left (or top) edge to the middle,
+    // `far` from the middle to the other edge. `before` and `after` are the arms across them, on the
+    // top (or left) side and on the other, which say where at the middle each ends: at the far side of
+    // the line it meets, so a corner is filled, and never past it.
+    fn draw_arms { c: Canvas, near: u8, far: u8, before: u8, after: u8, t: i32, down: bool } {
+        let length = if down { c.h } else { c.w }
+        let across = if down { c.w } else { c.h }
+        let light = get_band{ size = across, thick = t }
+        let heavy = get_band{ size = across, thick = t * 2 }
+        // The lines across, where they stand along this one: light, heavy and the outer edges of a double.
+        let post = get_band{ size = length, thick = t }
+        let thick_post = get_band{ size = length, thick = t * 2 }
+
+        // How far past the middle an arm goes, as the band whose far edge it ends at: null, up to
+        // the near edge of the light line across.
+        let mut end = post
+        if before == HEAVY or after == HEAVY { end = thick_post } else if before == DOUBLE or after == DOUBLE {
+            // Meeting a double line: across it where the line goes on or turns, else up to its near side.
+            end = Band{ lo = post.lo - t, hi = post.hi + t }
+        }
+        // A line that ends on one that passes needs only touch it, and a double line's inside stays open.
+        let stops = before == DOUBLE and after == DOUBLE and (near == NO_ARM or far == NO_ARM)
+        for side in 0..2 {
+            let weight = if side == 0 { near } else { far }
+            if weight == NO_ARM { continue }
+            let first = side == 0
+            if weight != DOUBLE {
+                let band = if weight == HEAVY { heavy } else { light }
+                if stops {
+                    fill_along{ c, down, from = if first { 0 } else { post.hi }, to = if first { post.lo } else { length }, lo = band.lo, hi = band.hi }
+                } else {
+                    fill_along{ c, down, from = if first { 0 } else { end.lo }, to = if first { end.hi } else { length }, lo = band.lo, hi = band.hi }
+                }
+                continue
+            }
+            // A double line's two: each ends at the near line of a double arm on its own side, and
+            // else goes on to the far one.
+            for k in 0..2 {
+                let arm = if k == 0 { before } else { after }
+                let other = if k == 0 { after } else { before }
+                let lo = if k == 0 { light.lo - t } else { light.hi }
+                let mut from = end.lo
+                let mut to = end.hi
+                if arm == DOUBLE {
+                    from = post.hi
+                    to = post.lo
+                } else if other == DOUBLE and arm == NO_ARM {
+                    from = post.lo - t
+                    to = post.hi + t
+                } else if near == far and arm == NO_ARM {
+                    // It passes straight through, whatever stands on its other side.
+                    from = 0
+                    to = length
+                }
+                fill_along{ c, down, from = if first { 0 } else { from }, to = if first { to } else { length }, lo, hi = lo + t }
+            }
+        }
+    }
+
+    // `count` dashes a cell, each with its gap after it, so the row goes on evenly into the next cell.
+    fn draw_dashes { c: Canvas, count: i32, thick: i32, t: i32, down: bool } {
+        let length = if down { c.h } else { c.w }
+        let band = get_band{ size = if down { c.w } else { c.h }, thick }
+        let gap = @max(1, @min(t * 2, length / (count * 2)))
+        for i in 0..count {
+            fill_along{ c, down, from = cut_at{ size = length, i, n = count }, to = cut_at{ size = length, i = i + 1, n = count } - gap, lo = band.lo, hi = band.hi }
+        }
+    }
+
+    // A quarter circle from the light line on one side to the one below or above, straight for at
+    // least a pixel at both ends, so that it meets the next cells' lines on the same pixels.
+    fn draw_arc { c: Canvas, right: bool, down: bool, t: i32 } {
+        let half = @as(f32, t) * 0.5
+        let mx = @as(f32, get_band{ size = c.w, thick = t }.lo) + half
+        let my = @as(f32, get_band{ size = c.h, thick = t }.lo) + half
+        let room_x = if right { @as(f32, c.w) - mx } else { mx }
+        let room_y = if down { @as(f32, c.h) - my } else { my }
+        let r = @max(@min(room_x, room_y) - 1.0, half)
+        for y in 0..c.h {
+            for x in 0..c.w {
+                // Away from the middle along each arm.
+                let ax = if right { @as(f32, x) + 0.5 - mx } else { mx - @as(f32, x) - 0.5 }
+                let ay = if down { @as(f32, y) + 0.5 - my } else { my - @as(f32, y) - 0.5 }
+                let d = if ax >= r { libm::fabsf{ x = ay } } else if ay >= r { libm::fabsf{ x = ax } } else {
+                    libm::fabsf{ x = libm::sqrtf{ x = (ax - r) * (ax - r) + (ay - r) * (ay - r) } - r }
+                }
+                cover{ c, x, y, share = @clamp(half + 0.5 - d, 0.0, 1.0) }
+            }
+        }
+    }
+
+    // A straight stroke `t` thick from one point to another and on past both, smooth at its edges.
+    fn draw_stroke { c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, t: f32 } {
+        let dx = x1 - x0
+        let dy = y1 - y0
+        let length = @max(libm::sqrtf{ x = dx * dx + dy * dy }, 0.001)
+        for y in 0..c.h {
+            for x in 0..c.w {
+                let d = libm::fabsf{ x = (@as(f32, x) + 0.5 - x0) * dy - (@as(f32, y) + 0.5 - y0) * dx } / length
+                cover{ c, x, y, share = @clamp(t * 0.5 + 0.5 - d, 0.0, 1.0) }
+            }
+        }
+    }
+
+    // ---- blocks
+
+    // A part of the cell in eighths of it, from the left and the bottom.
+    fn fill_eighths { c: Canvas, x0: i32, y0: i32, x1: i32, y1: i32 } {
+        fill_part{ c, x0 = cut_at{ size = c.w, i = x0, n = 8 }, x1 = cut_at{ size = c.w, i = x1, n = 8 }, y0 = c.h - cut_at{ size = c.h, i = y1, n = 8 }, y1 = c.h - cut_at{ size = c.h, i = y0, n = 8 }, v = 255 }
+    }
+
+    fn draw_block { c: Canvas, code: u32 } {
+        let n = @as(i32, code - 0x2580)
+        match code {
+            0x2580 => fill_eighths{ c, x0 = 0, y0 = 4, x1 = 8, y1 = 8 }
+            0x2581..=0x2588 => {
+                // An eighth is never nothing.
+                fill_part{ c, x0 = 0, y0 = c.h - @max(1, cut_at{ size = c.h, i = n, n = 8 }), x1 = c.w, y1 = c.h, v = 255 }
+            }
+            0x2589..=0x258F => fill_part{ c, x0 = 0, y0 = 0, x1 = @max(1, cut_at{ size = c.w, i = 16 - n, n = 8 }), y1 = c.h, v = 255 }
+            0x2590 => fill_eighths{ c, x0 = 4, y0 = 0, x1 = 8, y1 = 8 }
+            // The shades are even: a pattern of dots would show where cells of odd sizes meet.
+            0x2591..=0x2593 => fill_part{ c, x0 = 0, y0 = 0, x1 = c.w, y1 = c.h, v = @as(u8, (n - 16) * 64) }
+            0x2594 => fill_part{ c, x0 = 0, y0 = 0, x1 = c.w, y1 = @max(1, cut_at{ size = c.h, i = 1, n = 8 }), v = 255 }
+            0x2595 => fill_part{ c, x0 = c.w - @max(1, cut_at{ size = c.w, i = 1, n = 8 }), y0 = 0, x1 = c.w, y1 = c.h, v = 255 }
+            else => {
+                // Upper left 1, upper right 2, lower left 4, lower right 8.
+                let quadrants: [10]u8 = [4, 8, 1, 13, 9, 7, 11, 2, 6, 14]
+                let q = quadrants[code - 0x2596]
+                if (q & 1) != 0 { fill_eighths{ c, x0 = 0, y0 = 4, x1 = 4, y1 = 8 } }
+                if (q & 2) != 0 { fill_eighths{ c, x0 = 4, y0 = 4, x1 = 8, y1 = 8 } }
+                if (q & 4) != 0 { fill_eighths{ c, x0 = 0, y0 = 0, x1 = 4, y1 = 4 } }
+                if (q & 8) != 0 { fill_eighths{ c, x0 = 4, y0 = 0, x1 = 8, y1 = 4 } }
+            }
+        }
+    }
+
+    // U+1FB70 to U+1FB8B: single eighths, corners of them, and the blocks of other eighths. An eighth
+    // beside an edge is U+2581's, U+258F's, U+2594's or U+2595's.
+    fn draw_eighths { c: Canvas, code: u32 } {
+        let n = @as(i32, code - 0x1FB70)
+        let left = @max(1, cut_at{ size = c.w, i = 1, n = 8 })
+        let low = @max(1, cut_at{ size = c.h, i = 1, n = 8 })
+        match code {
+            0x1FB70..=0x1FB75 => {
+                let x = cut_at{ size = c.w, i = n + 1, n = 8 }
+                fill_part{ c, x0 = x, y0 = 0, x1 = @max(x + 1, cut_at{ size = c.w, i = n + 2, n = 8 }), y1 = c.h, v = 255 }
+            }
+            0x1FB76..=0x1FB7B => fill_row{ c, row = n - 5 }
+            0x1FB7C..=0x1FB80 => {
+                if n == 12 or n == 13 { fill_part{ c, x0 = 0, y0 = 0, x1 = left, y1 = c.h, v = 255 } }
+                if n == 14 or n == 15 { fill_part{ c, x0 = c.w - left, y0 = 0, x1 = c.w, y1 = c.h, v = 255 } }
+                if n == 12 or n == 15 or n == 16 { fill_part{ c, x0 = 0, y0 = c.h - low, x1 = c.w, y1 = c.h, v = 255 } }
+                if n == 13 or n == 14 or n == 16 { fill_part{ c, x0 = 0, y0 = 0, x1 = c.w, y1 = low, v = 255 } }
+            }
+            0x1FB81 => { for row in [0, 2, 4, 7] { fill_row{ c, row } } }
+            0x1FB82..=0x1FB86 => {
+                let eighths: [5]i32 = [2, 3, 5, 6, 7]
+                fill_eighths{ c, x0 = 0, y0 = 8 - eighths[code - 0x1FB82], x1 = 8, y1 = 8 }
+            }
+            else => {
+                let eighths: [5]i32 = [2, 3, 5, 6, 7]
+                fill_eighths{ c, x0 = 8 - eighths[code - 0x1FB87], y0 = 0, x1 = 8, y1 = 8 }
+            }
+        }
+    }
+
+    // One eighth of the cell's height, `row` of them below its top.
+    fn fill_row { c: Canvas, row: i32 } {
+        let y = @min(c.h - cut_at{ size = c.h, i = 8 - row, n = 8 }, c.h - 1)
+        fill_part{ c, x0 = 0, y0 = y, x1 = c.w, y1 = @max(y + 1, c.h - cut_at{ size = c.h, i = 7 - row, n = 8 }), v = 255 }
+    }
+
+    // Two columns by `rows` rows of blocks, a bit each from the top left, along the rows. Cut from the
+    // bottom, as the block elements are, so that they meet them.
+    fn fill_mosaic { c: Canvas, bits: u32, rows: i32 } {
+        let middle = cut_at{ size = c.w, i = 1, n = 2 }
+        for row in 0..rows {
+            let y0 = c.h - cut_at{ size = c.h, i = rows - row, n = rows }
+            let y1 = c.h - cut_at{ size = c.h, i = rows - row - 1, n = rows }
+            let pair = bits >> @as(u32, row * 2)
+            if (pair & 1) != 0 { fill_part{ c, x0 = 0, y0, x1 = middle, y1, v = 255 } }
+            if (pair & 2) != 0 { fill_part{ c, x0 = middle, y0, x1 = c.w, y1, v = 255 } }
+        }
+    }
+
+    // The pattern of the octant `index` after U+1CD00: they are in order of it, without the ones
+    // that Unicode has elsewhere (made of quadrants, whole rows, one corner, or one side's middle).
+    fn get_octant { index: u32 } -> u32 {
+        let mut left = index
+        for bits in 1..255 {
+            let upper = bits & 15
+            let lower = bits >> 4
+            let quadrants = (upper & 3) == (upper >> 2) and (lower & 3) == (lower >> 2)
+            let elsewhere = match bits { 0x01 | 0x02 | 0x03 | 0x40 | 0x80 | 0xC0 | 0x3F | 0xFC | 0x14 | 0x28 => true, else => quadrants }
+            if elsewhere { continue }
+            if left == 0 { return bits }
+            left = left - 1
+        }
+        return 0
+    }
+
+    // Eight dots, two across and four down: squares where they are small, round where there is room.
+    fn draw_braille { c: Canvas, dots: u32 } {
+        // Each bit's place, across and down.
+        let places: [8][2]i32 = [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2], [0, 3], [1, 3]]
+        let side = @max(1, @min(c.w / 4, c.h / 8))
+        for place at bit in places {
+            if (dots >> @as(u32, bit)) & 1 == 0 { continue }
+            let x = @max(0, c.w * (place[0] * 2 + 1) / 4 - side / 2)
+            let y = @max(0, c.h * (place[1] * 2 + 1) / 8 - side / 2)
+            if side < 4 {
+                fill_part{ c, x0 = x, y0 = y, x1 = x + side, y1 = y + side, v = 255 }
+                continue
+            }
+            let r = @as(f32, side) * 0.5
+            for j in 0..side {
+                for i in 0..side {
+                    let dx = @as(f32, i) + 0.5 - r
+                    let dy = @as(f32, j) + 0.5 - r
+                    cover{ c, x = x + i, y = y + j, share = @clamp(r + 0.5 - libm::sqrtf{ x = dx * dx + dy * dy }, 0.0, 1.0) }
+                }
+            }
+        }
+    }
+
+    // Powerline's: a triangle as high as the cell, its flat side on the cell's edge, or its outline.
+    fn draw_separator { c: Canvas, code: u32, t: i32 } {
+        let left = code >= 0xE0B2          // points left
+        let w = @as(f32, c.w)
+        let h = @as(f32, c.h)
+        if code == 0xE0B0 or code == 0xE0B2 {
+            for y in 0..c.h {
+                for x in 0..c.w {
+                    // What is covered of the pixel, over eight lines through it.
+                    let mut share: f32 = 0.0
+                    for i in 0..8 {
+                        let v = (@as(f32, y) + (@as(f32, i) + 0.5) / 8.0) / h
+                        let reach = w * (1.0 - libm::fabsf{ x = v * 2.0 - 1.0 })
+                        share = share + @clamp(reach - @as(f32, x), 0.0, 1.0) / 8.0
+                    }
+                    cover{ c, x = if left { c.w - 1 - x } else { x }, y, share }
+                }
+            }
+            return
+        }
+        // Its two strokes meet a little inside the edge, so the point isn't cut off.
+        let tip = w - @as(f32, t)
+        for y in 0..c.h {
+            let v = (@as(f32, y) + 0.5) / h
+            let at = tip * (1.0 - libm::fabsf{ x = v * 2.0 - 1.0 })
+            // The stroke's thickness across the row, from its slope.
+            let slope = tip / (h * 0.5)
+            let half = @as(f32, t) * 0.5 * libm::sqrtf{ x = 1.0 + slope * slope }
+            for x in 0..c.w {
+                let middle = @as(f32, x) + 0.5
+                let share = @clamp(half + 0.5 - libm::fabsf{ x = middle - at - half * 0.5 }, 0.0, 1.0)
+                cover{ c, x = if left { c.w - 1 - x } else { x }, y, share }
+            }
+        }
+    }
+
+    // A character no font has: the outline of a box.
+    fn draw_missing { c: Canvas, ascent: i32, t: i32 } {
+        let x0 = @max(0, @min(t, c.w / 4))
+        let x1 = c.w - x0
+        let y1 = @clamp(ascent, 1, c.h)
+        let y0 = @max(0, y1 - @max(3, ascent * 3 / 4))
+        fill_part{ c, x0, y0, x1, y1 = y0 + t, v = 255 }
+        fill_part{ c, x0, y0 = y1 - t, x1, y1, v = 255 }
+        fill_part{ c, x0, y0, x1 = x0 + t, y1, v = 255 }
+        fill_part{ c, x0 = x1 - t, y0, x1, y1, v = 255 }
+    }
+
+    // ---- lines under text
+
+    // Where the lines under, over and through text are, from the cell's top. `room`: what is under
+    // the characters, which a wave fills.
+    struct Lines { under: i32, second: i32, through: i32, wave: i32, room: i32, t: i32 }
+
+    fn get_lines { cells: ui::Cells } -> Lines {
+        let h = cells.height
+        let t = get_line_width{ width = cells.width }
+        let under = @clamp(cells.ascent + t, 0, @max(h - t, 0))
+        // A double line's upper one starts right below the baseline where there is no more room.
+        let first = @min(cells.ascent + 1, @max(h - 3 * t, 0))
+        let room = @clamp(h - cells.ascent, t, @max(t, @min(t * 4, h)))
+        return Lines{ under, second = first, through = @clamp(cells.ascent - (cells.size * 3 + 5) / 10, 0, @max(h - t, 0)), wave = h - @max(h - cells.ascent, room), room, t }
+    }
+
+    // One cell's part of a wave, one wave a cell, so that cells join: `room` pixels from `top`.
+    fn draw_wave { c: Canvas, top: i32, room: i32, t: i32 } {
+        let half = @as(f32, t) * 0.5
+        let swing = @as(f32, @max(room - t, 0)) * 0.5
+        let middle = @as(f32, top) + @as(f32, room) * 0.5
+        let turn = 6.283185307179586 / @as(f32, c.w)
+        for x in 0..c.w {
+            let at = (@as(f32, x) + 0.5) * turn
+            let y0 = middle - swing * libm::sinf{ x = at }
+            let slope = swing * turn * libm::cosf{ x = at }
+            let steep = libm::sqrtf{ x = 1.0 + slope * slope }
+            for y in 0..c.h { cover{ c, x, y, share = @clamp(half + 0.5 - libm::fabsf{ x = @as(f32, y) + 0.5 - y0 } / steep, 0.0, 1.0) } }
+        }
+    }
+
+    // One cell's part of a broken line, `on` pixels in every `period`, which goes on from cell to
+    // cell: `phase` is how far into a period the cell starts.
+    fn draw_broken { c: Canvas, top: i32, on: i32, period: i32, phase: i32, t: i32 } {
+        for x in 0..c.w { if (x + phase) % period < on { fill_part{ c, x0 = x, y0 = top, x1 = x + 1, y1 = top + t, v = 255 } } }
+    }
+}

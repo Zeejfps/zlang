@@ -18,8 +18,10 @@ namespace ui {
             let t = try alloc::make(u8, S){ realloc, &heap, count = @as(usize, text) }
             let f = try alloc::make(FontDef, S){ realloc, &heap, count = @as(usize, fonts) }
             let k = try alloc::make(Clip, S){ realloc, &heap, count = @as(usize, clip_slots) }
+            let r = try alloc::make(CellRun, S){ realloc, &heap, count = CELL_RUNS }
             return DrawList{
                 cmds = c, count = 0, text = t, text_len = 0, fonts = f, font_count = 0, clips = k, clip_count = 1,
+                cells = r, cell_count = 0, cells_grown = false,
                 width = 0, height = 0, dropped = 0,
             }
         }
@@ -33,6 +35,7 @@ namespace ui {
             list.count = 0
             list.text_len = 0
             list.clip_count = 1
+            list.cell_count = 0
             list.clips[0] = Clip{ rect = Rect{ x = 0, y = 0, w, h }, .. }
             list.width = w
             list.height = h
