@@ -62,13 +62,13 @@ namespace fake_program {
         } else if name == "storm" {
             system::set_raw{ &proc, on = true }
             let mut writing: task::Task(!)
-            let mut typed = sync::atomic(u64){ value = 0, .. }
-            task::start_concurrent{ &threads, task = &writing, run = write_storm{ &io, &threads, &typed, _ } } iferr { return 97 }
+            let typed = sync::atomic(u64){ &threads, value = 0 } iferr { return 97 }
+            task::start_concurrent{ &threads, task = &writing, run = write_storm{ &io, &threads, typed, _ } } iferr { return 97 }
             let mut buf: [4096]u8
             while true {
                 let n = io::read{ &io, into = buf[..] }
                 if n == 0 or buf[n - 1] == 4 { break }
-                _ = sync::add(u64){ atomic = &typed, value = @as(u64, n) }
+                _ = sync::add(u64){ atomic = typed, value = @as(u64, n) }
             }
             task::cancel{ &threads, task = &writing } iferr {}
         } else if name == "size" {
@@ -165,14 +165,14 @@ namespace fake_program {
         io::flush{ &io }
     }
 
-    fn write_storm { mut io: Io, mut threads: Threads, mut typed: sync::Atomic(u64) } -> ! {
+    fn write_storm { mut io: Io, mut threads: Threads, typed: sync::Atomic(u64) } -> ! {
         let mut from: u64 = 0
         let mut told: u64 = 0
         while true {
             try task::check_cancelled{ &threads }
             write_lines{ &io, from, count = 100 }
             from = from + 100
-            let now = sync::load(u64){ atomic = &typed }
+            let now = sync::load(u64){ atomic = typed }
             if now == told { continue }
             told = now
             io::print_fmt{ &io, text = @fmt("\x1b]0;typed {}\x07", now) }

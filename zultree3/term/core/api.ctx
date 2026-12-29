@@ -3,7 +3,7 @@
 // lock. No UI.
 //
 //   let mut crew = task::Group{ .. }                             // the tasks
-//   let mut terminals = try term::make{ heap = &h }
+//   let mut terminals = try term::make{ &threads, heap = &h }
 //   try term::start{ &threads, &terminals, group = &crew, wake = ui_sdl::wake{ waking = &sdl, waker, _ } }
 //   let s = try term::open{ &proc, &fs, &threads, &clock, &library, &terminals, group = &crew, options = term::Options{ folder, size, theme, .. } }
 //   ...
@@ -26,12 +26,18 @@ use std::{Clock, Fs, Proc, Threads, alloc, heap, task}
 namespace term {
     // The sessions there are, for `quit`.
     type Terminals
+
+    // One terminal, from `open` until `close`: a handle, copied like a number. What a person does (send_key to
+    // set_scrollback, below) may be asked on any task. What there is to show (take_frame to get_folder) is the
+    // window's, one task at a time, as each gives memory of the session's that the next call writes anew.
+    #shared
     type Session
 
-    fn make { heap: *mut heap::Heap } -> error(alloc::out_of_memory)!Terminals
+    // `heap` is used by the sessions' tasks too, until `quit` returns.
+    fn make { mut threads: Threads, heap: *mut heap::Heap } -> error(alloc::out_of_memory)!Terminals
 
-    // Starts the task that wakes the window, before the first `open`. `wake` is used until `quit` returns: bind it in
-    // the function that calls `quit`, not in one that returns before.
+    // Starts the task that wakes the window, before the first `open`. It has a copy of `wake`, and calls it until `quit`
+    // returns.
     fn start { mut threads: Threads, mut terminals: Terminals, mut group: task::Group, wake: &thread fn{} } -> error(task::out_of_resources)!
 
     // ---- opening
@@ -62,10 +68,11 @@ namespace term {
     fn open {
         mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, mut library: vt::Library,
         mut terminals: Terminals, mut group: task::Group, options: Options,
-    } -> error(alloc::out_of_memory, vt::bad_library, task::out_of_resources)!*mut Session
+    } -> error(alloc::out_of_memory, vt::bad_library, task::out_of_resources)!Session
 
-    // Closes it as a terminal's window is closed (pty::close), in its own time.
-    fn close { mut terminals: Terminals, session: *mut Session }
+    // Closes it as a terminal's window is closed (pty::close), in its own time. No call may be given it from then on: its
+    // own task frees it once its programs have ended.
+    fn close { mut terminals: Terminals, session: Session }
 
     // Those closed whose programs haven't all ended yet. The window is woken when one has.
     fn count_closing { terminals: Terminals } -> usize
@@ -76,57 +83,57 @@ namespace term {
     // ---- what a person does
 
     // A key that types or moves brings the view to the bottom and ends the selection.
-    fn send_key { session: *mut Session, key: vt::KeyPress }
+    fn send_key { session: Session, key: vt::KeyPress }
 
     // The key that copies: what is selected is told as `copied`, and with nothing selected the key is the program's.
-    fn copy_or_send_key { session: *mut Session, key: vt::KeyPress }
+    fn copy_or_send_key { session: Session, key: vt::KeyPress }
 
-    fn send_mouse { session: *mut Session, event: vt::MouseEvent }
-    fn turn_wheel { session: *mut Session, lines: i32, x: f32, y: f32, mods: vt::Mods }
+    fn send_mouse { session: Session, event: vt::MouseEvent }
+    fn turn_wheel { session: Session, lines: i32, x: f32, y: f32, mods: vt::Mods }
 
     // Whether the keyboard is this terminal's: it is the one in use, and the window is in front. Only then does
     // a program's text for the clipboard get there. It isn't, until this says so.
-    fn set_focus { session: *mut Session, focused: bool }
+    fn set_focus { session: Session, focused: bool }
 
     // Pastes. Several lines for a program that would run each as it comes aren't sent: they are told as `ask`,
     // for the user to say, and answer_paste does. Another paste takes the place of one not answered.
-    fn paste { session: *mut Session, text: []u8 }
+    fn paste { session: Session, text: []u8 }
     enum Answer: u8 { run_all, one_line, nothing }
-    fn answer_paste { session: *mut Session, answer: Answer }
+    fn answer_paste { session: Session, answer: Answer }
 
-    fn scroll { session: *mut Session, to: vt::Scroll }
+    fn scroll { session: Session, to: vt::Scroll }
 
     // Selecting, by places in pixels from the grid's top left. While the pointer is held past the top or the bottom
     // the view scrolls by itself, until it moves back or end_selection.
-    fn start_selection { session: *mut Session, x: f64, y: f64, by: vt::Unit }
-    fn drag_selection { session: *mut Session, x: f64, y: f64, block: bool }
-    fn end_selection { session: *mut Session }
-    fn select_all { session: *mut Session }
-    fn clear_selection { session: *mut Session }
-    fn copy { session: *mut Session }                       // told as `copied`, if anything is selected
+    fn start_selection { session: Session, x: f64, y: f64, by: vt::Unit }
+    fn drag_selection { session: Session, x: f64, y: f64, block: bool }
+    fn end_selection { session: Session }
+    fn select_all { session: Session }
+    fn clear_selection { session: Session }
+    fn copy { session: Session }                       // told as `copied`, if anything is selected
 
     // Searching: both are told as `found`.
-    fn search { session: *mut Session, text: []u8 }         // "" ends it
-    fn find_next { session: *mut Session, newer: bool }
+    fn search { session: Session, text: []u8 }         // "" ends it
+    fn find_next { session: Session, newer: bool }
 
     // The grid follows at once, and the program is told once the size has rested, so that a drag of the window's edge
     // is one change to it. Calling it with the size it has costs nothing.
-    fn resize { session: *mut Session, size: vt::Size }
-    fn set_theme { session: *mut Session, theme: vt::Theme }
-    fn set_scrollback { session: *mut Session, lines: u32 }
+    fn resize { session: Session, size: vt::Size }
+    fn set_theme { session: Session, theme: vt::Theme }
+    fn set_scrollback { session: Session, lines: u32 }
 
     // ---- what there is to show
 
     // The screen as it is now, if anything in it changed since the last one taken; null if not, and for the moment that a
     // long search or a resize takes, after which the window is woken. An update that the program wants shown whole is,
     // or as far as it is after 150 ms.
-    fn take_frame { session: *mut Session } -> ?*vt::Frame
+    fn take_frame { session: Session } -> ?*vt::Frame
 
     // The one taken last, to draw again; an empty one before the first.
-    fn get_frame { session: *mut Session } -> *vt::Frame
+    fn get_frame { session: Session } -> *vt::Frame
 
     // Whether anything was selected when a frame was last asked for.
-    fn has_selection { session: *mut Session } -> bool
+    fn has_selection { session: Session } -> bool
 
     // `failed`: it couldn't be started (no_folder, or proc's errors, or pty's), or its terminal couldn't be read.
     union State { starting, running, exited{ code: i32 }, failed{ why: error } }
@@ -143,13 +150,13 @@ namespace term {
         state: bool = false, title: bool = false, folder: bool = false, bell: bool = false,
         clipboard: ?[]u8 = null, copied: ?[]u8 = null, ask: ?Ask = null, found: ?Found = null,
     }
-    fn take_news { session: *mut Session } -> News
+    fn take_news { session: Session } -> News
 
     // As of the last take_news. What `why` has of text is the session's.
-    fn get_state { session: *mut Session } -> State
-    fn get_title { session: *mut Session } -> []u8     // what the program calls itself, "" for nothing
-    fn get_name { session: *mut Session } -> []u8      // the program's file, without folder and ending; "" until it runs
-    fn get_folder { session: *mut Session } -> vt::Folder
+    fn get_state { session: Session } -> State
+    fn get_title { session: Session } -> []u8     // what the program calls itself, "" for nothing
+    fn get_name { session: Session } -> []u8      // the program's file, without folder and ending; "" until it runs
+    fn get_folder { session: Session } -> vt::Folder
 
     // ---- for a dialog about a paste, as GitBench has it
 

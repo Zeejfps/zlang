@@ -93,7 +93,7 @@ namespace termview {
     }
 
     // The keyboard is another's: the program is told, and that the keys it had are up.
-    fn leave { mut view: View, session: *mut term::Session } {
+    fn leave { mut view: View, session: term::Session } {
         for down at i in view.held { if down { send_key_up{ &view, s = session, key = @as(ui::Key, i) } } }
         term::set_focus{ session, focused = false }
     }
@@ -101,7 +101,7 @@ namespace termview {
     fn is_live { state: term::State } -> bool { return state is starting | running }
 
     // Fills what it is recorded in. `session` null: there is none yet, and it is an empty screen.
-    fn show { mut ui: ui::Ui, mut view: View, session: ?*mut term::Session, look: Look, seat: Seat, keys: &fn{ stroke: ui::KeyStroke } -> KeyUse } -> Asked {
+    fn show { mut ui: ui::Ui, mut view: View, session: ?term::Session, look: Look, seat: Seat, keys: &fn{ stroke: ui::KeyStroke } -> KeyUse } -> Asked {
         if view.theme != look.theme {
             if view.theme != null { if let s = session { term::set_theme{ session = s, theme = look.theme } } }
             view.theme = look.theme
@@ -150,7 +150,7 @@ namespace termview {
 
     fn to_color { color: vt::Rgb } -> ui::Color { return ui::Color{ r = color.r, g = color.g, b = color.b, .. } }
 
-    fn paint_screen { mut ui: ui::Ui, view: View, s: *mut term::Session, colors: Look, look: Drawn, seat: Seat, link: u32 } {
+    fn paint_screen { mut ui: ui::Ui, view: View, s: term::Session, colors: Look, look: Drawn, seat: Seat, link: u32 } {
         let frame = term::get_frame{ session = s }
         let head = &frame.head
         if head.columns == 0 { return }
@@ -202,7 +202,7 @@ namespace termview {
     fn has_keyboard { ui: ui::Ui, seat: Seat, id: ui::Id } -> bool { return seat.front and ui::is_focused{ ui, id } }
 
     // The scroll bar as every list has it: a region as high as the history whose offset is the view's.
-    fn show_bar { mut ui: ui::Ui, mut view: View, session: ?*mut term::Session, screen: ui::Id } {
+    fn show_bar { mut ui: ui::Ui, mut view: View, session: ?term::Session, screen: ui::Id } {
         let width = ui.theme.scrollbar
         let id = ui::make_id{ ui, name = "history" }
         // Scrolling by hand leaves the keyboard with the terminal.
@@ -242,7 +242,7 @@ namespace termview {
         ui::end{ &ui, scope }
     }
 
-    fn describe_screen { mut ui: ui::Ui, session: ?*mut term::Session, look: Look, id: ui::Id } {
+    fn describe_screen { mut ui: ui::Ui, session: ?term::Session, look: Look, id: ui::Id } {
         let flags = if ui::is_focused{ ui, id } { ui::NODE_FOCUSED } else { 0 }
         let s = session ifnull {
             ui::describe{ &ui, id, role = ui::Role::none, label = look.label, value = 0.0, flags }
@@ -265,7 +265,7 @@ namespace termview {
 
     // All that is done to it in this frame. The link the pointer is on, by its number in the frame, 0 for none that
     // would open.
-    fn take_input { mut ui: ui::Ui, mut view: View, session: ?*mut term::Session, look: Drawn, seat: Seat, keys: &fn{ stroke: ui::KeyStroke } -> KeyUse, mut asked: Asked } -> u32 {
+    fn take_input { mut ui: ui::Ui, mut view: View, session: ?term::Session, look: Drawn, seat: Seat, keys: &fn{ stroke: ui::KeyStroke } -> KeyUse, mut asked: Asked } -> u32 {
         let id = look.id
         let left = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
         let right = ui::press{ &ui, id, opts = ui::PressOpts{ button = 1, focusable = false, .. } }
@@ -323,7 +323,7 @@ namespace termview {
 
     fn is_left { keys: &fn{ stroke: ui::KeyStroke } -> KeyUse, stroke: ui::KeyStroke } -> bool { return keys{ stroke } is left }
 
-    fn take_keys { mut ui: ui::Ui, mut view: View, s: *mut term::Session, look: Drawn, seat: Seat, keys: &fn{ stroke: ui::KeyStroke } -> KeyUse, mut asked: Asked } {
+    fn take_keys { mut ui: ui::Ui, mut view: View, s: term::Session, look: Drawn, seat: Seat, keys: &fn{ stroke: ui::KeyStroke } -> KeyUse, mut asked: Asked } {
         for key in ui::get_key_ups{ ui } { if view.held[@as(u8, key)] { send_key_up{ &view, s, key } } }
         let mut at: usize = 0
         while true {
@@ -362,7 +362,7 @@ namespace termview {
     }
 
     // Of a shell that has ended: Enter asks for another, but not the Enter that is still down from `exit`.
-    fn take_ended_keys { mut ui: ui::Ui, mut view: View, s: *mut term::Session, seat: Seat, keys: &fn{ stroke: ui::KeyStroke } -> KeyUse, mut asked: Asked } {
+    fn take_ended_keys { mut ui: ui::Ui, mut view: View, s: term::Session, seat: Seat, keys: &fn{ stroke: ui::KeyStroke } -> KeyUse, mut asked: Asked } {
         let mut at: usize = 0
         while true {
             let strokes = ui::get_keys{ ui }
@@ -388,7 +388,7 @@ namespace termview {
     }
 
     // `holder`: what takes the focus when it is left (Seat).
-    fn act { mut ui: ui::Ui, mut view: View, session: *mut term::Session, act: Act, holder: ui::Id } {
+    fn act { mut ui: ui::Ui, mut view: View, session: term::Session, act: Act, holder: ui::Id } {
         let page = @as(i64, @max((view.size ifnull vt::Size{ .. }).rows, 1))
         match act {
             copy => { term::copy{ session } }
@@ -410,14 +410,14 @@ namespace termview {
         }
     }
 
-    fn send_key_up { mut view: View, s: *mut term::Session, key: ui::Key } {
+    fn send_key_up { mut view: View, s: term::Session, key: ui::Key } {
         view.held[@as(u8, key)] = false
         let place = get_key_place{ key }
         term::send_key{ session = s, key = vt::KeyPress{ key = place.key, action = vt::Action::release, letter = place.letter, .. } }
     }
 
     // Files let go over it are typed as their paths.
-    fn paste_paths { mut ui: ui::Ui, mut view: View, s: *mut term::Session, drop: ui::FileDrop } {
+    fn paste_paths { mut ui: ui::Ui, mut view: View, s: term::Session, drop: ui::FileDrop } {
         let mut text = list::new(u8){ realloc = heap::alloc, heap = ui.heap ifnull { return } }
         defer list::free{ list = &text }
         let quoting = find_quoting{ program = term::get_name{ session = s } }
@@ -435,13 +435,13 @@ namespace termview {
 
     fn to_vt_button { button: u8 } -> vt::Button { return match button { 0 => vt::Button::left, 1 => vt::Button::right, else => vt::Button::middle } }
 
-    fn send_mouse_event { ui: ui::Ui, s: *mut term::Session, look: Drawn, at: ui::Point, action: vt::MouseAction, button: vt::Button, held: bool } {
+    fn send_mouse_event { ui: ui::Ui, s: term::Session, look: Drawn, at: ui::Point, action: vt::MouseAction, button: vt::Button, held: bool } {
         let spot = find_spot{ look, at }
         term::send_mouse{ session = s, event = vt::MouseEvent{ action, button, held, mods = make_mods{ mods = ui::get_mods{ ui } }, x = @as(f32, spot.x), y = @as(f32, spot.y) } }
     }
 
     // `buttons`: left, right and middle, by ui's numbers.
-    fn take_mouse { mut ui: ui::Ui, mut view: View, s: *mut term::Session, look: Drawn, theirs: bool, buttons: [3]ui::Interaction, mut asked: Asked } -> u32 {
+    fn take_mouse { mut ui: ui::Ui, mut view: View, s: term::Session, look: Drawn, theirs: bool, buttons: [3]ui::Interaction, mut asked: Asked } -> u32 {
         let pointer = ui::get_pointer{ ui }
         let moved = pointer != view.pointer
         view.pointer = pointer
@@ -501,7 +501,7 @@ namespace termview {
     }
 
     // A press selects by letter, a double by word, a triple by line. With Shift it goes on from where the last one began.
-    fn begin_selecting { mut view: View, s: *mut term::Session, spot: Spot, clicks: u8, extend: bool, block: bool } {
+    fn begin_selecting { mut view: View, s: term::Session, spot: Spot, clicks: u8, extend: bool, block: bool } {
         if extend and view.anchored { term::drag_selection{ session = s, x = spot.x, y = spot.y, block } } else {
             let by = if clicks <= 1 { vt::Unit::letter } else if clicks == 2 { vt::Unit::word } else { vt::Unit::line }
             term::start_selection{ session = s, x = spot.x, y = spot.y, by }
@@ -511,7 +511,7 @@ namespace termview {
     }
 
     // The run of the screen under a place of the window's, where it has a link that is opened.
-    fn find_url_at { s: *mut term::Session, look: Drawn, at: ui::Point } -> []u8 {
+    fn find_url_at { s: term::Session, look: Drawn, at: ui::Point } -> []u8 {
         let frame = term::get_frame{ session = s }
         let spot = ui::find_cell{ cells = look.cells, place = look.place, x = ui::sub_pixels{ a = at.x, b = look.rect.x }, y = ui::sub_pixels{ a = at.y, b = look.rect.y } }
         let lines = vt::get_lines{ frame = frame.* }
@@ -525,7 +525,7 @@ namespace termview {
         return ""
     }
 
-    fn find_link_at { s: *mut term::Session, look: Drawn, at: ui::Point } -> u32 {
+    fn find_link_at { s: term::Session, look: Drawn, at: ui::Point } -> u32 {
         let url = find_url_at{ s, look, at }
         if url.len == 0 { return 0 }
         let frame = term::get_frame{ session = s }
@@ -535,7 +535,7 @@ namespace termview {
     }
 
     // The history's with Shift, else whoever's it is (vt::turn_wheel).
-    fn turn_wheel { mut ui: ui::Ui, mut view: View, s: *mut term::Session, look: Drawn, shift: bool, ended: bool } {
+    fn turn_wheel { mut ui: ui::Ui, mut view: View, s: term::Session, look: Drawn, shift: bool, ended: bool } {
         // With Shift a turn down is one to the right (ui/core/scroll.ctx).
         let turned = ui::take_wheel{ &ui, id = look.id } + (if shift { -ui::take_wheel_x{ &ui, id = look.id } } else { 0.0 })
         if turned == 0.0 { return }
