@@ -677,6 +677,10 @@ namespace std {
         #c_symbol{ name = "if_indextoname" }
         extern fn net_interface_name { mut net: os::Net, index: u32, name: *mut u8 } -> ?*u8
 
+        // Whether fd, kept to an interface, would reach `to` through another (macOS's sys says why):
+        // Linux sends nothing so.
+        fn is_kept_from { mut net: os::Net, fd: i32, to: net::Address } -> bool { return false }
+
         // Makes fd send and receive through interface `index` alone, whatever the routes say: 0, or
         // errno's. SO_BINDTOIFINDEX takes an index that no interface has, so the name is asked for
         // first, and not used: by the time SO_BINDTODEVICE took it, another interface could have it.

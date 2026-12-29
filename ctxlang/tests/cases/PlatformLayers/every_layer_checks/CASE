@@ -81,7 +81,7 @@
 //# file macos.c has:
 //| CTX_SYMBOL("__error")
 //# file macos.c has:
-//| CTX_SYMBOL("posix_spawnp")
+//| CTX_SYMBOL("posix_spawn")
 //# file macos.c has:
 //| CTX_SYMBOL("posix_spawn_file_actions_addinherit_np")
 //# file macos.c has:
