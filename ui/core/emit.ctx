@@ -423,8 +423,16 @@ namespace ui {
                 inner.rect = cut_rect{ a = level.rect, b = rect }
                 let radius = pick_clip_radius{ c = map_corners{ m, c = e.style.radius } }
                 if radius > 0.0 {
-                    inner.round = rect
-                    inner.radius = radius
+                    // Inside its border, so that content with corners of its own doesn't cover the border's curves.
+                    let b = map_style{ m, style = e.style }.border
+                    inner.round = Rect{ x = rect.x + b.left, y = rect.y + b.top, w = pick_max_i32{ a = 0, b = rect.w - b.left - b.right }, h = pick_max_i32{ a = 0, b = rect.h - b.top - b.bottom } }
+                    let most = pick_max_i32{ a = pick_max_i32{ a = b.left, b = b.right }, b = pick_max_i32{ a = b.top, b = b.bottom } }
+                    inner.radius = radius - @as(f32, most)
+                    if inner.radius <= 0.0 {
+                        // A border as thick as the corner is round leaves a square inside.
+                        inner.rect = cut_rect{ a = inner.rect, b = inner.round }
+                        inner.radius = 0.0
+                    }
                 }
                 // Nothing shows inside an empty clip, so it needs no entry.
                 if not level.lost and has_area{ r = inner.rect } {

@@ -1,7 +1,7 @@
 == at rest
 frame 340x400
 clip 1 10,10 28x28
-clip 2 46,10 79x28 round 46,10 79x28 r=4
+clip 2 46,10 79x28 round 47,11 77x26 r=3
 rect 10,10 28x28 fill=00000000 radius=0,0,0,0 border=1,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
 rect 10,10 14x14 fill=191C22FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=1
 rect 24,10 14x14 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=1
@@ -29,7 +29,7 @@ rect 294,144 16x16 fill=FFFFFFFF radius=8,8,8,8 border=1,1,1,1 888E9AFF,888E9AFF
 == clicked, the pointer still over it
 frame 340x400
 clip 1 10,10 28x28
-clip 2 46,10 79x28 round 46,10 79x28 r=4
+clip 2 46,10 79x28 round 47,11 77x26 r=3
 rect 10,10 28x28 fill=00000000 radius=0,0,0,0 border=1,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
 rect 10,10 14x14 fill=191C22FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=1
 rect 24,10 14x14 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=1
@@ -59,7 +59,7 @@ rect 294,144 16x16 fill=FFFFFFFF radius=8,8,8,8 border=1,1,1,1 888E9AFF,888E9AFF
 == the pointer gone
 frame 340x400
 clip 1 10,10 28x28
-clip 2 46,10 79x28 round 46,10 79x28 r=4
+clip 2 46,10 79x28 round 47,11 77x26 r=3
 rect 10,10 28x28 fill=00000000 radius=0,0,0,0 border=1,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
 rect 10,10 14x14 fill=191C22FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=1
 rect 24,10 14x14 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=1

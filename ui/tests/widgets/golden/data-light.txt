@@ -6,7 +6,7 @@ clip 3 10,214 300x146
 clip 4 11,239 298x120
 clip 5 10,368 300x84
 clip 6 10,460 28x28
-clip 7 46,460 79x28 round 46,460 79x28 r=4
+clip 7 46,460 79x28 round 47,461 77x26 r=3
 rect 10,10 300x122 fill=FFFFFFFF radius=0,0,0,0 border=1,1,1,1 BBC3CFFF,BBC3CFFF,BBC3CFFF,BBC3CFFF clip=0
 text 19,16 font=0 size=14 242A35FF clip=1 "Item 0"
 text 19,40 font=0 size=14 242A35FF clip=1 "Item 1"

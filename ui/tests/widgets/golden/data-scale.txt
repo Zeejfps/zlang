@@ -6,7 +6,7 @@ clip 3 15,321 450x219
 clip 4 17,359 446x179
 clip 5 15,552 450x126
 clip 6 15,690 42x42
-clip 7 69,690 119x42 round 69,690 119x42 r=6
+clip 7 69,690 119x42 round 71,692 115x38 r=4
 rect 15,15 450x183 fill=191C22FF radius=0,0,0,0 border=2,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
 text 29,24 font=0 size=21 E4E7EDFF clip=1 "Item 0"
 text 29,60 font=0 size=21 E4E7EDFF clip=1 "Item 1"
