@@ -107,6 +107,8 @@ namespace tour_tests {
         }
         if tour.data == "broken" { try store::write_file{ &fs, heap, dir = data, name = store::STORE_FILE, bytes = "{\"version\":" } }
         let source = try fs::read_all{ &fs, heap, realloc = heap::alloc, path = try store::join_texts{ heap, texts = [test::dir{ &t }, "/", tour.script] } }
+        // Git ignores the pictures' folder, so a new checkout has none; most often it is there.
+        fs::make_dir{ &fs, path = try store::join_texts{ heap, texts = [test::dir{ &t }, "/../../../ui/out"] } } iferr {}
         let shot = try store::join_texts{ heap, texts = [test::dir{ &t }, "/../../../ui/out/zultree3-", tour.name] }
         let text = try replace{ heap, text = try replace{ heap, text = try replace{ heap, text = source, name = "{root}", by = d.root }, name = "{shot}", by = shot }, name = "{says}", by = tour.says }
         let script = try store::join_texts{ heap, texts = [data, "/", tour.script] }
