@@ -21,7 +21,7 @@ namespace store {
     // `language` is a tag, empty for the system's. `scale` 0 is the monitor's. `fetch_minutes` is how
     // long between fetches in the background, 0 for none.
     #json_gen::codec
-    struct Settings { theme: Theme = Theme::system, language: []u8 = "", scale: f32 = 0.0, fetch_minutes: u32 = 10, diff: DiffView = DiffView{ .. }, tree: bool = true }
+    struct Settings { theme: Theme = Theme::system, language: []u8 = "", scale: f32 = 0.0, fetch_minutes: u32 = 0, diff: DiffView = DiffView{ .. }, tree: bool = true }
 
     // The same as read: a setting that is wrong is the default, and the others stay.
     #json_gen::codec
