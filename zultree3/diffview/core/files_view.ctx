@@ -17,8 +17,8 @@ use std::{heap, list}
 namespace diffview {
     // What the user asked. `picked`: the row the keys or a click came to is now this file's (show its
     // diff); `opened`: open it; `menu`: a context menu for the files selected, at the pointer
-    // (`target`: the row's element); `action`: do it to the files selected.
-    union FilesAsk { none, picked{ file: u32 }, opened{ file: u32 }, menu{ target: ui::Id }, action{ id: u32 } }
+    // (`target`: the row's element) or, asked for by the Menu key (`keyed`), at that row; `action`: do it to the files selected.
+    union FilesAsk { none, picked{ file: u32 }, opened{ file: u32 }, menu{ target: ui::Id, keyed: bool }, action{ id: u32 } }
 
     struct FilesOpts { actions: []DiffAction = [], row_height: f32 = 24.0, box: ui::Box = ui::Box{ .. }, enabled: bool = true }
 
@@ -56,7 +56,11 @@ namespace diffview {
                 }
                 more => { ui::add_text{ &ui, text = tr::files_more{ lang = ui.lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } } }
             }
-            if row.context and r.kind != ChangeRowKind::more { ask = FilesAsk::menu{ target = row.id } }
+            if row.context and r.kind != ChangeRowKind::more { ask = FilesAsk::menu{ target = row.id, keyed = false } }
+            if shown.focused and shown.cursor == @as(i64, i) and r.kind != ChangeRowKind::more and ui::take_key{ &ui, key = ui::Key::menu, mods = 0 } {
+                if not ui::is_row_selected{ select = tree.select, key = r.key } { ui::select_row{ select = &tree.select, keys, at = i } }
+                ask = FilesAsk::menu{ target = row.id, keyed = true }
+            }
             // Over the row or a button in it.
             if ui::is_pointer_over{ ui, id = row.id } and opts.actions.len > 0 and r.kind != ChangeRowKind::more {
                 if let action = add_actions{ &ui, actions = opts.actions } {
@@ -111,11 +115,12 @@ namespace diffview {
         let r = list::items{ list = tree.rows }[at]
         if ui::take_key{ &ui, key = ui::Key::right, mods = 0 } {
             if r.kind == ChangeRowKind::folder and r.folded { toggle_fold{ &tree, key = r.key } }
+            ui::set_animating{ &ui }
         }
         if ui::take_key{ &ui, key = ui::Key::left, mods = 0 } {
             if r.kind == ChangeRowKind::folder and not r.folded { toggle_fold{ &tree, key = r.key } } else if let up = find_parent_row{ tree, at } { ui::select_row{ select = &tree.select, keys, at = up } }
+            ui::set_animating{ &ui }
         }
-        ui::set_animating{ &ui }
     }
 
     // The files selected, in the order given: those whose rows are, and those anywhere under a folder
@@ -139,7 +144,7 @@ namespace diffview {
         }
     }
 
-    // A file: its status's icon, its name, in the list its folder, its lines added and removed (a
+    // A file: its status's icon, its name (a renamed one's before it), in the list its folder, its lines added and removed (a
     // binary file's icon instead).
     fn show_file { mut ui: ui::Ui, f: ChangeFile, r: ChangeRow, tree: bool } {
         let t = ui.theme
@@ -148,6 +153,11 @@ namespace diffview {
         ui::add_icon{ &ui, icon = look.icon, size = t.font_size, color = look.color }
         let cut = if tree { @as(usize, r.from) } else { find_name_start{ path = f.path } }
         let ink = if f.status == FileStatus::deleted { t.text_muted } else { t.text }
+        if f.from.len > 0 {
+            ui::write_fmt{ &ui, text = @fmt("{} →", f.from[find_name_start{ path = f.from }..]) }
+            let before = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = before, style = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        }
         ui::add_text{ &ui, text = f.path[cut..], style = ui::TextStyle{ color = ink, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
         let folder = if cut > 0 and not tree { f.path[..cut - 1] } else { "" }
         ui::add_text{ &ui, text = folder, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }

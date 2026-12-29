@@ -80,7 +80,7 @@ frames 2
 text "refs/#2/name" pilots
 # Changes: a file of the working tree is shown in Diff too.
 key digit_4 alt
-frames 3
-click "changes/#1"
+frames 5
+click "staged/files/#1"
 frames 4
 text "diff file" "assets/old-logo.txt"

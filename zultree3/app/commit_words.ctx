@@ -1,0 +1,145 @@
+// What is written in the commit box of a repo: a title and a description, kept in the store as they are
+// typed. While the last commit is amended, or a merge waits for its commit, the box has that one's
+// message, and what the user was writing is put aside until then. No window: commit_words_test.ctx.
+//
+//   load_words, keep_words       from the store and to it
+//   begin_amend, begin_merge     another message takes the box
+//   end_borrowed                 the user's own is back
+//   follow_commit_mode           what git is at now ends an amend or begins and ends a merge
+//   write_message                what is committed
+//   find_commit_hindrance        why it can't be
+
+use std::{heap, list}
+
+namespace zultree3 {
+    // Whose message the box has. `amend`: that of the commit `of`, which is to be made again.
+    union BoxMode { own, amend{ of: git::Oid }, merge }
+
+    struct CommitWords { title: git::Text, body: ui::TextEdit, mode: BoxMode = BoxMode::own, aside: git::Text, kept: u64 = 0 }
+
+    const BOX_MODE: []u8 = "commit box"
+    const ASIDE: []u8 = "draft aside"
+    // The title's field undoes within this many bytes, which it must have room for.
+    const TITLE_ROOM: usize = 16384
+
+    fn make_commit_words { heap: *mut heap::Heap } -> CommitWords { return CommitWords{ title = git::make_text{ heap }, body = ui::make_text_edit{ heap }, aside = git::make_text{ heap }, .. } }
+
+    fn free_commit_words { mut words: CommitWords } {
+        list::free{ list = &words.title }
+        list::free{ list = &words.aside }
+        ui::free_text_edit{ edit = &words.body }
+    }
+
+    // The title in the first line, the description after it, as they are.
+    fn write_words { words: CommitWords, mut into: git::Text } -> ! {
+        list::clear{ list = &into }
+        let body = ui::get_edit_text{ edit = words.body }
+        if words.title.len == 0 and body.len == 0 { return }
+        try git::push_fmt{ &into, text = @fmt("{}\n{}", list::items{ list = words.title }, body) }
+    }
+
+    fn set_words { mut words: CommitWords, text: []u8 } -> ! {
+        let cut = git::find_byte{ text, byte = '\n' } ifnull text.len
+        // Of its own aside, maybe.
+        let body = if cut < text.len { text[cut + 1..] } else { "" }
+        list::clear{ list = &words.title }
+        _ = try git::add_text{ text = &words.title, bytes = text[..cut] }
+        try ui::set_edit_text{ edit = &words.body, text = body }
+        ui::clear_edit_history{ edit = &words.body }
+    }
+
+    // A commit's message: its first line, and what comes after the empty lines under that.
+    fn set_message { mut words: CommitWords, message: []u8 } -> ! {
+        let text = git::trim{ text = message }
+        let title = git::get_first_line{ text }
+        list::clear{ list = &words.title }
+        _ = try git::add_text{ text = &words.title, bytes = title }
+        try ui::set_edit_text{ edit = &words.body, text = trim_breaks{ text = text[title.len..] } }
+        ui::clear_edit_history{ edit = &words.body }
+    }
+
+    // As git has messages: the title, an empty line, the description.
+    fn write_message { words: CommitWords, mut into: git::Text } -> ! {
+        list::clear{ list = &into }
+        let body = git::trim_end{ text = trim_breaks{ text = ui::get_edit_text{ edit = words.body } } }
+        try git::push_fmt{ &into, text = @fmt("{}{}{}", git::trim{ text = list::items{ list = words.title } }, if body.len > 0 { "\n\n" } else { "" }, body) }
+    }
+
+    // ---- borrowed for another message
+
+    fn begin_borrowed { mut words: CommitWords, message: []u8, mode: BoxMode } -> ! {
+        if words.mode is own { try write_words{ words, into = &words.aside } }
+        try set_message{ &words, message }
+        words.mode = mode
+    }
+
+    fn begin_amend { mut words: CommitWords, message: []u8, of: git::Oid } -> ! { try begin_borrowed{ &words, message, mode = BoxMode::amend{ of } } }
+
+    fn begin_merge { mut words: CommitWords, message: []u8 } -> ! { try begin_borrowed{ &words, message, mode = BoxMode::merge } }
+
+    fn end_borrowed { mut words: CommitWords } -> ! {
+        if words.mode is own { return }
+        words.mode = BoxMode::own
+        try set_words{ &words, text = list::items{ list = words.aside } }
+        list::clear{ list = &words.aside }
+    }
+
+    // `merge`: the message git has for the merge in progress. `other`: another operation is. `head`: the
+    // commit HEAD is at, null while that isn't known. An amend is of one commit: when HEAD is at another
+    // it is over, as that one's message isn't this one's.
+    fn follow_commit_mode { mut words: CommitWords, merge: ?[]u8, other: bool, head: ?git::Oid } -> !bool {
+        if words.mode is amend{ of } {
+            let moved = if let h = head { h != of } else { false }
+            if moved or other or merge != null {
+                try end_borrowed{ &words }
+                if merge == null { return true }
+            }
+        }
+        if let message = merge {
+            if words.mode is merge { return false }
+            try begin_merge{ &words, message }
+            return true
+        }
+        if not (words.mode is merge) { return false }
+        try end_borrowed{ &words }
+        return true
+    }
+
+    // ---- in the store
+
+    fn load_words { store: store::Store, repo: u64, mut words: CommitWords } -> ! {
+        try set_words{ &words, text = store::get_draft{ store, repo }.message }
+        let mode = store::get_note{ store, repo, key = BOX_MODE } ifnull ""
+        if mode == "merge" { words.mode = BoxMode::merge } else if git::read_oid{ text = mode } != null { words.mode = BoxMode::amend{ of = git::read_oid{ text = mode } ifnull { return } } }
+        if words.mode is own { return }
+        _ = try git::add_text{ text = &words.aside, bytes = store::get_note{ store, repo, key = ASIDE } ifnull "" }
+    }
+
+    // Only when they are others than those kept last.
+    fn keep_words { mut store: store::Store, repo: u64, mut words: CommitWords } -> ! {
+        let now = @hash(words.title.len) ^ (@hash(@as(u64, words.body.version)) *% 31) ^ (@hash(list::items{ list = words.title }) *% 1099511628211) ^ @hash(words.mode)
+        if now == words.kept { return }
+        words.kept = now
+        let mut text = git::make_text{ heap = words.title.heap }
+        defer list::free{ list = &text }
+        try write_words{ words, into = &text }
+        try store::set_draft{ &store, repo, message = list::items{ list = text }, amend = words.mode is amend }
+        let mut hex: [git::HEX_MOST]u8
+        let mode: []u8 = match words.mode { own => "", merge => "merge", amend{ of } => git::format_oid{ oid = of, into = hex[..] } }
+        try store::set_note{ &store, repo, key = BOX_MODE, value = mode }
+        try store::set_note{ &store, repo, key = ASIDE, value = if words.mode is own { "" } else { list::items{ list = words.aside } } }
+    }
+
+    // ---- when
+
+    enum CommitHindrance: u8 { none, busy, conflicts, no_title, nothing_staged }
+
+    fn find_commit_hindrance { words: CommitWords, conflicts: usize, staged: usize, busy: bool } -> CommitHindrance {
+        if busy { return CommitHindrance::busy }
+        if conflicts > 0 { return CommitHindrance::conflicts }
+        // A merge's commit is one though nothing is staged, and a commit's message may be all that is amended.
+        if words.mode is own and staged == 0 { return CommitHindrance::nothing_staged }
+        if git::trim{ text = list::items{ list = words.title } }.len == 0 { return CommitHindrance::no_title }
+        return CommitHindrance::none
+    }
+}

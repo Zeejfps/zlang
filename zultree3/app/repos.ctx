@@ -173,7 +173,7 @@ namespace zultree3 {
         // A group's own rename and removal; a repo's are commands.
         if row is group{ id, name } {
             if ui::take_first_shortcut{ &ui, shortcuts = [get_keys{ app, command = Command::rename }] } != null { start_rename_as{ &app, key = make_group_key{ group = id }, name } }
-            if ui::take_first_shortcut{ &ui, shortcuts = [get_keys{ app, command = Command::remove }] } != null { remove_group{ &app, group = id } }
+            if ui::take_first_shortcut{ &ui, shortcuts = [get_keys{ app, command = Command::remove }] } != null { open_remove_group{ &app, group = id } }
             return
         }
         if row is repo{ id } { take_keys{ &ui, &app, reach = Reach::repos, repo = id } }
@@ -530,7 +530,7 @@ namespace zultree3 {
         start_rename_as{ &app, key = make_group_key{ group }, name }
     }
 
-    // Its repos stay, in none; so nothing is asked.
+    // Its repos stay, in none.
     fn remove_group { mut app: App, group: u64 } {
         store::remove_group{ store = &app.store, group } iferr {}
         note_change{ &app }
@@ -550,7 +550,7 @@ namespace zultree3 {
                 group{ id, name } => {
                     add_adding_menu{ &ui, &app, group = id }
                     if ui::add_menu_item{ &ui, label = tr::group_rename{ lang }, opts = ui::Opts{ id = "group rename", icon = ui::lucide::pencil_line, shortcut = get_keys{ app, command = Command::rename }, .. } } { start_rename_as{ &app, key = make_group_key{ group = id }, name } }
-                    if ui::add_menu_item{ &ui, label = tr::group_remove{ lang }, opts = ui::Opts{ id = "group remove", icon = ui::lucide::trash_2, shortcut = get_keys{ app, command = Command::remove }, .. } } { remove_group{ &app, group = id } }
+                    if ui::add_menu_item{ &ui, label = tr::group_remove{ lang }, opts = ui::Opts{ id = "group remove", icon = ui::lucide::trash_2, shortcut = get_keys{ app, command = Command::remove }, .. } } { open_remove_group{ &app, group = id } }
                     add_command_item{ &ui, &app, command = Command::new_group, repo = 0 }
                     add_folding_items{ &ui, &app }
                 }

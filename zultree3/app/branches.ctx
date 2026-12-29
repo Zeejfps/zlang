@@ -1,5 +1,5 @@
-// The Branches tab: the branch HEAD is on over Fetch, Pull and Push, and the active repo's branches and
-// stashes as a tree (ref_rows.ctx).
+// The Branches tab: the branch HEAD is on beside Fetch, Pull and Push, over the active repo's branches
+// and stashes as a tree (ref_rows.ctx).
 //
 // A click on a branch or a stash goes to its commit in History; on a heading or a folder it folds it.
 // Keys, while the tree has them: up and down move, left and right fold and unfold, Enter does what a
@@ -15,12 +15,12 @@ namespace zultree3 {
         if show_place{ &ui, app } { return }
         let repo = app.store.active
         let view = find_view{ &app, repo } ifnull { return }
-        let id = ui::make_id{ ui, name = "branches panel" }
+        let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
+        let id = ui::make_id{ ui, name = "branches head" }
         let width = if let r = ui::get_rect{ ui, id } { r.w } else { ui::to_pixels{ ui, length = BRANCHES_WIDTH } }
-        let panel = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
-        let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ bottom = 6.0, .. }, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
-        show_branch_label{ &ui, app }
-        show_sync_bar{ &ui, &app, room = width }
+        let head = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 30.0 }, padding = ui::Insets{ left = 10.0, right = 4.0, .. }, gap = 6.0, align_y = ui::Align::center, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
+        show_branch_label{ &ui, app, room = width - ui::to_pixels{ ui, length = 10.0 + 4.0 + 6.0 + get_sync_width{ theme = t } } }
+        show_sync_bar{ &ui, &app }
         ui::end{ &ui, scope = head }
         let seen = work::get_refs{ work = app.work, repo }
         let known = see_data(git::Refs){ seen }
@@ -30,23 +30,25 @@ namespace zultree3 {
         ui::end{ &ui, scope = panel }
     }
 
-    // `on main`, or `at (detached HEAD)`. In a narrow panel the small word goes first.
-    fn show_branch_label { mut ui: ui::Ui, app: App } {
+    // `on main`, or `at (detached HEAD)`, in `room` pixels. Where that is short the small word goes, and
+    // then the name is cut.
+    fn show_branch_label { mut ui: ui::Ui, app: App, room: i32 } {
         let t = ui.theme
         let lang = ui.lang
-        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 30.0 }, padding = ui::Insets{ left = 10.0, right = 8.0, .. }, gap = 6.0, align_y = ui::Align::center, .. } }
-        if let f = get_facts{ app, repo = 0 } {
-            if f.known {
-                let ink = if f.detached { t.warning } else { t.success }
-                let words = if f.detached { tr::branch_detached{ lang } } else { f.branch }
-                ui::add_icon{ &ui, icon = ui::lucide::git_branch, size = t.font_size + 3.0, color = ink }
-                ui::add_text{ &ui, text = if f.detached { tr::branch_at{ lang } } else { tr::branch_on{ lang } }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
-                add_cut_text{ &ui, name = "branch on", text = words, style = ui::TextStyle{ font = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }, size = t.font_size + 2.0, color = if f.detached { t.warning } else { t.text }, .. }, box = ui::Box{ width = ui::GROW, .. } }
-                let id = ui::make_id{ ui, name = "branch on" }
-                ui::describe_text{ &ui, id, role = ui::Role::label, label = "branch on", value = 0.0, flags = 0, text = words }
-            }
+        let f = get_facts{ app, repo = 0 } ifnull { return }
+        let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 6.0, align_y = ui::Align::center, clip = true, .. } }
+        if f.known {
+            let words = if f.detached { tr::branch_detached{ lang } } else { f.branch }
+            let small = if f.detached { tr::branch_at{ lang } } else { tr::branch_on{ lang } }
+            let style = ui::TextStyle{ font = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }, size = t.font_size + 1.0, color = if f.detached { t.warning } else { t.text }, .. }
+            ui::add_icon{ &ui, icon = ui::lucide::git_branch, size = t.font_size + 2.0, color = if f.detached { t.warning } else { t.success } }
+            let need = ui::to_pixels{ ui, length = t.font_size + 2.0 + 12.0 } + ui::measure_text{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size }, text = small } + ui::measure_text{ &ui, font = style.font ifnull t.font, size = ui::to_font_size{ ui, size = t.font_size + 1.0 }, text = words }
+            if need <= room { ui::add_text{ &ui, text = small, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } } }
+            add_cut_text{ &ui, name = "branch on", text = words, style, box = ui::Box{ width = ui::GROW, .. } }
+            let id = ui::make_id{ ui, name = "branch on" }
+            ui::describe_text{ &ui, id, role = ui::Role::label, label = "branch on", value = 0.0, flags = 0, text = words }
         }
-        ui::end{ &ui, scope = row }
+        ui::end{ &ui, scope = slot }
     }
 
     fn show_refs { mut ui: ui::Ui, mut app: App, view: *mut View, refs: *git::Refs, version: u64 } {

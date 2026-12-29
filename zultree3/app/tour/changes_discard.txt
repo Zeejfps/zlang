@@ -1,0 +1,51 @@
+# Unstaged is 0 a.txt 1 b.txt 2 the new file 3 other.txt.
+frames 4
+key digit_4 alt
+frames 4
+click "unstaged/files/#0"
+frames 4
+move 1200 560
+frames 2
+click "Discard"
+frames 3
+shot {shot}-hunk.png
+# Enter alone is no yes: it is Cancel's.
+key enter
+frames 2
+move 1200 560
+frames 2
+click "Discard"
+frames 3
+click "discard part/go"
+frames 6
+value "unstaged/title" 4
+text "diff file" "a.txt"
+# Two files: one is git's, one goes to the trash. Shift ticks all between.
+click "unstaged/files/#1"
+hold ctrl
+click "unstaged/files/#2"
+hold
+frames 2
+key delete
+frames 3
+expect "discard/discard files/#1/ticked" checked
+expect "discard/discard files/#2/ticked" checked
+expect "discard/discard files/#0/ticked" unchecked
+click "discard files/#0"
+hold shift
+click "discard files/#3"
+hold
+frames 2
+expect "discard/discard files/#1/ticked" checked
+click "discard files/#0"
+click "discard files/#3"
+frames 2
+expect "discard/discard files/#0/ticked" unchecked
+expect "discard/discard files/#3/ticked" unchecked
+shot {shot}-files.png
+click "discard/go"
+frames 1
+frames 8
+value "unstaged/title" 2
+expect "unstaged/files/#1" selected
+shot {shot}-end.png

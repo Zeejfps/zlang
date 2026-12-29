@@ -1,0 +1,34 @@
+// How an action ended, in words.
+
+use std::{Mem, Test, heap, list}
+
+namespace zultree3_tests {
+    fn make_report { heap: *mut heap::Heap, action: work::Action, outcome: work::Outcome, words: []u8 } -> work::Report {
+        return work::Report{ ticket = 1, repo = 1, action, outcome, words = zultree3::make_text_of{ heap, text = words }, lock = git::make_text{ heap }, keep = work::make_keep{ heap } }
+    }
+
+    #test
+    fn an_outcome_is_said_or_needs_no_word { mut t: Test, mut mem: Mem } {
+        let mut h = heap::new{ &mem }
+        let lang = l10n::pick_tag{ tag = "en" }
+        let mut text = git::make_text{ heap = &h }
+        let patch = work::Action::apply_patch{ patch = "", to = git::Target::disk, reverse = true }
+        let mut report = make_report{ heap = &h, action = patch, outcome = work::Outcome::applied{ how = git::Applied::no_match }, words = "error: patch failed" }
+        @expect(&t, zultree3::describe_outcome{ lang, report = &report, &text } == zultree3::make_wrong{ line = tr::patch_no_match{ lang } })
+        @expect(&t, zultree3::get_failed_title{ lang, action = patch } == tr::failed_discard{ lang })
+        report.outcome = work::Outcome::applied{ how = git::Applied::done }
+        @expect(&t, zultree3::describe_outcome{ lang, report = &report, &text } is quiet)
+        report.outcome = work::Outcome::failed{ fault = work::Fault::stopped }
+        @expect(&t, zultree3::describe_outcome{ lang, report = &report, &text } is stopped)
+
+        // A file an outcome names is in what is said.
+        let mut thrown = make_report{ heap = &h, action = work::Action::discard{ paths = [] }, outcome = work::Outcome::discarded{ how = git::Discarded::not_thrown{ path = git::Span{ at = 0, len = 5 } } }, words = "a.txt" }
+        let end = zultree3::describe_outcome{ lang, report = &thrown, &text }
+        @expect(&t, end is wrong)
+        if end is wrong{ line } { @expect(&t, git::find_text{ text = line, part = "a.txt" } != null) }
+        @expect(&t, not zultree3::is_well{ end })
+        list::free{ list = &text }
+        work::free_report{ report = &report }
+        work::free_report{ report = &thrown }
+    }
+}

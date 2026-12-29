@@ -3,7 +3,7 @@
 //
 // In a script `{root}` is the demonstration's folder and `{shot}` the start of a picture's path.
 
-use std::{Fs, Mem, Proc, Test, Threads, fs, heap, list, proc, test}
+use std::{Clock, Fs, Mem, Proc, Test, Threads, clock, fs, heap, list, proc, test}
 
 namespace tour_tests {
     // `data` is the app-data folder it starts from, a copy of its own; `repo` is given as --repo.
@@ -13,14 +13,13 @@ namespace tour_tests {
     struct Running { tour: Tour, child: proc::Child, log: []u8 }
 
     #test
-    fn drives_the_app { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+    fn drives_the_app { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
         let app = test::program{ &t, name = "zultree3" } ifnull {
             test::skip{ &t, why = "it needs the app that ctxc test builds for it" }
             return
         }
         let mut h = heap::new{ &mem }
-        let temp = proc::env{ &proc, name = if git::is_windows{ &proc } { "TEMP" } else { "TMPDIR" } } ifnull "/tmp"
-        let folder = try store::join_texts{ heap = &h, texts = [temp, "/zultree3-tour"] }
+        let folder = try name_folder{ &proc, &clock, heap = &h, name = "tour" }
         let root = demo::make_demo{ &proc, &fs, &mem, &threads, heap = &h, folder } iferr err{ error } {
             if error is proc::not_found {
                 test::skip{ &t, why = "needs git on PATH" }
@@ -50,6 +49,7 @@ namespace tour_tests {
         let mut all = list::new(Running){ realloc = heap::alloc, heap = &h }
         for tour in [
             Tour{ name = "repos", script = "repos.txt", .. },
+            Tour{ name = "group", script = "group.txt", .. },
             Tour{ name = "links", script = "links.txt", .. },
             Tour{ name = "seek", script = "seek.txt", .. },
             Tour{ name = "behind", script = "pull.txt", repo = "repos/behind", .. },
@@ -81,6 +81,14 @@ namespace tour_tests {
         try demo::git{ &proc, &fs, &d, at = "repos/ahead", args = ["merge-base", "--is-ancestor", "HEAD", "origin/main"] }
         try demo::git{ &proc, &fs, &d, at = "plain", args = ["rev-parse", "--git-dir"] }
         demo::remove_tree{ &fs, d, dir = root }
+    }
+
+    // A folder of this run's own, as another may go on beside it.
+    fn name_folder { mut proc: Proc, mut clock: Clock, heap: *mut heap::Heap, name: []u8 } -> ![]u8 {
+        let temp = proc::env{ &proc, name = if git::is_windows{ &proc } { "TEMP" } else { "TMPDIR" } } ifnull "/tmp"
+        let mut out = git::make_text{ heap }
+        try git::push_fmt{ into = &out, text = @fmt("{}/zultree3-{}-{:x}", temp, name, @as(u64, clock::read_wall{ &clock })) }
+        return try list::take{ list = &out }
     }
 
     fn start { mut t: Test, mut proc: Proc, mut fs: Fs, d: demo::Demo, app: []u8, tour: Tour } -> !Running {

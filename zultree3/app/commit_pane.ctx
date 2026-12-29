@@ -87,7 +87,8 @@ namespace zultree3 {
 
     // git's file as the files' list has it.
     fn to_change_file { text: git::Text, file: git::File } -> diffview::ChangeFile from text {
-        let mut out = diffview::ChangeFile{ path = git::view{ text, span = file.path }, .. }
+        let mut out = diffview::ChangeFile{ path = git::view{ text, span = file.path }, submodule = git::is_submodule{ file }, .. }
+        if file.change is renamed{ from } { out.from = git::view{ text, span = from } }
         out.status = match file.change {
             modified => diffview::FileStatus::modified, added | copied => diffview::FileStatus::added, deleted => diffview::FileStatus::deleted,
             renamed => diffview::FileStatus::renamed, type_changed => diffview::FileStatus::type_changed, untracked => diffview::FileStatus::untracked,
@@ -138,12 +139,7 @@ namespace zultree3 {
         ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
         ui::add_spacer{ &ui }
         let on = app.store.settings.tree
-        if add_flat_button{ &ui, name = "tree", icon = if on { ui::lucide::list_tree } else { ui::lucide::list }, tip = tr::files_toggle{ lang }, enabled = true } {
-            let mut s = app.store.settings
-            s.tree = not on
-            store::set_settings{ store = &app.store, settings = s } iferr {}
-            note_change{ &app }
-        }
+        if add_flat_button{ &ui, name = "tree", icon = if on { ui::lucide::list_tree } else { ui::lucide::list }, tip = tr::files_toggle{ lang }, enabled = true } { toggle_tree{ &app } }
         ui::end{ &ui, scope = head }
         if pane.files.len == 0 {
             show_note{ &ui, icon = ui::lucide::file, title = tr::commit_no_files{ lang }, hint = "" }

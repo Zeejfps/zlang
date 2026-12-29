@@ -47,6 +47,14 @@ namespace diffview {
 
     fn can_patch { doc: DiffDoc } -> bool { return not doc.facts.binary and doc.hunks.len > 0 }
 
+    // Whether `pick` has every line the diff changes.
+    fn covers_all { doc: DiffDoc, pick: DiffPick } -> bool {
+        match pick {
+            hunk{ hunk } => { return doc.hunks.len == 1 and hunk == 0 }
+            lines => { return doc.picks.count > 0 and doc.picks.count == doc.added + doc.removed }
+        }
+    }
+
     // The patch of `pick`, on `heap`, the caller's to free. `reverse`: for `git apply --reverse`.
     fn make_patch { doc: DiffDoc, pick: DiffPick, reverse: bool, heap: *mut heap::Heap } -> !list::List(u8, heap::Heap) {
         if not can_patch{ doc } { return not_text }

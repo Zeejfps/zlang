@@ -1,0 +1,23 @@
+# A group is deleted after a question, and its repos stay, in none.
+frames 4
+move 80 105
+frames 1
+down 1
+up 1
+frames 2
+click "repo menu/group remove"
+frames 3
+click "remove group/cancel"
+frames 3
+text "repos/#1/name" harbor
+move 80 105
+frames 1
+down 1
+up 1
+frames 2
+click "repo menu/group remove"
+frames 3
+click "remove group/go"
+frames 3
+text "repos/#1/name" atlas
+text "repos/#3/name" harbor

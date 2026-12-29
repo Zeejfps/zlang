@@ -1,0 +1,32 @@
+# A hook that refuses a title with `bad` in it.
+frames 4
+key digit_4 alt
+frames 4
+click "stage all"
+frames 1
+click "commit title"
+type "bad"
+frames 1
+key enter ctrl
+frames 8
+text "commit title" "bad"
+expect "commit" enabled
+expect "#1/details"
+shot {shot}-refused.png
+click "#1/details"
+frames 3
+shot {shot}-words.png
+key escape
+frames 3
+click "commit title"
+key a ctrl
+type "good"
+frames 2
+click "commit"
+frames 8
+text "commit title" ""
+value "staged/title" 0
+# The notice that it failed is gone, and what the hook said is there to read.
+expect "#2/details"
+expect "details"
+shot {shot}-done.png

@@ -1,0 +1,24 @@
+# Another git's lock is in the way of all that is staged.
+frames 4
+key digit_4 alt
+frames 6
+click "unstaged/files/#0"
+frames 5
+move 1200 560
+frames 2
+click "Stage"
+frames 8
+value "staged/title" 0
+value "unstaged/title" 2
+text "diff file" "a.txt"
+# The hunk is there again, to be tried once more.
+move 1200 562
+frames 2
+expect "Stage"
+expect "#1/help"
+click "stage all"
+frames 1
+frames 8
+value "staged/title" 0
+value "unstaged/title" 2
+shot {shot}.png

@@ -29,6 +29,7 @@ namespace zultree3 {
         commit: CommitPane, waited: f64 = 0.0,
         change: FilePick,                   // the file picked last in Changes
         on_change: bool = false,            // Diff shows that one, and not the commit's
+        changes: ChangesPane,
         trail: Trail,
         // History: a key a row, and the commit's place in the history for each
         keys: list::List(u64, heap::Heap), rows: list::List(u32, heap::Heap), of: RowsOf = RowsOf{ .. }, select: ui::RowSelection,
@@ -42,7 +43,7 @@ namespace zultree3 {
         refs: RefTree, refs_of: u64 = 0, cursor: u64 = 0, reveal: bool = false, refs_y: i32 = 0,
     }
 
-    struct Views { heap: *mut heap::Heap, all: list::List(*mut View, heap::Heap), panes: list::List(*mut Pane, heap::Heap), diff: DiffPane, history_of: u64 = 0, branches_of: u64 = 0 }
+    struct Views { heap: *mut heap::Heap, all: list::List(*mut View, heap::Heap), panes: list::List(*mut Pane, heap::Heap), diff: DiffPane, history_of: u64 = 0, branches_of: u64 = 0, changes_of: u64 = 0, changes_rect: ui::Rect = ui::Rect{ .. } }
 
     fn make_views { heap: *mut heap::Heap } -> Views {
         return Views{ heap, all = list::new(*mut View){ realloc = heap::alloc, heap }, panes = list::new(*mut Pane){ realloc = heap::alloc, heap }, diff = make_diff_pane{ heap, tab = TAB_DIFF }, .. }
@@ -56,11 +57,12 @@ namespace zultree3 {
         if repo == 0 or store::find_repo{ store = app.store, repo } == null { return null }
         let heap = app.heap
         let view = std::alloc::new(View, heap::Heap){ realloc = heap::alloc, heap, value = View{
-            repo, commit = make_commit_pane{ heap, tab = TAB_COMMIT }, change = make_file_pick{ heap }, trail = make_trail{ heap },
+            repo, commit = make_commit_pane{ heap, tab = TAB_COMMIT }, change = make_file_pick{ heap }, changes = make_changes_pane{ heap }, trail = make_trail{ heap },
             keys = list::new(u64){ realloc = heap::alloc, heap }, rows = list::new(u32){ realloc = heap::alloc, heap }, select = ui::make_row_selection{ heap }, badges = make_badges{ heap }, refs = make_ref_tree{ heap },
             no_remote_only = store::get_note{ store = app.store, repo, key = NO_REMOTE_ONLY } != null, ..
         } } iferr { return null }
         if let folds = store::get_note{ store = app.store, repo, key = REF_FOLDS } { read_folds{ tree = &view.refs, text = folds } iferr {} }
+        load_words{ store = app.store, repo, words = &view.changes.words } iferr {}
         list::push{ list = &app.views.all, item = view } iferr {
             free_view{ heap, view }
             return null
@@ -71,6 +73,7 @@ namespace zultree3 {
     fn free_view { heap: *mut heap::Heap, view: *mut View } {
         free_commit_pane{ pane = &view.commit }
         free_file_pick{ pick = &view.change }
+        free_changes_pane{ pane = &view.changes }
         free_trail{ trail = &view.trail }
         list::free{ list = &view.keys }
         list::free{ list = &view.rows }

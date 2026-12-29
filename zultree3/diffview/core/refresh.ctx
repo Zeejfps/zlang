@@ -1,0 +1,87 @@
+// A diff read again shown in place of itself (`refresh_diff`), so that nothing jumps: the first line in
+// view stays where it is, and hidden lines that were open stay open. A line is known again by its
+// number on the side that hasn't changed: the new one after lines of the file were staged, the old one
+// after the file changed.
+
+use std::{heap, list}
+
+namespace diffview {
+    enum DiffSide: u8 { old, new }
+
+    // The line at the view's top by its number on a side, and how far below the top its row began.
+    struct KeptPlace { side: DiffSide, number: u32, offset: i32 }
+
+    // Lines of a side, `last` left out.
+    struct NumberRange { first: i64, last: i64 }
+
+    // Puts `hunks` in place of the diff the doc has. `text`: the file's whole new text, where hidden lines
+    // are open. False when that text isn't the diff's.
+    fn refresh_diff { mut doc: DiffDoc, facts: FileFacts, hunks: []InputHunk, text: ?[]u8, still: DiffSide } -> !bool {
+        let place = find_kept_place{ doc, side = still }
+        let mut open = list::new(NumberRange){ realloc = heap::alloc, heap = doc.heap }
+        defer list::free{ list = &open }
+        if doc.has_text {
+            for g in 0..doc.open.len {
+                let gap = get_gap{ doc, gap = g }
+                let o = list::items{ list = doc.open }[g]
+                let hidden = @max(gap.last - gap.first + 1, 0)
+                let first = gap.first + (if still == DiffSide::old { gap.delta } else { 0 })
+                let top = @min(@as(i64, o.top), hidden)
+                let bottom = @min(@as(i64, o.bottom), hidden - top)
+                if top > 0 { try list::push{ list = &open, item = NumberRange{ first, last = first + top } } }
+                if bottom > 0 { try list::push{ list = &open, item = NumberRange{ first = first + hidden - bottom, last = first + hidden } } }
+            }
+        }
+        try set_diff_hunks{ &doc, facts, hunks }
+        doc.view.keep = place
+        let bytes = text ifnull { return true }
+        if not try set_new_text{ &doc, text = bytes } { return false }
+        for g in 0..doc.open.len {
+            let gap = get_gap{ doc, gap = g }
+            let first = gap.first + (if still == DiffSide::old { gap.delta } else { 0 })
+            let last = first + @max(gap.last - gap.first + 1, 0)
+            let mut top: i64 = 0
+            while first + top < last and is_in_ranges{ ranges = list::items{ list = open }, number = first + top } { top = top + 1 }
+            let mut bottom: i64 = 0
+            while last - bottom > first + top and is_in_ranges{ ranges = list::items{ list = open }, number = last - bottom - 1 } { bottom = bottom + 1 }
+            list::items{ list = doc.open }[g] = OpenGap{ top = @as(u32, top), bottom = @as(u32, bottom) }
+        }
+        return true
+    }
+
+    fn is_in_ranges { ranges: []NumberRange, number: i64 } -> bool {
+        for r in ranges { if number >= r.first and number < r.last { return true } }
+        return false
+    }
+
+    fn get_side_number { line: CodeLine, side: DiffSide } -> u32 { return if side == DiffSide::old { line.old } else { line.new } }
+
+    // Null at the diff's top, which is then where the view stays.
+    fn find_kept_place { doc: DiffDoc, side: DiffSide } -> ?KeptPlace {
+        if doc.view.y <= 0 { return null }
+        let rows = list::items{ list = doc.view.rows }
+        for i in find_row_at{ rows, y = doc.view.y }..rows.len {
+            for k in 0..2 {
+                let line = get_row_line{ row = rows[i], side = k }
+                if rows[i].kind != RowKind::line or line == NO_LINE { continue }
+                let number = get_side_number{ line = get_line{ doc, line }, side }
+                if number != 0 { return KeptPlace{ side, number, offset = rows[i].y - doc.view.y } }
+            }
+        }
+        return null
+    }
+
+    // Where the view belongs so that the line kept is where it was, or, if it doesn't show any more, the
+    // next that does.
+    fn find_place_y { doc: DiffDoc, place: KeptPlace } -> i32 {
+        let rows = list::items{ list = doc.view.rows }
+        for r in rows {
+            for k in 0..2 {
+                let line = get_row_line{ row = r, side = k }
+                if r.kind != RowKind::line or line == NO_LINE { continue }
+                if get_side_number{ line = get_line{ doc, line }, side = place.side } >= place.number { return r.y - place.offset }
+            }
+        }
+        return doc.view.total
+    }
+}

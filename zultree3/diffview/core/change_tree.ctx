@@ -29,8 +29,9 @@ namespace diffview {
     enum FileStatus: u8 { added, modified, deleted, renamed, type_changed, untracked, conflicted }
 
     // A changed file as a program gives it: its path (with `/`), its lines added and removed, its
-    // status, whether it is binary, and whether only its mode changed (`mode_only`).
-    struct ChangeFile { path: []u8, added: u64 = 0, removed: u64 = 0, status: FileStatus = FileStatus::modified, binary: bool = false, mode_only: bool = false }
+    // status, whether it is binary, whether only its mode changed (`mode_only`), whether it is a
+    // submodule, and a renamed file's path before (`from`), whose name is then shown too.
+    struct ChangeFile { path: []u8, from: []u8 = "", submodule: bool = false, added: u64 = 0, removed: u64 = 0, status: FileStatus = FileStatus::modified, binary: bool = false, mode_only: bool = false }
 
     enum ChangeRowKind: u8 { file, folder, more }
 
@@ -238,6 +239,12 @@ namespace diffview {
             while lo < n {
                 let mid = @min(lo + width, n)
                 let hi = @min(lo + 2 * width, n)
+                // Two runs that are in order already are one: files that come sorted cost a look each.
+                if mid >= hi or compare_paths{ a = files[src[mid - 1]].path, b = files[src[mid]].path } <= 0 {
+                    for k in lo..hi { dst[k] = src[k] }
+                    lo = hi
+                    continue
+                }
                 let mut i = lo
                 let mut j = mid
                 let mut k = lo
@@ -301,9 +308,14 @@ namespace diffview {
     }
 
     // Every folder above the file at `path` unfolded, so its row shows.
-    fn unfold_to_file { mut tree: ChangeTree, path: []u8 } {
-        for i in 0..path.len {
-            if path[i] == '/' { fold_change_folder{ &tree, key = hash_folder{ path = path[..i] } | FOLDER_ROW_BIT, folded = false } }
+    fn unfold_to_file { mut tree: ChangeTree, path: []u8 } { fold_above_file{ &tree, path, folded = false } }
+
+    // Every folder above the file at `path` folded or unfolded.
+    fn fold_above_file { mut tree: ChangeTree, path: []u8, folded: bool } {
+        let mut h = FOLDER_HASH
+        for c in path {
+            if c == '/' { fold_change_folder{ &tree, key = (h & (FOLDER_ROW_BIT - 1)) | FOLDER_ROW_BIT, folded } }
+            h = step_folder_hash{ h, c }
         }
     }
 
@@ -368,6 +380,7 @@ namespace diffview {
     struct StatusLook { icon: ui::Icon, color: ui::Color }
 
     fn get_status_look { theme: ui::Theme, file: ChangeFile } -> StatusLook {
+        if file.submodule and file.status != FileStatus::conflicted { return StatusLook{ icon = ui::lucide::package, color = theme.info } }
         return match file.status {
             added => StatusLook{ icon = ui::lucide::file_plus, color = theme.success },
             deleted => StatusLook{ icon = ui::lucide::file_minus, color = theme.danger },

@@ -40,14 +40,20 @@ namespace zultree3 {
     // The status' height: two lines and what is around them.
     fn get_status_height { theme: ui::Theme } -> f32 { return theme.font_size * 1.36 * 2.0 + 12.0 }
 
-    fn begin_frame { mut ui: ui::Ui, name: []u8, title: []u8, size: FrameSize, busy: bool } -> Frame {
+    fn begin_frame { mut ui: ui::Ui, name: []u8, title: []u8, size: FrameSize, busy: bool } -> Frame { return open_frame{ &ui, name, title, size, busy, scrolls = true } }
+
+    // One whose fields have the room exactly, as there is a list among them that scrolls itself.
+    fn begin_still_frame { mut ui: ui::Ui, name: []u8, title: []u8, size: FrameSize, busy: bool } -> Frame { return open_frame{ &ui, name, title, size, busy, scrolls = false } }
+
+    fn open_frame { mut ui: ui::Ui, name: []u8, title: []u8, size: FrameSize, busy: bool, scrolls: bool } -> Frame {
         let mut open = true
         let scale = ui::get_scale{ ui }
         // No larger than the window.
         let width = @min(size.width, @as(f32, ui.info.width) / scale - 24.0)
         let height = @min(size.height, @as(f32, ui.info.height) / scale - 24.0)
         let scope = ui::begin_dialog{ &ui, title, &open, opts = ui::Opts{ id = name, box = ui::Box{ width = ui::fix{ size = width }, height = ui::fix{ size = height }, padding = ui::Insets{ left = 16.0, right = 16.0, top = 10.0, bottom = 14.0 }, gap = 10.0, .. }, .. } }
-        let body = ui::begin_scroll{ &ui, id = "body", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 8.0, .. }, .. } }
+        let box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 8.0, .. }
+        let body = if scrolls { ui::begin_scroll{ &ui, id = "body", opts = ui::Opts{ box, .. } } } else { ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box } }
         return Frame{ busy, scope, body, closed = not open }
     }
 
@@ -73,10 +79,12 @@ namespace zultree3 {
         return pressed
     }
 
-    fn get_button_box { mut ui: ui::Ui, label: []u8 } -> ui::Box {
+    fn get_button_box { mut ui: ui::Ui, label: []u8 } -> ui::Box { return ui::Box{ width = ui::fix{ size = @max(84.0, get_button_width{ &ui, label }) }, .. } }
+
+    // What a button with the label needs.
+    fn get_button_width { mut ui: ui::Ui, label: []u8 } -> f32 {
         let t = ui.theme
-        let px = ui::measure_text{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size }, text = label }
-        return ui::Box{ width = ui::fix{ size = @max(84.0, @as(f32, px) / ui::get_scale{ ui } + 28.0) }, .. }
+        return @as(f32, ui::measure_text{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size }, text = label }) / ui::get_scale{ ui } + 28.0
     }
 
     fn add_danger_button { mut ui: ui::Ui, label: []u8, enabled: bool, box: ui::Box } -> bool {

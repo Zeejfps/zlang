@@ -16,6 +16,17 @@ command-quit = Quit
 command-fetch = Fetch
 command-pull = Pull
 command-push = Push
+# The same with how many commits, in the button's tooltip.
+# @arg count: i64
+sync-pull = { $count ->
+    [one] Pull one commit
+   *[other] Pull { $count } commits
+}
+# @arg count: i64
+sync-push = { $count ->
+    [one] Push one commit
+   *[other] Push { $count } commits
+}
 command-refresh = Refresh
 command-reveal = Open folder
 command-terminal = Open terminal
@@ -63,6 +74,9 @@ repo-rename-worktree = Rename worktree
 group-new = New group
 group-rename = Rename group
 group-remove = Delete group
+# @arg name: []u8
+group-remove-body = Delete the group “{ $name }”?
+group-remove-note = Its repositories stay in the list, in no group.
 expand-all = Expand All
 collapse-all = Collapse All
 # Where a detached HEAD is.
@@ -93,10 +107,22 @@ done-pull-nothing = Already up to date
 done-push = Pushed
 done-push-nothing = Nothing to push
 done-copy-path = Path copied
+done-copy-full = Full path copied
+done-copy-name = File name copied
+done-commit = Commit created
+done-discard = Changes discarded
 done-lock = The lock is removed: try again
 failed-fetch = Fetch failed
 failed-pull = Pull failed
 failed-push = Push failed
+failed-stage = Stage failed
+failed-unstage = Unstage failed
+failed-discard = Discard failed
+failed-commit = Commit failed
+failed-amend = The last commit couldn't be read
+failed-continue = Continue failed
+failed-skip = Skip failed
+failed-abort = Abort failed
 failed-init = The repository couldn't be made
 failed-lock = The lock wasn't removed
 failed-web = No page to open
@@ -126,6 +152,12 @@ lock-git-runs = Git is running on this computer, maybe in this repository. Remov
 button-cancel = Cancel
 button-close = Close
 button-remove = Remove
+button-delete = Delete
+button-discard = Discard
+button-continue = Continue
+button-skip = Skip
+button-abort = Abort
+button-reset = Reset
 button-init = Create repository
 button-copy-all = Copy all
 dialog-stopping = Stopping
@@ -235,17 +267,124 @@ commit-parents = Parents:
 commit-no-parents = (none)
 
 ## Changes.
-changes-none = Nothing has changed
-changes-none-hint = Changes appear here as files are saved.
 # @arg count: i64
-changes-conflicts = { $count ->
-    [one] One conflict
-   *[other] { $count } conflicts
-}
+changes-unstaged = Unstaged ({ $count })
 # @arg count: i64
 changes-staged = Staged ({ $count })
+changes-none = Working tree clean
+changes-none-hint = Changes you make will appear here.
+changes-none-staged = Nothing staged yet
+changes-none-staged-hint = Stage changes to include them in your commit.
+changes-bare = A bare repository has no files to change
+changes-retry = Retry
+changes-stage = Stage
+changes-unstage = Unstage
+changes-stage-selected = Stage selected
+changes-unstage-selected = Unstage selected
+changes-discard-selected = Discard selected changes
+changes-stage-all = Stage All
+changes-unstage-all = Unstage All
+changes-discard-all = Discard All…
+changes-view = View in Diff
+# The keys' own names for what they do to the files selected.
+command-move-files = Stage or unstage the selected files
+command-discard-files = Discard the selected files
+command-commit = Commit
 # @arg count: i64
-changes-unstaged = Not staged ({ $count })
+files-stage = { $count ->
+    [one] Stage
+   *[other] Stage { $count } Files
+}
+# @arg count: i64
+files-unstage = { $count ->
+    [one] Unstage
+   *[other] Unstage { $count } Files
+}
+# @arg count: i64
+files-discard = { $count ->
+    [one] Discard…
+   *[other] Discard { $count } Files…
+}
+files-copy-full = Copy Full Path
+files-copy-name = Copy File Name
+files-open-folder = Open Containing Folder
+files-open-terminal = Open in Terminal
+
+## The commit box.
+commit-title-hint = Commit title
+commit-body-hint = Commit description
+commit-amend = Amend
+commit-none-to-amend = There is no commit to amend yet
+commit-busy = Committing
+commit-merge = Commit merge
+commit-merge-busy = Committing merge
+commit-empty = The commit would have no changes left.
+commit-no-identity = Git doesn't know who you are. Set a name and an email first.
+hindered-no-changes = There is nothing to discard
+hindered-no-title = Write a title first
+hindered-nothing-staged = Nothing is staged
+hindered-conflicts = Resolve the conflicts first
+
+## The operation in progress.
+operation-merge = Merge in progress
+operation-rebase = Rebase in progress
+operation-am = Applying patches
+operation-cherry-pick = Cherry-pick in progress
+operation-revert = Revert in progress
+operation-bisect = Bisect in progress
+operation-unmerged = Unresolved conflicts
+# @arg count: i64
+operation-in-conflict = { $count ->
+    [one] One file is in conflict
+   *[other] { $count } files are in conflict
+}
+operation-resolved = All conflicts resolved
+# @arg name: []u8
+operation-commit = Commit: “{ $name }”
+# @arg step: i64
+# @arg total: i64
+operation-step = Step { $step } of { $total }
+operation-skip-tip = Leave this commit out, and go on
+operation-none = Nothing is in progress any more.
+operation-conflicts = Files are in conflict. Resolve and stage them, then continue.
+operation-stopped = It stopped at this commit without a conflict. It may have nothing left to bring: skip it then.
+abort-merge-title = Abort merge?
+abort-merge-body = The files go back to how they were before the merge. All conflicts you have resolved are lost.
+abort-rebase-title = Abort rebase?
+abort-rebase-body = The branch goes back to where it was before the rebase. All conflicts you have resolved are lost.
+abort-cherry-pick-title = Abort cherry-pick?
+abort-cherry-pick-body = The files and the branch go back to how they were before the cherry-pick. All conflicts you have resolved are lost.
+abort-revert-title = Abort revert?
+abort-revert-body = The files and the branch go back to how they were before the revert. All conflicts you have resolved are lost.
+abort-am-title = Abort applying patches?
+abort-am-body = The branch goes back to where it was before the first patch, and the patches that are left aren't applied.
+abort-bisect-title = Reset bisect?
+abort-bisect-body = The bisect ends, and HEAD goes back to where it was when it began.
+abort-unmerged-title = Reset the conflicts?
+abort-unmerged-body = Files in conflict go back to the last commit, and everything staged is dropped with them: neither can be brought back. Changes that are only in your files stay.
+abort-stuck = Git couldn't undo it. It can be made to forget the operation: the files stay as they are now.
+abort-force = Force clear
+abort-busy = Going back
+
+## Discarding.
+discard-title = Discard changes
+discard-body = Discarded changes can't be brought back. Files Git doesn't have yet go to the trash.
+discard-body-windows = Discarded changes can't be brought back. Files Git doesn't have yet go to the Recycle Bin.
+# @arg count: i64
+# @arg total: i64
+discard-files = Files ({ $count }/{ $total })
+discard-busy = Discarding
+discard-hunk-title = Discard hunk
+# @arg path: []u8
+discard-hunk-body = Discard this hunk in { $path }? This can't be undone.
+discard-lines-title = Discard lines
+# @arg path: []u8
+discard-lines-body = Discard the picked lines in { $path }? This can't be undone.
+discard-changed = The file has changed since. Look at the diff again first.
+# @arg path: []u8
+discard-in-the-way = Something else is where { $path } goes, so that file was left. The others are discarded.
+# @arg path: []u8
+discard-not-thrown = { $path } couldn't be moved to the trash, so nothing after it was discarded.
 
 ## Diff.
 diff-none = Select a file to view diff.
@@ -261,6 +400,12 @@ diff-renamed = Renamed: { $old } → { $new }
 # @arg old: []u8
 # @arg new: []u8
 diff-mode = Mode: { $old } → { $new }
+diff-stage-lines = Stage lines
+diff-unstage-lines = Unstage lines
+diff-discard-lines = Discard lines
+diff-no-patch = This file can't be staged by hunk
+diff-no-patch-blanks = The diff leaves whitespace out. Turn Ignore whitespace off first.
+patch-no-match = The file has changed since this diff was read, so nothing was done. The diff is read again.
 diff-nothing = No textual changes
 diff-binary = Binary file not shown
 diff-lfs-title = Kept in Git LFS

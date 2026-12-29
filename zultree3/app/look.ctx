@@ -10,6 +10,7 @@
 //   add_cut_text        a line that ends in dots where it doesn't fit, whole in its tooltip
 //   begin_lines         a plain list of `count` rows, for a panel
 //   write_tip           words and their keys, `Fetch (Ctrl+Shift+F)`
+//   write_hindered_tip  the same, and why it can't be used under them
 
 use std::{list, math as libm}
 
@@ -211,6 +212,14 @@ namespace zultree3 {
             let lang = ui.lang
             ui::write_fmt{ &ui, text = @fmt("{} ({})", words, ui::write_shortcut{ lang, shortcut = keys, _ }) }
         }
+        return ui::take_text{ &ui }
+    }
+
+    // `why` empty: it can.
+    fn write_hindered_tip { mut ui: ui::Ui, words: []u8, keys: ui::Shortcut, why: []u8 } -> []u8 from ui {
+        let tip = write_tip{ &ui, words, keys }
+        if why.len == 0 { return tip }
+        ui::write_fmt{ &ui, text = @fmt("{}\n{}", tip, why) }
         return ui::take_text{ &ui }
     }
 }

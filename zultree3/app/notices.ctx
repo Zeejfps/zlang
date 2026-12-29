@@ -3,8 +3,8 @@
 // to what helps.
 //
 //   say_done, say_failed       adds one
-//   take_reports               the actions that have ended, as Work tells of them; a later step says
-//                              how an action of its own ended in describe_end
+//   take_reports               the actions that have ended, as Work tells of them; outcomes.ctx has the
+//                              words
 //   show_notices
 
 use std::{heap, list}
@@ -41,11 +41,12 @@ namespace zultree3 {
         return out
     }
 
-    fn say_done { mut app: App, repo: u64, title: []u8 } {
+    // `words`: what git or a hook said all the same, empty for nothing.
+    fn say_done { mut app: App, repo: u64, title: []u8, words: []u8 } {
         let heap = app.heap
         // The same again takes the place of the one before.
         let name = get_repo_name{ app, repo }
-        add_notice{ &app, notice = Notice{ id = 0, failed = false, title = write_title{ heap, name, title }, line = git::make_text{ heap }, words = git::make_text{ heap }, repo, help = Help::none, help_text = git::make_text{ heap }, until = app.time + NOTICE_TIME } }
+        add_notice{ &app, notice = Notice{ id = 0, failed = false, title = write_title{ heap, name, title }, line = git::make_text{ heap }, words = make_text_of{ heap, text = git::trim{ text = words } }, repo, help = Help::none, help_text = git::make_text{ heap }, until = app.time + NOTICE_TIME } }
     }
 
     // `line` says what is the matter, `words` are git's, of which the details show all.
@@ -141,118 +142,40 @@ namespace zultree3 {
         while true {
             let mut report = work::take_report{ work = &app.work } ifnull { break }
             any = true
+            let mut text = git::make_text{ heap = app.heap }
+            let end = describe_outcome{ lang = app.lang, report = &report, &text }
+            // The files that were on their way are there, or are put back.
+            settle_changes{ &app, report = &report, end }
             // A dialog that waits for it says itself how it went.
-            if not take_dialog_report{ &app, report = &report } { describe_end{ &app, report = &report } }
+            if not take_dialog_report{ &app, report = &report, end } { say_end{ &app, report = &report, end } }
+            list::free{ list = &text }
             work::free_report{ &report }
         }
         if any { note_change{ &app } }
         return any
     }
 
-    fn describe_end { mut app: App, report: *work::Report } {
-        let lang = app.lang
-        let repo = report.repo
-        if report.outcome is failed{ fault } {
-            say_fault{ &app, repo, title = get_failed_title{ lang, action = report.action }, fault, words = list::items{ list = report.words }, lock = list::items{ list = report.lock } }
+    fn drop_failed { mut app: App, repo: u64, title: []u8 } {
+        let mut whole = write_title{ heap = app.heap, name = get_repo_name{ app, repo }, title }
+        defer list::free{ list = &whole }
+        for n at i in list::items{ list = app.notices.all } {
+            if not n.failed or n.repo != repo or not work::is_same_text{ a = n.title, b = whole } { continue }
+            drop_notice{ &app, at = i }
             return
         }
-        let mut done = ""
-        let mut wrong = ""
-        match report.action {
-            init{ path } => { list_folder{ &app, path, under = 0 } }
-            fetch => { done = tr::done_fetch{ lang } }
-            pull => {
-                if report.outcome is pulled{ how } {
-                    match how {
-                        merged{ how = merged } => {
-                            match merged {
-                                done => { done = tr::done_pull{ lang } }
-                                up_to_date | nothing => { done = tr::done_pull_nothing{ lang } }
-                                conflicts | stopped => { wrong = tr::pull_conflicts{ lang } }
-                                stash_conflicts => { wrong = tr::pull_stash_conflicts{ lang } }
-                                would_overwrite => { wrong = tr::pull_would_overwrite{ lang } }
-                                busy => { wrong = tr::pull_busy{ lang } }
-                                not_fast_forward | needs_parent => { wrong = tr::pull_diverged{ lang } }
-                            }
-                        }
-                        diverged => { wrong = tr::pull_diverged{ lang } }
-                        no_upstream => { wrong = tr::hindered_no_upstream{ lang } }
-                        gone => { wrong = tr::pull_gone{ lang } }
-                        detached => { wrong = tr::hindered_detached{ lang } }
-                    }
-                }
-            }
-            push => {
-                if report.outcome is pushed{ how } {
-                    match how {
-                        done => { done = tr::done_push{ lang } }
-                        up_to_date => { done = tr::done_push_nothing{ lang } }
-                        moved => { wrong = tr::push_moved{ lang } }
-                        refused => { wrong = tr::push_refused{ lang } }
-                        no_upstream => { wrong = tr::hindered_no_upstream{ lang } }
-                    }
-                }
-            }
-            remove_lock{ path } => {
-                if report.outcome is lock_removed{ how } {
-                    match how {
-                        done | gone => { done = tr::done_lock{ lang } }
-                        not_a_lock => { wrong = tr::lock_not_one{ lang } }
-                        held => { wrong = tr::lock_held{ lang } }
-                        git_runs => {
-                            say_failed{ &app, repo, title = tr::failed_lock{ lang }, line = tr::lock_git_runs{ lang }, words = "", help = Help::remove_lock_sure, help_text = path }
-                            return
-                        }
-                    }
-                }
-            }
-            else => {}
-        }
-        if wrong.len > 0 {
-            say_failed{ &app, repo, title = get_failed_title{ lang, action = report.action }, line = wrong, words = list::items{ list = report.words }, help = Help::none, help_text = "" }
-        } else if done.len > 0 {
-            say_done{ &app, repo, title = done }
-        }
     }
 
-    fn get_failed_title { lang: l10n::Lang, action: work::Action } -> []u8 {
-        return match action {
-            fetch => tr::failed_fetch{ lang }, pull => tr::failed_pull{ lang }, push => tr::failed_push{ lang }, init => tr::failed_init{ lang }, remove_lock => tr::failed_lock{ lang },
-            else => tr::failed_other{ lang },
+    fn say_end { mut app: App, report: *work::Report, end: End } {
+        let words = list::items{ list = report.words }
+        // That it failed before is over.
+        if is_well{ end } { drop_failed{ &app, repo = report.repo, title = get_failed_title{ lang = app.lang, action = report.action } } }
+        match end {
+            // What a commit's hooks said is there to read though it was made.
+            done{ text } => { say_done{ &app, repo = report.repo, title = text, words = if report.action is commit { words } else { "" } } }
+            wrong{ line, help, help_text } => { say_failed{ &app, repo = report.repo, title = get_failed_title{ lang = app.lang, action = report.action }, line, words, help, help_text } }
+            quiet | stopped => {}
         }
-    }
-
-    // A fault in words of its own where it is a common one. One the user asked for isn't said.
-    fn say_fault { mut app: App, repo: u64, title: []u8, fault: work::Fault, words: []u8, lock: []u8 } {
-        if fault is stopped { return }
-        let help = match fault { locked => if lock.len > 0 { Help::remove_lock } else { Help::none }, needs_sign_in => if repo != 0 { Help::open_terminal } else { Help::none }, else => Help::none }
-        say_failed{ &app, repo, title, line = get_fault_line{ lang = app.lang, fault, words }, words, help, help_text = lock }
-    }
-
-    // What the fault is, in a line or two; git's own first line for those that have no words of their
-    // own.
-    fn get_fault_line { lang: l10n::Lang, fault: work::Fault, words: []u8 } -> []u8 from words {
-        return match fault {
-            locked => tr::fault_locked{ lang },
-            no_git => tr::fault_no_git{ lang },
-            bad_name => tr::fault_bad_name{ lang },
-            needs_sign_in{ why } => match why {
-                no_password => tr::fault_no_password{ lang }, refused => tr::fault_refused{ lang }, key => tr::fault_key{ lang }, host => tr::fault_host{ lang },
-            },
-            git_failed | other | stopped => find_said{ words },
-        }
-    }
-
-    // The line of git's that says what is wrong: the first that begins `fatal:` or `error:`, without
-    // that; or the first there is.
-    fn find_said { words: []u8 } -> []u8 from words {
-        let mut at: usize = 0
-        while at < words.len {
-            let line = git::get_first_line{ text = words[at..] }
-            for prefix in ["fatal: ", "error: "] { if git::starts_with{ text = line, prefix } { return git::trim{ text = line[prefix.len..] } } }
-            at = at + line.len + 1
-        }
-        return git::get_first_line{ text = git::trim{ text = words } }
+        if report.action is init{ path } { if is_well{ end } { list_folder{ &app, path, under = 0 } } }
     }
 
     // ---- the stack, recorded last in the window's own tree, so that it is over the panels, takes

@@ -1,0 +1,366 @@
+// What is done in Changes, and what it leaves: the files of a side moved to the other, the selection
+// gone on to the next file, what the diff shows with it, and the commit.
+//
+//   follow_changes          the repo's lists as they are now; before anything looks at them
+//   move_files, move_all    staged, or taken back
+//   note_part_moved         some lines of a file were (diff_acts.ctx)
+//   ask_commit              commits, once what is being staged is
+//   settle_changes          an action has ended
+
+use std::{heap, list}
+
+namespace zultree3 {
+    const SEAT_AMEND: u64 = 8
+
+    // What Changes keeps of a repo. `side`: the one the selection is on. `next`: the file to go to once
+    // the lists are made without those that are leaving, on the side `next_side`.
+    // `chosen` are the places of the files selected, as of `chosen_of`.
+    struct ChangesPane {
+        lists: ChangeLists,
+        side: usize = UNSTAGED, picked: [2]u32 = [0, 0],
+        next: git::Text, next_side: usize = UNSTAGED, goes_on: bool = false,
+        chosen: list::List(u32, heap::Heap), chosen_of: ChosenOf = ChosenOf{ .. },
+        menu_on: bool = false,              // the menu is of files, and not of the room below them
+        menu_path: git::Text,               // the file or the folder it was opened on
+        y: [2]i32 = [0, 0],
+        words: CommitWords,
+        wants_amend: bool = false,          // the last commit's message is still being read
+        asked: bool = false,                // Commit was pressed, and files are still on their way
+        committing: u64 = 0, sent: u64 = 0, // the commit's ticket, and the words' hash as they were sent
+        // The operation as it was when the commit ended: until it is read again it is of no use.
+        old_operation: u64 = 0,
+    }
+
+    struct ChosenOf { version: u64 = 0, select: u32 = 0, folds: u32 = 0, side: usize = 2 }
+
+    fn make_changes_pane { heap: *mut heap::Heap } -> ChangesPane {
+        return ChangesPane{ lists = make_change_lists{ heap }, next = git::make_text{ heap }, chosen = list::new(u32){ realloc = heap::alloc, heap }, menu_path = git::make_text{ heap }, words = make_commit_words{ heap }, .. }
+    }
+
+    fn free_changes_pane { mut pane: ChangesPane } {
+        free_change_lists{ lists = &pane.lists }
+        list::free{ list = &pane.next }
+        list::free{ list = &pane.chosen }
+        list::free{ list = &pane.menu_path }
+        free_commit_words{ words = &pane.words }
+    }
+
+    // ---- following git
+
+    // Whether the version is of what is being read again.
+    fn is_again(T) { seen: work::Seen(T) } -> bool { return match seen { never => true, ready{ again } => again, failed{ again } => again } }
+
+    fn get_seen_version(T) { seen: work::Seen(T) } -> u64 { return match seen { never => 0, ready{ version } => version, failed{ version } => version } }
+
+    fn get_seen_at { app: App, repo: u64 } -> SeenAt {
+        let status = work::get_status{ work = app.work, repo }
+        let mut out = SeenAt{ status = get_seen_version{ seen = status }, status_again = is_again{ seen = status }, .. }
+        if let asked = find_asked{ work = app.work, seat = make_seat{ tab = TAB_CHANGES, which = SEAT_AMEND } } {
+            if asked.repo != repo { return out }
+            let amend = work::see{ part = &asked.part }
+            out.amend = get_seen_version{ seen = amend }
+            out.amend_again = is_again{ seen = amend }
+        }
+        return out
+    }
+
+    fn get_head_commit { head: git::Head } -> ?git::Oid { return match head { branch{ commit } | detached{ commit } => commit, unborn => null } }
+
+    // The repo's operation, once it is known and isn't one that has just been committed.
+    fn see_operation { app: App, view: *mut View } -> ?*work::Ongoing from app {
+        let seen = work::get_operation{ work = app.work, repo = view.repo }
+        if view.changes.old_operation != 0 {
+            if get_seen_version{ seen } == view.changes.old_operation and is_again{ seen } { return null }
+            view.changes.old_operation = 0
+        }
+        return see_data(work::Ongoing){ seen }
+    }
+
+    // Makes the lists and the commit box go by what is known now. False while no status is.
+    fn follow_changes { mut app: App, view: *mut View } -> bool {
+        let pane = &view.changes
+        let status = see_data(git::Status){ seen = work::get_status{ work = app.work, repo = view.repo } } ifnull { return false }
+        let head = get_head_commit{ head = status.head }
+        let operation = see_operation{ app, view }
+        if let o = operation {
+            let merge: ?[]u8 = if let m = o.message { git::view{ text = o.operation.text, span = m } } else { null }
+            // While the commit runs HEAD goes on to it, and the words are still that one's.
+            if pane.committing == 0 { _ = follow_commit_mode{ words = &pane.words, merge, other = not (o.operation.doing is nothing or o.operation.doing is merge), head } iferr err{ error } {
+                note_trouble{ &app, error }
+                false
+            } }
+        }
+        let amend = follow_amend{ &app, view, head }
+        let known = see_data(git::Status){ seen = work::get_status{ work = app.work, repo = view.repo } } ifnull { return false }
+        let fresh = follow_lists{ lists = &pane.lists, status = known, amend, head, seen = get_seen_at{ app, repo = view.repo }, tree = app.store.settings.tree } iferr err{ error } {
+            note_trouble{ &app, error }
+            false
+        }
+        if fresh { settle_picks{ &app, view } }
+        keep_words{ store = &app.store, repo = view.repo, words = &pane.words } iferr {}
+        return true
+    }
+
+    // The last commit's files while it is amended; its message goes into the box when it has come.
+    fn follow_amend { mut app: App, view: *mut View, head: ?git::Oid } -> ?git::Amend from app and view {
+        let pane = &view.changes
+        let seat = make_seat{ tab = TAB_CHANGES, which = SEAT_AMEND }
+        if view.repo != app.store.active { return null }
+        if not pane.wants_amend and not (pane.words.mode is amend) {
+            work::leave{ work = &app.work, seat }
+            return null
+        }
+        let seen = work::ask{ work = &app.work, seat, repo = view.repo, ask = work::Ask::amend }
+        if pane.wants_amend and not is_again{ seen } {
+            pane.wants_amend = false
+            if seen is failed{ why } { say_failed{ &app, repo = view.repo, title = tr::failed_amend{ lang = app.lang }, line = find_said{ words = list::items{ list = why.words } }, words = list::items{ list = why.words }, help = Help::none, help_text = "" } }
+            if seen is ready{ data } {
+                if data.* is amend{ amend } { if let of = head { begin_amend{ words = &pane.words, message = git::view{ text = amend.text, span = amend.message }, of } iferr err{ error } { note_trouble{ &app, error } } } }
+            }
+        }
+        if not (pane.words.mode is amend) { return null }
+        let asked = find_asked{ work = app.work, seat } ifnull { return null }
+        if not asked.part.head.has { return null }
+        return if asked.part.data is amend{ amend } { amend } else { null }
+    }
+
+    // The lists are others: what is selected is by its path, and the file the diff shows is that of the
+    // same path, or none, or the next where its own have left for the other side.
+    fn settle_picks { mut app: App, view: *mut View } {
+        let pane = &view.changes
+        for k in 0..2 { _ = diffview::make_change_rows{ tree = &pane.lists.sides[k].tree, from = get_change_rows_from{ lists = pane.lists, side = k }, files = list::items{ list = pane.lists.sides[k].files } } iferr { false } }
+        if pane.goes_on {
+            pane.goes_on = false
+            let side = pane.next_side
+            for &s in pane.lists.sides { ui::clear_row_selection{ select = &s.tree.select } }
+            let at = find_listed{ lists = pane.lists, side, path = list::items{ list = pane.next } }
+            if let i = at { select_file{ pane, side, file = @as(u32, i) } }
+            if view.on_change { set_file{ pick = &view.change, file = if let i = at { to_picked{ file = list::items{ list = pane.lists.sides[side].whole }[i] } } else { null } } }
+            note_change{ &app }
+            return
+        }
+        let shown = view.change.file ifnull { return }
+        let side = get_side{ source = shown.source }
+        let at = find_listed{ lists = pane.lists, side, path = shown.path }
+        set_file{ pick = &view.change, file = if let i = at { to_picked{ file = list::items{ list = pane.lists.sides[side].whole }[i] } } else { null } }
+    }
+
+    fn to_picked { file: ListedFile } -> PickedFile from file { return PickedFile{ source = file.source, path = file.path, from = file.from } }
+
+    fn select_file { pane: *mut ChangesPane, side: usize, file: u32 } {
+        let tree = &pane.lists.sides[side].tree
+        if let row = diffview::find_file_row{ tree = tree.*, file } { ui::select_row{ select = &tree.select, keys = list::items{ list = tree.keys }, at = row } }
+        pane.side = side
+    }
+
+    // ---- what is selected
+
+    // The places of the files selected, on the side the selection is on.
+    fn get_chosen { pane: *mut ChangesPane } -> []u32 from pane {
+        let s = &pane.lists.sides[pane.side]
+        let of = ChosenOf{ version = pane.lists.version, select = s.tree.select.version, folds = s.tree.folds_version, side = pane.side }
+        if pane.chosen_of != of {
+            pane.chosen_of = of
+            diffview::list_chosen_files{ tree = s.tree, files = list::items{ list = s.files }, into = &pane.chosen } iferr { list::clear{ list = &pane.chosen } }
+        }
+        return list::items{ list = pane.chosen }
+    }
+
+    // How many of the files selected on `side` can be moved or discarded: those in conflict are to be
+    // resolved first.
+    fn count_movable { pane: *mut ChangesPane, side: usize } -> usize {
+        if pane.side != side { return 0 }
+        let mut n: usize = 0
+        for i in get_chosen{ pane } { if list::items{ list = pane.lists.sides[side].whole }[i].status != diffview::FileStatus::conflicted { n = n + 1 } }
+        return n
+    }
+
+    fn count_all_movable { lists: ChangeLists, side: usize } -> usize { return lists.sides[side].whole.len - (if side == UNSTAGED { @min(lists.conflicts, lists.sides[side].whole.len) } else { 0 }) }
+
+    fn has_unstaged { app: App, repo: u64 } -> bool {
+        for v in list::items{ list = app.views.all } { if v.repo == repo and v.changes.lists.version > 0 { return count_all_movable{ lists = v.changes.lists, side = UNSTAGED } > 0 } }
+        let status = see_data(git::Status){ seen = work::get_status{ work = app.work, repo } } ifnull { return false }
+        return status.unstaged.len > 0
+    }
+
+    // ---- moving
+
+    // The ticket of an action, null where it couldn't even be asked for.
+    fn ask_action { mut app: App, repo: u64, action: work::Action } -> ?u64 {
+        return work::act{ work = &app.work, repo, action } iferr err{ error } {
+            note_trouble{ &app, error }
+            null
+        }
+    }
+
+    // A renamed file is two for git, its path and the one before.
+    fn collect_paths { files: []ListedFile, which: []u32, of_commit: ?bool, mut into: list::List([]u8, heap::Heap) } -> ! {
+        for i in which {
+            let f = files[i]
+            if f.status == diffview::FileStatus::conflicted { continue }
+            if let wanted = of_commit { if (f.source is commit) != wanted { continue } }
+            try list::push{ list = &into, item = f.path }
+            if f.status == diffview::FileStatus::renamed { if let from = f.from { try list::push{ list = &into, item = from } } }
+        }
+    }
+
+    fn move_files { mut app: App, view: *mut View, side: usize, which: []u32 } {
+        move_listed{ &app, view, side, which } iferr err{ error } { note_trouble{ &app, error } }
+        note_change{ &app }
+    }
+
+    fn move_listed { mut app: App, view: *mut View, side: usize, which: []u32 } -> ! {
+        let pane = &view.changes
+        let files: []ListedFile = list::items{ list = pane.lists.sides[side].whole }
+        try leave_files{ pane, side, which }
+        let kind = if side == UNSTAGED { MoveKind::stage } else { MoveKind::unstage }
+        // What only the commit that is amended has goes back to what the commit before it had.
+        for of_commit in [false, true] {
+            let mut paths = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+            defer list::free{ list = &paths }
+            try collect_paths{ files, which, of_commit, into = &paths }
+            if paths.len == 0 { continue }
+            let own = list::items{ list = paths }
+            let action = if side == UNSTAGED { work::Action::stage{ paths = own } } else { work::Action::unstage{ paths = own, base = if of_commit { git::Base::parent } else { git::Base::head } } }
+            let ticket = ask_action{ &app, repo = view.repo, action } ifnull { continue }
+            try add_move{ lists = &pane.lists, ticket, kind, paths = own }
+        }
+    }
+
+    fn move_all { mut app: App, view: *mut View, side: usize } {
+        let mut all = list::new(u32){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &all }
+        for i in 0..view.changes.lists.sides[side].whole.len { list::push{ list = &all, item = @as(u32, i) } iferr { return } }
+        move_files{ &app, view, side, which = list::items{ list = all } }
+    }
+
+    // The files are about to leave the side: the one to go to then is looked for while they show.
+    fn leave_files { pane: *mut ChangesPane, side: usize, which: []u32 } -> ! {
+        let next = try find_next_file{ lists = pane.lists, side, moving = which }
+        list::clear{ list = &pane.next }
+        if let i = next { _ = try git::add_text{ text = &pane.next, bytes = list::items{ list = pane.lists.sides[side].whole }[i].path } }
+        pane.next_side = side
+        pane.goes_on = true
+    }
+
+    // Lines of the file were moved by the action `ticket`; `all`: there are none left, and it is as when
+    // the file itself is.
+    fn note_part_moved { mut app: App, view: *mut View, ticket: u64, path: []u8, side: usize, all: bool } {
+        let pane = &view.changes
+        let at = find_listed{ lists = pane.lists, side, path } ifnull { return }
+        let f = list::items{ list = pane.lists.sides[side].whole }[at]
+        if all { leave_files{ pane, side, which = [@as(u32, at)] } iferr {} }
+        let kind = if all { if side == UNSTAGED { MoveKind::stage } else { MoveKind::unstage } } else if side == UNSTAGED { MoveKind::stage_part } else { MoveKind::unstage_part }
+        add_move{ lists = &pane.lists, ticket, kind, paths = [f.path] } iferr err{ error } { note_trouble{ &app, error } }
+        note_change{ &app }
+    }
+
+    // The files are as they were before they were changed.
+    fn note_discarded { view: *mut View, ticket: u64, paths: [][]u8 } {
+        let pane = &view.changes
+        let mut which = list::new(u32){ realloc = heap::alloc, heap = pane.lists.heap }
+        defer list::free{ list = &which }
+        for path in paths { if let at = find_listed{ lists = pane.lists, side = UNSTAGED, path } { list::push{ list = &which, item = @as(u32, at) } iferr { return } } }
+        // Where the diff shows another file than those, it stays with it.
+        let mut shown = false
+        if let f = view.change.file { if get_side{ source = f.source } == UNSTAGED { for p in paths { if p == f.path { shown = true } } } }
+        if shown or view.change.file == null { leave_files{ pane, side = UNSTAGED, which = list::items{ list = which } } iferr {} }
+        add_move{ lists = &pane.lists, ticket, kind = MoveKind::discard, paths } iferr {}
+    }
+
+    // ---- committing
+
+    fn get_commit_hindrance { view: *mut View } -> CommitHindrance {
+        let pane = &view.changes
+        return find_commit_hindrance{ words = pane.words, conflicts = pane.lists.conflicts, staged = pane.lists.sides[STAGED].whole.len, busy = pane.asked or pane.committing != 0 or pane.wants_amend }
+    }
+
+    fn ask_commit { mut app: App, view: *mut View } {
+        if get_commit_hindrance{ view } != CommitHindrance::none { return }
+        view.changes.asked = true
+        start_commit{ &app, view }
+    }
+
+    // What is shown as staged is committed, so not before all of it is.
+    fn start_commit { mut app: App, view: *mut View } {
+        let pane = &view.changes
+        if not pane.asked or has_open_moves{ lists = pane.lists } { return }
+        pane.asked = false
+        note_change{ &app }
+        let mut text = git::make_text{ heap = app.heap }
+        defer list::free{ list = &text }
+        write_message{ words = pane.words, into = &text } iferr err{ error } {
+            note_trouble{ &app, error }
+            return
+        }
+        pane.sent = hash_words{ words = pane.words }
+        pane.committing = ask_action{ &app, repo = view.repo, action = work::Action::commit{ message = list::items{ list = text }, options = git::CommitOptions{ amend = pane.words.mode is amend, .. } } } ifnull 0
+    }
+
+    fn hash_words { words: CommitWords } -> u64 { return @hash(list::items{ list = words.title }) ^ (@hash(ui::get_edit_text{ edit = words.body }) *% 1099511628211) }
+
+    fn end_commit { mut app: App, view: *mut View, done: bool } {
+        let pane = &view.changes
+        pane.committing = 0
+        if not done { return }
+        pane.old_operation = get_seen_version{ seen = work::get_operation{ work = app.work, repo = view.repo } }
+        // What was typed while it ran is kept.
+        let same = pane.sent == hash_words{ words = pane.words }
+        if same {
+            if pane.words.mode is own { set_words{ words = &pane.words, text = "" } iferr {} } else { end_borrowed{ words = &pane.words } iferr {} }
+        } else {
+            pane.words.mode = BoxMode::own
+        }
+        list::clear{ list = &pane.words.aside }
+        add_move{ lists = &pane.lists, ticket = COMMITTED, kind = MoveKind::commit, paths = [] } iferr { return }
+        end_move{ lists = &pane.lists, ticket = COMMITTED, done = true, seen = get_seen_at{ app, repo = view.repo } }
+    }
+
+    // No action's ticket.
+    const COMMITTED: u64 = 0xFFFFFFFFFFFFFFFF
+
+    // ---- an action has ended
+
+    fn settle_changes { mut app: App, report: *work::Report, end: End } {
+        let done = is_well{ end }
+        settle_diffs{ &app, ticket = report.ticket, done }
+        for view in list::items{ list = app.views.all } {
+            if view.repo != report.repo { continue }
+            let pane = &view.changes
+            if done { if report.action is discard{ paths } { note_discarded{ view, ticket = report.ticket, paths } } }
+            if done { if app.dialog.kind is discard_part{ all } { if all and app.dialog.ticket == report.ticket { note_discarded{ view, ticket = report.ticket, paths = [list::items{ list = app.dialog.text }] } } } }
+            end_move{ lists = &pane.lists, ticket = report.ticket, done, seen = get_seen_at{ app, repo = view.repo } }
+            if pane.committing == report.ticket and report.ticket != 0 { end_commit{ &app, view, done } }
+            // Not without what couldn't be staged.
+            if not done and (report.action is stage | unstage | apply_patch) { pane.asked = false }
+            start_commit{ &app, view }
+        }
+    }
+
+    // ---- by command
+
+    fn change_by_command { mut app: App, command: Command, repo: u64 } {
+        let view = find_view{ &app, repo } ifnull { return }
+        if not follow_changes{ &app, view } { return }
+        let pane = &view.changes
+        match command {
+            move_files => { if count_movable{ pane, side = pane.side } > 0 { move_files{ &app, view, side = pane.side, which = get_chosen{ pane } } } }
+            discard_files => { if count_movable{ pane, side = UNSTAGED } > 0 { open_discard{ &app, view, which = get_chosen{ pane } } } }
+            discard_all => { open_discard{ &app, view, which = [] } }
+            view_file => { view_chosen{ &app, view } }
+            commit => { ask_commit{ &app, view } }
+            else => {}
+        }
+    }
+
+    // Goes to the diff of the file the selection's cursor is on, with the keys.
+    fn view_chosen { mut app: App, view: *mut View } {
+        let chosen = get_chosen{ pane = &view.changes }
+        if chosen.len == 0 { return }
+        let side = &view.changes.lists.sides[view.changes.side]
+        let mut file = chosen[0]
+        if let c = side.tree.select.cursor { for i in chosen { if diffview::make_file_key{ file = list::items{ list = side.files }[i] } == c.key { file = i } } }
+        pick_change{ &app, view, file = to_picked{ file = list::items{ list = side.whole }[file] } }
+        show_panel{ tabs = &app.tabs, tab = TAB_DIFF }
+    }
+}

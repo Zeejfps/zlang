@@ -68,15 +68,15 @@ namespace diffview {
     // of long ones; how often the rows were made (`made`) and for what; the layout, in pixels: a
     // line's height, the text's in it, a header's, all the rows', the widest line, how far one
     // character of plain ASCII goes (0 in a font where they differ); where it was scrolled to and how
-    // much showed in the last frame; the row to go to in the next; each side's selection and the side
-    // used last.
+    // much showed in the last frame; the row to go to in the next; the line that is to stay where it
+    // was, of a diff read again (refresh.ctx); each side's selection and the side used last.
     struct DiffView {
         rows: list::List(ViewRow, heap::Heap), hunks: list::List(RowRange, heap::Heap),
         plain: [2]list::List(u8, heap::Heap), started: [2]bool = [false, false],
         breaks: list::List(u32, heap::Heap), marks: list::List(LineMark, heap::Heap),
         made: u32 = 0, shape: DiffShape = DiffShape{ .. }, doc_shape: u32 = 0, laid: LaidFor = LaidFor{ .. }, layouts: u32 = 0,
         line_h: i32 = 1, text_h: i32 = 1, header_h: i32 = 1, total: i32 = 0, widest: i32 = 0, advance: f32 = 0.0,
-        y: i32 = 0, view_h: i32 = 0, go_to: ?u32 = null,
+        y: i32 = 0, view_h: i32 = 0, go_to: ?u32 = null, keep: ?KeptPlace = null,
         select: [2]ui::TextSelection = [ui::TextSelection{ .. }, ui::TextSelection{ .. }], side: u32 = 1,
     }
 
@@ -133,7 +133,9 @@ namespace diffview {
         let want = LaidFor{ made = doc.view.made, width, font, size, row_room = ui::to_pixels{ ui, length = LINE_ROOM } }
         if same_rows and doc.view.laid == want { return null }
         let first = doc.view.made == 0
-        let top = note_top{ doc }
+        let place = doc.view.keep
+        doc.view.keep = null
+        let top = if place == null { note_top{ doc } } else { null }
         if not same_rows {
             make_rows{ &doc, shape } iferr { ui::report_drop{ &ui, kind = ui::ProblemKind::lines_full } }
             doc.view.made = doc.view.made + 1
@@ -152,6 +154,7 @@ namespace diffview {
         doc.view.laid = LaidFor{ made = doc.view.made, width, font, size, row_room = want.row_room }
         doc.view.layouts = doc.view.layouts + 1
         if first { return null }
+        if let p = place { return find_place_y{ doc, place = p } }
         let t = top ifnull { return null }
         let row = find_line_row{ doc, line = t.line } ifnull { return null }
         return list::items{ list = doc.view.rows }[row].y - t.offset

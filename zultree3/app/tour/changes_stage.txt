@@ -1,0 +1,72 @@
+# Unstaged is 0 new 1 one.txt 2 two.txt 3 a.txt 4 b.txt 5 gone.txt, staged 0 moved.txt.
+frames 4
+key digit_4 alt
+frames 4
+value "unstaged/title" 5
+value "staged/title" 1
+# A hunk of a.txt: it is on both sides, and the diff goes on with those that are left.
+click "unstaged/files/#3"
+frames 4
+text "diff file" "a.txt"
+move 1200 560
+frames 2
+shot {shot}-hunk.png
+click "Stage"
+frames 1
+value "staged/title" 2
+value "unstaged/title" 5
+frames 5
+text "diff file" "a.txt"
+# The new line 20 alone, picked by its number.
+move 1050 621
+frames 1
+down
+frames 1
+up
+frames 2
+shot {shot}-lines.png
+click "Stage lines"
+frames 5
+# The first hunk taken back.
+click "staged/files/#0"
+frames 4
+move 1200 560
+frames 2
+click "Unstage"
+frames 5
+value "staged/title" 2
+value "unstaged/title" 5
+# A folder with what is in it, in the frame after the key, and the next file is gone on to.
+click "unstaged/files/#0"
+frames 2
+key enter
+frames 2
+value "unstaged/title" 3
+value "staged/title" 4
+expect "unstaged/files/#0" selected
+frames 4
+text "diff file" "a.txt"
+# Two at once, with Shift.
+click "unstaged/files/#1"
+hold shift
+click "unstaged/files/#2"
+hold
+click "stage selected"
+frames 4
+value "unstaged/title" 1
+expect "stage selected" enabled
+# Three taken back, one of them a renamed file, which is two again.
+click "staged/files/#2"
+hold ctrl
+click "staged/files/#5"
+click "staged/files/#6"
+hold
+frames 1
+key enter
+frames 2
+value "staged/title" 3
+value "unstaged/title" 5
+frames 4
+value "staged/title" 3
+value "unstaged/title" 5
+shot {shot}-end.png

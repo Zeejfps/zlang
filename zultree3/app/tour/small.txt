@@ -8,3 +8,8 @@ frames 3
 click "menu repo"
 frames 3
 shot {shot}-menu.png
+key escape
+frames 2
+key digit_4 alt
+frames 4
+shot {shot}-changes.png

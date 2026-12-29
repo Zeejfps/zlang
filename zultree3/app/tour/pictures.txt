@@ -49,7 +49,27 @@ shot {shot}-atlas.png
 click "repos/#3"
 frames 3
 key digit_4 alt
-frames 3
-click "changes/#1"
+frames 5
+click "unstaged/files/#1"
 frames 4
 shot {shot}-orchard.png
+# Changes: a file and its hunk, the menu, what is asked before discarding, and an amend.
+click "repos/#1"
+frames 4
+click "unstaged/files/#3"
+frames 4
+shot {shot}-changes.png
+click "unstaged/discard selected"
+frames 3
+shot {shot}-discard.png
+key escape
+frames 3
+click "commit title"
+type "Leave more water under the keel"
+frames 2
+shot {shot}-commit.png
+click "repos/#3"
+frames 4
+click "abort"
+frames 3
+shot {shot}-abort.png

@@ -1,87 +1,66 @@
-// The row of Fetch, Pull and Push at the top of the Branches tab, for the active repo. The commands
-// are the table's (commands.ctx).
+// Fetch, Pull and Push at the right of the Branches tab's head, for the active repo: icons, with the
+// commits there are to pull and to push beside theirs. The commands are the table's (commands.ctx).
 //
-// A button is as wide with its count as without: the count has its room inside it, so nothing moves
-// when one comes or goes. Where there is no room for all three so, the words go, and the counts stay
-// beside the icons.
+// An icon has room beside it for a count of two digits, whether there is one or not, so none moves
+// when a count comes or goes. That is little enough to be the space between two icons, and what the
+// branch's name before them does without.
 
 namespace zultree3 {
     const SYNC: [3]Command = [Command::fetch, Command::pull, Command::push]
-    const SYNC_PAD: f32 = 7.0
-    const SYNC_GAP: f32 = 5.0
+    const SYNC_GAP: f32 = 2.0
+    const COUNT_ROOM: f32 = 7.0
 
-    // `room` is the panel's width in pixels.
-    fn show_sync_bar { mut ui: ui::Ui, mut app: App, room: i32 } {
-        let t = ui.theme
+    fn get_sync_side { theme: ui::Theme } -> f32 { return theme.control_height - 4.0 }
+
+    fn get_sync_slot { theme: ui::Theme, command: Command } -> f32 { return get_sync_side{ theme } + (if command == Command::fetch { 0.0 } else { COUNT_ROOM }) }
+
+    // How wide all of them are.
+    fn get_sync_width { theme: ui::Theme } -> f32 {
+        let mut width = -SYNC_GAP
+        for command in SYNC { width = width + get_sync_slot{ theme, command } + SYNC_GAP }
+        return width
+    }
+
+    fn show_sync_bar { mut ui: ui::Ui, mut app: App } {
         let mut ahead: u32 = 0
         let mut behind: u32 = 0
         if let f = get_facts{ app, repo = 0 } {
             ahead = f.ahead
             behind = f.behind
         }
-        // What each needs with its word, in pixels.
-        let size = ui::to_font_size{ ui, size = get_small{ theme = t } }
-        let pad = ui::to_pixels{ ui, length = SYNC_PAD }
-        let gap = ui::to_pixels{ ui, length = SYNC_GAP }
-        let icon = ui::to_pixels{ ui, length = t.font_size + 1.0 }
-        let digits = ui::measure_text{ &ui, font = t.font, size, text = "99+" }
-        let mut widths: [3]i32 = [0; 3]
-        let mut need: i32 = 0
-        for command at i in SYNC {
-            let words = get_words{ &ui, command }
-            widths[i] = 2 * pad + icon + gap + ui::measure_text{ &ui, font = t.font, size, text = words } + (if command == Command::fetch { 0 } else { gap + digits })
-            need = need + widths[i]
-        }
-        let own = room - 2 * ui::to_pixels{ ui, length = 6.0 } - 2 * ui::to_pixels{ ui, length = 4.0 }
-        let worded = need <= own
-        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 6.0, right = 6.0, top = 5.0, .. }, gap = 4.0, align_y = ui::Align::center, .. } }
-        for command at i in SYNC {
-            let width = if worded { widths[i] + (own - need) / 3 } else { own / 3 }
-            add_sync_button{ &ui, &app, command, width = @max(width, 1), worded, count = match command { pull => behind, push => ahead, else => 0 } }
-        }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ gap = SYNC_GAP, align_y = ui::Align::center, .. } }
+        for command in SYNC { add_sync_button{ &ui, &app, command, count = match command { pull => behind, push => ahead, else => 0 } } }
         ui::end{ &ui, scope = row }
     }
 
-    fn add_sync_button { mut ui: ui::Ui, mut app: App, command: Command, width: i32, worded: bool, count: u32 } {
+    fn add_sync_button { mut ui: ui::Ui, mut app: App, command: Command, count: u32 } {
         let t = ui.theme
+        let lang = ui.lang
         let info = find_info{ command }
         let why = find_hindrance{ app, command, repo = 0 }
         let enabled = why == Hindrance::none
         let busy = why == Hindrance::running
-        let words = get_words{ &ui, command }
         let id = ui::make_id{ ui, name = info.name }
         let it = ui::press{ &ui, id, opts = ui::PressOpts{ enabled, .. } }
-        let ink = if enabled or busy { t.text } else { t.text_disabled }
-        let small = get_small{ theme = t }
+        let side = get_sync_side{ theme = t }
         let size = t.font_size + 1.0
-        let fill = if enabled and it.held { ui::get_control_pressed{ theme = t } } else if enabled and it.hovered { ui::get_control_hovered{ theme = t } } else { t.control }
-        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::fix_pixels{ size = width }, height = ui::fix{ size = t.control_height }, padding = ui::Insets{ left = if worded { SYNC_PAD } else { 0.0 }, .. }, gap = SYNC_GAP, align_y = ui::Align::center, clip = true, fill, radius = ui::round{ radius = t.radius }, .. } }
-        // Without its word the icon is in the button's middle, count or not; in a very narrow one as far
-        // left of it as a count needs.
-        if not worded {
-            let mark = ui::to_pixels{ ui, length = size }
-            let gap = ui::to_pixels{ ui, length = SYNC_GAP }
-            let digits = ui::measure_text{ &ui, font = t.font, size = ui::to_font_size{ ui, size = small }, text = "99+" }
-            add_room{ &ui, pixels = @max(@min((width - mark) / 2, width - mark - gap - digits - 2) - gap, 0) }
-        }
-        if busy { add_spinner{ &ui, size, color = ink } } else { ui::add_icon{ &ui, icon = info.icon, size, color = ink } }
-        if worded { ui::add_text{ &ui, text = words, style = ui::TextStyle{ size = small, color = ink, .. }, box = ui::Box{ .. } } }
+        let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = get_sync_slot{ theme = t, command } }, height = ui::fix{ size = side }, .. } }
+        // The plate has the count on it when there is one.
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = if count > 0 { ui::GROW } else { ui::fix{ size = side } }, height = ui::GROW, padding = ui::Insets{ left = (side - size) * 0.5, .. }, gap = 1.0, align_y = ui::Align::center, fill = get_flat_fill{ theme = t, it, enabled }, radius = ui::round{ radius = t.radius }, .. } }
+        // While it runs its icon turns where it is.
+        if busy { add_spinner{ &ui, size, color = t.text } } else { ui::add_icon{ &ui, icon = info.icon, size, color = if not enabled { t.text_disabled } else if it.hovered { t.text } else { t.text_muted } } }
         if count > 0 {
             if count > 99 { ui::write_fmt{ &ui, text = @fmt("99+") } } else { ui::write_fmt{ &ui, text = @fmt("{}", count) } }
-            ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ size = small, color = if command == Command::pull { t.warning } else { t.success }, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ size = t.font_size - 3.0, color = if command == Command::pull { t.warning } else { t.success }, .. }, box = ui::Box{ .. } }
         }
         if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
         ui::end{ &ui, scope = el }
+        ui::end{ &ui, scope = slot }
         ui::describe{ &ui, id, role = ui::Role::button, label = info.name, value = @as(f32, count), flags = if enabled { 0 } else { ui::NODE_DISABLED } }
-        let hindered = get_hindrance_words{ lang = ui.lang, why }
-        let tip = write_tip{ &ui, words, keys = get_keys{ app, command } }
-        if hindered.len > 0 {
-            ui::write_fmt{ &ui, text = @fmt("{}\n{}", tip, hindered) }
-            let both = ui::take_text{ &ui }
-            ui::add_tooltip{ &ui, anchor = id, text = both }
-        } else {
-            ui::add_tooltip{ &ui, anchor = id, text = tip }
-        }
+        if count > 0 { if command == Command::pull { ui::write_fmt{ &ui, text = tr::sync_pull{ lang, count = @as(i64, count), _ } } } else { ui::write_fmt{ &ui, text = tr::sync_push{ lang, count = @as(i64, count), _ } } } } else { ui::write_fmt{ &ui, text = @fmt("{}", get_words{ &ui, command }) } }
+        let words = ui::take_text{ &ui }
+        let tip = write_hindered_tip{ &ui, words, keys = get_keys{ app, command }, why = get_hindrance_words{ lang, why } }
+        ui::add_tooltip{ &ui, anchor = id, text = tip }
         if enabled and (it.clicked or (it.focused and ui::take_activation{ &ui, it })) { run_command{ &app, command, repo = 0 } }
     }
 

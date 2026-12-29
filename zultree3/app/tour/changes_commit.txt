@@ -1,0 +1,57 @@
+# b.txt and d.txt are staged; the last commit is `Second` with a body, and has c.txt.
+frames 4
+key digit_4 alt
+frames 4
+expect "commit" disabled
+click "commit title"
+type "  Change b "
+frames 2
+expect "commit" enabled
+click "commit body/scroll"
+type "Because it was wrong."
+key enter
+type "- twice"
+frames 2
+# The last commit's message and files, and back to what was being written.
+click "amend"
+frames 5
+text "commit title" "Second"
+value "staged/title" 3
+shot {shot}-amend.png
+click "amend"
+frames 3
+text "commit title" "  Change b "
+value "staged/title" 2
+click "commit title"
+key tab
+frames 2
+key enter ctrl
+frames 1
+frames 8
+text "commit title" ""
+value "staged/title" 0
+expect "commit" disabled
+shot {shot}-done.png
+# The commit made again without d.txt and under another title. Staged is 0 b.txt 1 d.txt.
+click "amend"
+frames 5
+text "commit title" "Change b"
+value "staged/title" 2
+click "staged/files/#1"
+frames 4
+text "diff file" "d.txt"
+key enter
+frames 6
+value "staged/title" 1
+value "unstaged/title" 1
+click "commit title"
+key end
+type " only"
+frames 2
+key enter ctrl
+frames 8
+expect "amend" unchecked
+text "commit title" ""
+# A message that isn't committed is there again in the next run.
+type "Not yet"
+frames 3

@@ -41,19 +41,8 @@ namespace demo {
 
     // Makes it all in `folder`, which is made with those above it: its full path, with `/`.
     fn make_demo { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, heap: *mut heap::Heap, folder: []u8 } -> ![]u8 {
-        let full = try fs::make_absolute{ &fs, heap, realloc = heap::alloc, path = folder }
-        for &c in full { if c == '\\' { c = '/' } }
-        let mut d = Demo{ heap, root = full, said = git::make_said{ heap } }
-        try clear_folder{ &fs, d }
-        for c at i in full {
-            if c != '/' or i < 3 { continue }
-            fs::make_dir{ &fs, path = full[..i] } iferr err{ error } { if not (error is fs::exists) { return error } }
-        }
-        for name in ["", "/app", "/repos", "/remotes", "/plain"] { try make_folder{ &fs, d, path = name } }
-        try write{ &fs, d, path = MARKER, bytes = "" }
-        try write{ &fs, d, path = "plain/readme.txt", bytes = "Not a repository.\n" }
-        try write{ &fs, d, path = "git.config", bytes = "[user]\n\tname = Ann Example\n\temail = ann@example.com\n[init]\n\tdefaultBranch = main\n[protocol \"file\"]\n\tallow = always\n[core]\n\tautocrlf = false\n\tfsync = none\n[commit]\n\tgpgSign = false\n[fastimport]\n\tunpackLimit = 1\n[transfer]\n\tunpackLimit = 1\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n[advice]\n\tdetachedHead = false\n" }
-        d.said.env = try make_env{ d, when = NOW }
+        let d = try begin_demo{ &fs, heap, folder }
+        let full = d.root
         // Side by side, as git takes its time to start.
         let env = d.said.env
         let root: []u8 = full
@@ -65,6 +54,26 @@ namespace demo {
         try list_repos{ &fs, &mem, d }
         return full
     }
+
+    // The folder with no repository in it yet, and what git goes by there.
+    fn begin_demo { mut fs: Fs, heap: *mut heap::Heap, folder: []u8 } -> !Demo {
+        let full = try fs::make_absolute{ &fs, heap, realloc = heap::alloc, path = folder }
+        for &c in full { if c == '\\' { c = '/' } }
+        let mut d = Demo{ heap, root = full, said = git::make_said{ heap } }
+        try clear_folder{ &fs, d }
+        for c at i in full {
+            if c != '/' or i < 3 { continue }
+            fs::make_dir{ &fs, path = full[..i] } iferr err{ error } { if not (error is fs::exists) { return error } }
+        }
+        for name in ["", "/app", "/repos", "/remotes", "/plain"] { try make_folder{ &fs, d, path = name } }
+        try write{ &fs, d, path = MARKER, bytes = "" }
+        try write{ &fs, d, path = "plain/readme.txt", bytes = "Not a repository.\n" }
+        try write{ &fs, d, path = "git.config", bytes = GIT_CONFIG }
+        d.said.env = try make_env{ d, when = NOW }
+        return d
+    }
+
+    const GIT_CONFIG: []u8 = "[user]\n\tname = Ann Example\n\temail = ann@example.com\n[init]\n\tdefaultBranch = main\n[protocol \"file\"]\n\tallow = always\n[core]\n\tautocrlf = false\n\tfsync = none\n[commit]\n\tgpgSign = false\n[fastimport]\n\tunpackLimit = 1\n[transfer]\n\tunpackLimit = 1\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n[advice]\n\tdetachedHead = false\n"
 
     enum Which: u8 { harbor, lantern, orchard, quarry, atlas, blank }
 

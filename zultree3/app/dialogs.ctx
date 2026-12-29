@@ -1,4 +1,5 @@
-// The dialogs, one at a time over the main window. How to add one: the top of dialog.ctx.
+// The dialogs, one at a time over the main window. How to add one: the top of dialog.ctx. Those of
+// Changes are in discard.ctx and operation.ctx.
 
 use std::{heap, list}
 
@@ -9,6 +10,13 @@ namespace zultree3 {
         remove_repo{ repo: u64 },
         init,                           // a repository in the folder `text`
         settings{ page: SettingsPage },
+        remove_group{ group: u64 },
+        discard{ repo: u64 },           // discard.ctx
+        // The lines of the patch, of a file whose diff was of this version in the pane of `tab` when it was
+        // made. `all`: they are all that the file has.
+        discard_part{ repo: u64, tab: u64, version: u64, all: bool, lines: bool },
+        // `stuck`: git couldn't, and is to forget the operation instead.
+        abort{ repo: u64, doing: OperationKind, stuck: bool },
     }
 
     // `ticket`: the action it waits for, 0 for none. `gist` and `words`: how that failed.
@@ -17,6 +25,7 @@ namespace zultree3 {
         title: git::Text, text: git::Text,
         ticket: u64 = 0, stopping: bool = false,
         gist: git::Text, words: git::Text,
+        patch: git::Text, files: DiscardFiles,
     }
 
     // git's words, whole, over whatever else is up, which stays as it is.
@@ -27,7 +36,7 @@ namespace zultree3 {
     }
 
     fn make_dialog { heap: *mut heap::Heap } -> Dialog {
-        return Dialog{ title = git::make_text{ heap }, text = git::make_text{ heap }, gist = git::make_text{ heap }, words = git::make_text{ heap }, .. }
+        return Dialog{ title = git::make_text{ heap }, text = git::make_text{ heap }, gist = git::make_text{ heap }, words = git::make_text{ heap }, patch = git::make_text{ heap }, files = make_discard_files{ heap }, .. }
     }
 
     // One that is busy isn't put away for another.
@@ -71,31 +80,21 @@ namespace zultree3 {
 
     // An action that has ended, if it is the dialog's: it closes, or says what went wrong. False for
     // another's.
-    fn take_dialog_report { mut app: App, report: *work::Report } -> bool {
+    fn take_dialog_report { mut app: App, report: *work::Report, end: End } -> bool {
         if app.dialog.ticket == 0 or report.ticket != app.dialog.ticket { return false }
         app.dialog.ticket = 0
         note_change{ &app }
-        if report.outcome is failed{ fault } {
-            if fault is stopped {
-                close_dialog{ &app }
-                return true
-            }
-            let words = list::items{ list = report.words }
-            set_text{ into = &app.dialog.gist, text = get_fault_line{ lang = app.lang, fault, words } }
-            set_text{ into = &app.dialog.words, text = words }
+        if end is wrong{ line } {
+            set_text{ into = &app.dialog.gist, text = line }
+            // Of an outcome that names a file the words are that name, which the line has.
+            set_text{ into = &app.dialog.words, text = if report.outcome is discarded { "" } else { list::items{ list = report.words } } }
+            if app.dialog.kind is abort{ repo, doing } { if report.outcome is aborted{ how } { if how is stuck { app.dialog.kind = DialogKind::abort{ repo, doing, stuck = true } } } }
             return true
         }
-        finish_dialog{ &app, report }
-        return true
-    }
-
-    // What follows from the dialog's action that went well.
-    fn finish_dialog { mut app: App, report: *work::Report } {
         close_dialog{ &app }
-        match report.action {
-            init{ path } => { list_folder{ &app, path, under = 0 } }
-            else => {}
-        }
+        // What follows from it.
+        if end is done or report.action is init { say_end{ &app, report, end } }
+        return true
     }
 
     // The status of a dialog that does an action: `idle` until it has something to say of it.
@@ -126,6 +125,10 @@ namespace zultree3 {
             remove_repo{ repo } => { show_remove{ &ui, &app, repo } }
             init => { show_init{ &ui, &app } }
             settings{ page } => { show_settings{ &ui, &app, page } }
+            remove_group{ group } => { show_remove_group{ &ui, &app, group } }
+            discard{ repo } => { show_discard{ &ui, &app, repo } }
+            discard_part{ repo, tab, version, lines } => { show_discard_part{ &ui, &app, repo, tab, version, lines } }
+            abort{ repo, doing, stuck } => { show_abort{ &ui, &app, repo, doing, stuck } }
         }
         if app.details.open { show_details{ &ui, &app } }
     }
@@ -156,6 +159,27 @@ namespace zultree3 {
         if pressed == Pressed::go {
             close_dialog{ &app }
             forget_repo{ &app, repo }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    fn open_remove_group { mut app: App, group: u64 } { _ = open_dialog{ &app, kind = DialogKind::remove_group{ group }, title = tr::group_remove{ lang = app.lang }, text = "" } }
+
+    fn show_remove_group { mut ui: ui::Ui, mut app: App, group: u64 } {
+        let lang = ui.lang
+        let at = store::find_group_at{ store = app.store, group } ifnull {
+            close_dialog{ &app }
+            return
+        }
+        let frame = begin_frame{ &ui, name = "remove group", title = tr::group_remove{ lang }, size = SMALL, busy = false }
+        ui::write_fmt{ &ui, text = tr::group_remove_body{ lang, name = store::get_group{ store = app.store, at }.name, _ } }
+        let words = ui::take_text{ &ui }
+        add_words{ &ui, text = words }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_delete{ lang }, danger = true, status = Status::hint{ text = tr::group_remove_note{ lang } }, .. } }
+        if pressed == Pressed::go {
+            close_dialog{ &app }
+            remove_group{ &app, group }
             return
         }
         answer_frame{ &app, pressed }

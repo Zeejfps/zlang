@@ -13,14 +13,17 @@
 //   tabs.ctx          the dock's tabs and their rules            commands.ctx   the table of commands
 //   repo_rows.ctx     the Repos tab's rows, order and drags      repos.ctx      the Repos tab
 //   branches.ctx, history.ctx, changes.ctx, commit.ctx, diff.ctx, opened.ctx    a panel each, one fn
+//   changes.ctx       has change_lists.ctx (what is listed), change_acts.ctx (what is done), operation.ctx,
+//                     commit_box.ctx over commit_words.ctx, and discard.ctx
 //   dialog.ctx        the frame of a dialog                      dialogs.ctx    the dialogs
+//   outcomes.ctx      how an action ended, in words
 //   settings.ctx      the settings dialog                        look.ctx       what the panels share
 //   views.ctx         what the panels keep of each repo, and what links them
 //   picks.ctx         what is picked, and Back and Forward
 //   history.ctx       has graph.ctx (the lanes) and badges.ctx
 //   branches.ctx      has sync_bar.ctx (Fetch, Pull, Push) and ref_rows.ctx
 //   commit_pane.ctx, commit_text.ctx    a commit, for commit.ctx and opened.ctx
-//   diff_pane.ctx, diff_other.ctx       a file's diff, for diff.ctx and opened.ctx
+//   diff_pane.ctx, diff_other.ctx       a file's diff, for diff.ctx and opened.ctx; diff_acts.ctx its hunks
 //   hold.ctx          the answer before, while the next is read    dates.ctx, measures.ctx
 //   status_bar.ctx, notices.ctx, welcome.ctx, theme.ctx, keys.ctx
 

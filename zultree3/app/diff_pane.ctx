@@ -18,11 +18,13 @@ namespace zultree3 {
     const FILE_MOST: usize = 0x2000000
 
     // `of` says which file `doc` is of, and `made` which answer it was made from. `insist`: the file
-    // whose very large diff is shown all the same.
+    // whose very large diff is shown all the same. `late`: since when a newer one waits for the file's
+    // text.
     struct DiffPane {
         hold: Hold, tab: u64,
         doc: ?*mut diffview::DiffDoc = null, of: u64 = 0, made: u64 = 0, insist: u64 = 0, waited: f64 = 0.0,
         old: ShownPicture = ShownPicture{ .. }, new: ShownPicture = ShownPicture{ .. }, pictures_of: u64 = 0,
+        act: PaneAct = PaneAct{ .. }, late: f64 = 0.0,
         preview: bool = false, page: ?*mut ui_md::Doc = null, page_of: u64 = 0, page_version: u32 = 0,
     }
 
@@ -49,9 +51,11 @@ namespace zultree3 {
         pane.doc = null
     }
 
+    // The same for a file git doesn't have yet and once it has some of it: it is the same view.
     fn hash_file { repo: u64, file: PickedFile } -> u64 {
+        let source = if file.source is untracked { git::Source::unstaged } else { file.source }
         // What a hash can't be made of at once, one after another.
-        return @hash(file.path) ^ (@hash(file.from) *% 31) ^ (@hash(file.source) *% 1099511628211) ^ (repo *% 11400714819323198485)
+        return @hash(file.path) ^ (@hash(file.from) *% 31) ^ (@hash(source) *% 1099511628211) ^ (repo *% 11400714819323198485)
     }
 
     // `own`: it is all of a tab. Whether the button that opens one was pressed.
@@ -78,12 +82,13 @@ namespace zultree3 {
         let mut diff: ?git::Diff = null
         if let a = answer { if a.* is diff{ diff = found } { diff = found } }
         let kind = if let d = diff { find_diff_kind{ diff = d, path } } else { DiffKind::lines }
-        if kind == DiffKind::lines { if let d = diff { follow_doc{ &app, pane, shown, of, diff = d, version = get_version{ seen = looked.seen } } } }
+        if kind == DiffKind::lines { if let d = diff { follow_doc{ &ui, &app, pane, repo, shown, of, diff = d, version = get_version{ seen = looked.seen } } } }
+        let old = is_diff_old{ pane, version = get_version{ seen = looked.seen }, again = is_again{ seen = looked.seen } } or not looked.fresh
         let paged = can_preview{ path }
         let open = show_diff_head{ &ui, &app, pane, shown, lfs = if let d = diff { d.old_lfs != null or d.new_lfs != null } else { false }, paged, own }
         if let d = diff {
             show_diff_facts{ &ui, shown, diff = d }
-            if paged and pane.preview { show_page{ &ui, &app, pane, repo, shown } } else if kind == DiffKind::lines { show_lines{ &ui, &app, pane, repo, shown } } else { show_other{ &ui, &app, pane, repo, shown, diff = d, kind, of } }
+            if paged and pane.preview { show_page{ &ui, &app, pane, repo, shown } } else if kind == DiffKind::lines { show_lines{ &ui, &app, pane, repo, shown, diff = d, old } } else { show_other{ &ui, &app, pane, repo, shown, diff = d, kind, of } }
         } else if looked.seen is failed{ why } {
             show_note{ &ui, icon = ui::lucide::circle_alert, title = tr::diff_failed{ lang }, hint = git::get_first_line{ text = list::items{ list = why.words } } }
         } else {
@@ -100,12 +105,28 @@ namespace zultree3 {
 
     // ---- the lines
 
-    // The view's own copy of the diff, made anew when it is another. Of the same file it keeps its
-    // place; another file begins at its top.
-    fn follow_doc { mut app: App, pane: *mut DiffPane, shown: PickedFile, of: u64, diff: git::Diff, version: u64 } {
+    // The view's own copy of the diff, made anew when it is another. Of the same file nothing in view
+    // moves; another file begins at its top.
+    fn follow_doc { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, shown: PickedFile, of: u64, diff: git::Diff, version: u64 } {
         if pane.doc != null and pane.of == of and pane.made == version { return }
         let heap = app.heap
-        if pane.of != of { drop_doc{ heap, pane } }
+        if pane.of != of {
+            drop_doc{ heap, pane }
+            pane.act = PaneAct{ .. }
+        }
+        let mut text: ?[]u8 = null
+        if let doc = pane.doc {
+            if doc.has_text {
+                // Lines of the file are open, and stay so: with the text as it is now.
+                let slow = is_overdue_since{ app, since = pane.late }
+                let seen = work::ask{ work = &app.work, seat = make_seat{ tab = pane.tab, which = SEAT_SIDES }, repo, ask = work::Ask::sides{ source = shown.source, path = shown.path, from = shown.from, most = FILE_MOST } }
+                let waiting = is_again{ seen } and not slow
+                _ = is_overdue{ &ui, app, since = &pane.late, waiting }
+                if waiting { return }
+                if seen is ready{ data } { if data.* is sides{ sides } { if sides.new.found is bytes{ span } { text = git::view{ text = sides.text, span } } } }
+            }
+        }
+        pane.late = 0.0
         let fresh = pane.doc == null
         let doc = pane.doc ifnull {
             std::alloc::new(diffview::DiffDoc, heap::Heap){ realloc = heap::alloc, heap, value = diffview::make_diff_doc{ heap, path = shown.path, old_path = shown.from ifnull "" } } iferr { return }
@@ -113,11 +134,12 @@ namespace zultree3 {
         pane.doc = doc
         pane.of = of
         pane.made = version
-        fill_doc{ doc, diff } iferr err{ error } { note_trouble{ &app, error } }
+        fill_doc{ doc, diff, without = null, text, still = get_still_side{ pane, source = shown.source } } iferr err{ error } { note_trouble{ &app, error } }
         if fresh { doc.view.go_to = 0 }
     }
 
-    fn fill_doc { doc: *mut diffview::DiffDoc, diff: git::Diff } -> ! {
+    // `without`: a hunk that is left out. `text`: the file's whole, where lines of it are open.
+    fn fill_doc { doc: *mut diffview::DiffDoc, diff: git::Diff, without: ?u32, text: ?[]u8, still: diffview::DiffSide } -> ! {
         let heap = doc.heap
         let mut lines = list::new(diffview::InputLine){ realloc = heap::alloc, heap }
         defer list::free{ list = &lines }
@@ -127,7 +149,8 @@ namespace zultree3 {
         }
         let mut hunks = list::new(diffview::InputHunk){ realloc = heap::alloc, heap }
         defer list::free{ list = &hunks }
-        for h in list::items{ list = diff.hunks } {
+        for h at i in list::items{ list = diff.hunks } {
+            if let w = without { if w == i { continue } }
             try list::push{ list = &hunks, item = diffview::InputHunk{ old_start = h.old_start, old_count = h.old_count, new_start = h.new_start, new_count = h.new_count, heading = git::view{ text = diff.text, span = h.title }, lines = list::items{ list = lines }[h.first..h.first + h.count] } }
         }
         let mut facts = diffview::FileFacts{ .. }
@@ -136,19 +159,29 @@ namespace zultree3 {
             facts.old_mode = f.old_mode
             facts.new_mode = f.new_mode
         }
-        try diffview::set_diff_hunks{ doc, facts, hunks = list::items{ list = hunks } }
+        _ = try diffview::refresh_diff{ doc, facts, hunks = list::items{ list = hunks }, text, still }
     }
 
-    fn show_lines { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, shown: PickedFile } {
+    fn show_lines { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, shown: PickedFile, diff: git::Diff, old: bool } {
         let doc = pane.doc ifnull { return }
         let s = app.store.settings.diff
         let mut items: [5]diffview::DiffMenuItem
-        // Buttons on a hunk and on the lines picked go in the two lists of actions; without any, a
-        // press on the numbers picks nothing.
-        let opts = diffview::DiffOpts{ shape = diffview::DiffShape{ split = s.split, wrap = s.wrap, whole = s.whole_file }, can_open = true, hunk_actions = [], line_actions = [], menu = make_diff_menu{ &ui, app, into = items[..] }, .. }
-        if diffview::show_diff{ &ui, id = "diff", doc, opts } is menu{ id } {
+        let mut on_hunk: [2]diffview::DiffAction = [diffview::DiffAction{ id = 0, label = "", .. }; 2]
+        let mut on_lines: [2]diffview::DiffAction = [diffview::DiffAction{ id = 0, label = "", .. }; 2]
+        // Without any actions a press on the numbers picks nothing.
+        let source = if old { git::Source::conflicted{ stage = git::Stage::ours } } else { shown.source }
+        let hunk_actions = get_diff_actions{ lang = ui.lang, source, lines = false, into = on_hunk[..] }
+        let line_actions = get_diff_actions{ lang = ui.lang, source, lines = true, into = on_lines[..] }
+        let opts = diffview::DiffOpts{ shape = diffview::DiffShape{ split = s.split, wrap = s.wrap, whole = s.whole_file }, can_open = true, hunk_actions, line_actions, menu = make_diff_menu{ &ui, app, into = items[..] }, .. }
+        let ask = diffview::show_diff{ &ui, id = "diff", doc, opts }
+        if ask is menu{ id } {
             if id == FIND_ITEM { diffview::open_find{ doc } } else { run_command{ &app, command = DIFF_COMMANDS[id], repo = 0 } }
             ui::set_animating{ &ui }
+        }
+        if ask is action{ id, pick } {
+            act_on_diff{ &app, pane, repo, shown, diff, act = @as(DiffAct, id), pick }
+            ui::set_animating{ &ui }
+            return
         }
         // The file's own text, wanted for the lines the diff leaves out.
         let seat = make_seat{ tab = pane.tab, which = SEAT_SIDES }

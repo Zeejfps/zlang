@@ -1,0 +1,70 @@
+// The commit box's words: kept, lent to an amend or a merge, and given back.
+
+use std::{Fs, Mem, Test, heap, list}
+
+namespace zultree3_tests {
+    fn show_words { heap: *mut heap::Heap, words: zultree3::CommitWords } -> ![]u8 {
+        let mut out = git::make_text{ heap }
+        try zultree3::write_words{ words, into = &out }
+        return try list::take{ list = &out }
+    }
+
+    #test
+    fn what_was_being_written_comes_back { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let heap = &h
+        let one = make_oid{ byte = 1 }
+        let two = make_oid{ byte = 2 }
+        let mut words = zultree3::make_commit_words{ heap }
+        try zultree3::set_words{ &words, text = "Mine\n\n  with a body \n" }
+        @expect(&t, try show_words{ heap, words } == "Mine\n\n  with a body \n")
+        let mut message = git::make_text{ heap }
+        try zultree3::write_message{ words, into = &message }
+        let made: []u8 = list::items{ list = message }
+        @expect(&t, made == "Mine\n\n  with a body")
+
+        try zultree3::begin_amend{ &words, message = "Last\n\nIts body\n", of = one }
+        @expect(&t, try show_words{ heap, words } == "Last\nIts body")
+        // HEAD where it was, or not known: nothing changes. At another commit the amend is over.
+        @expect(&t, not try zultree3::follow_commit_mode{ &words, merge = null, other = false, head = one } and not try zultree3::follow_commit_mode{ &words, merge = null, other = false, head = null })
+        @expect(&t, try zultree3::follow_commit_mode{ &words, merge = null, other = false, head = two } and words.mode is own)
+        @expect(&t, try show_words{ heap, words } == "Mine\n\n  with a body \n")
+
+        // A merge begins while one amends: the words put aside are the user's, not the commit's.
+        try zultree3::begin_amend{ &words, message = "Last", of = one }
+        @expect(&t, try zultree3::follow_commit_mode{ &words, merge = "Merge branch 'x'\n", other = false, head = one } and words.mode is merge)
+        @expect(&t, try show_words{ heap, words } == "Merge branch 'x'\n")
+        // It stays as the user changes it.
+        try zultree3::set_words{ &words, text = "Merge x at last\n" }
+        @expect(&t, not try zultree3::follow_commit_mode{ &words, merge = "Merge branch 'x'\n", other = false, head = one })
+
+        // Kept over a restart, with whose they are.
+        let mut store = try store::load{ &fs, &mem, heap, dir = "no/such/folder" }
+        let repo = try store::add_repo{ &store, name = "a", path = "/r/a", group = 0, under = 0, windows = false }
+        try zultree3::keep_words{ &store, repo, &words }
+        let mut again = zultree3::make_commit_words{ heap }
+        try zultree3::load_words{ store, repo, words = &again }
+        @expect(&t, again.mode is merge and try show_words{ heap, words = again } == "Merge x at last\n")
+        @expect(&t, try zultree3::follow_commit_mode{ words = &again, merge = null, other = false, head = two })
+        @expect(&t, try show_words{ heap, words = again } == "Mine\n\n  with a body \n" and again.mode is own)
+        try zultree3::keep_words{ &store, repo, words = &again }
+        @expect(&t, store::get_note{ store, repo, key = zultree3::ASIDE } == null and store::get_note{ store, repo, key = zultree3::BOX_MODE } == null)
+        zultree3::free_commit_words{ &words }
+        zultree3::free_commit_words{ words = &again }
+    }
+
+    #test
+    fn why_a_commit_cant_be_made { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut words = zultree3::make_commit_words{ heap = &h }
+        @expect(&t, zultree3::find_commit_hindrance{ words, conflicts = 0, staged = 1, busy = false } == zultree3::CommitHindrance::no_title)
+        try zultree3::set_words{ &words, text = "Title" }
+        @expect(&t, zultree3::find_commit_hindrance{ words, conflicts = 0, staged = 1, busy = false } == zultree3::CommitHindrance::none)
+        @expect(&t, zultree3::find_commit_hindrance{ words, conflicts = 0, staged = 0, busy = false } == zultree3::CommitHindrance::nothing_staged)
+        @expect(&t, zultree3::find_commit_hindrance{ words, conflicts = 2, staged = 1, busy = false } == zultree3::CommitHindrance::conflicts)
+        @expect(&t, zultree3::find_commit_hindrance{ words, conflicts = 0, staged = 1, busy = true } == zultree3::CommitHindrance::busy)
+        try zultree3::begin_merge{ &words, message = "Merge" }
+        @expect(&t, zultree3::find_commit_hindrance{ words, conflicts = 0, staged = 0, busy = false } == zultree3::CommitHindrance::none)
+        zultree3::free_commit_words{ &words }
+    }
+}

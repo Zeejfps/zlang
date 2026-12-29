@@ -1,0 +1,158 @@
+// What the repository is in the middle of, over the lists of Changes: a merge, a rebase and the like,
+// how far it is, and Continue, Skip and Abort. Abort asks first, and says what is lost.
+
+namespace zultree3 {
+    // `unmerged`: files are in conflict with no operation, as a stash leaves them.
+    enum OperationKind: u8 { merge, rebase, am, cherry_pick, revert, bisect, unmerged }
+
+    fn find_operation_kind { operation: git::Operation } -> ?OperationKind {
+        return match operation.doing {
+            nothing => if operation.conflicts > 0 { OperationKind::unmerged } else { null },
+            merge => OperationKind::merge, rebase => OperationKind::rebase, am => OperationKind::am, cherry_pick => OperationKind::cherry_pick, revert => OperationKind::revert, bisect => OperationKind::bisect,
+        }
+    }
+
+    // Whether it goes on by itself, commit after commit. A merge ends with the user's commit.
+    fn goes_by_steps { kind: OperationKind } -> bool { return kind != OperationKind::merge and kind != OperationKind::unmerged and kind != OperationKind::bisect }
+
+    fn show_operation { mut ui: ui::Ui, mut app: App, view: *mut View, ongoing: *work::Ongoing, width: f32 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let o = &ongoing.operation
+        let kind = find_operation_kind{ operation = o.* } ifnull { return }
+        let small = get_small{ theme = t }
+        let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 10.0, right = 8.0, top = 8.0, bottom = 8.0 }, gap = 8.0, fill = ui::get_chrome{ theme = t }, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 10.0, align_y = ui::Align::center, .. } }
+        if kind != OperationKind::bisect { ui::add_icon{ &ui, icon = if o.conflicts > 0 { ui::lucide::triangle_alert } else { ui::lucide::circle_check }, size = 20.0, color = if o.conflicts > 0 { t.warning } else { t.success } } }
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 2.0, .. } }
+        let title = get_operation_title{ lang, kind }
+        let of = write_operation_context{ &ui, operation = o }
+        {
+            let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::center, .. } }
+            ui::add_text{ &ui, text = title, style = ui::TextStyle{ color = t.text, .. }, box = ui::Box{ .. } }
+            if of.len > 0 { add_cut_text{ &ui, name = "operation of", text = of, style = ui::TextStyle{ size = small, color = t.text_muted, .. }, box = ui::Box{ width = ui::GROW, .. } } }
+            ui::end{ &ui, scope = head }
+        }
+        let title_id = ui::make_id{ ui, name = "operation" }
+        ui::describe_text{ &ui, id = title_id, role = ui::Role::label, label = "operation", value = @as(f32, o.conflicts), flags = 0, text = title }
+        if kind != OperationKind::bisect {
+            if o.conflicts > 0 { ui::write_fmt{ &ui, text = tr::operation_in_conflict{ lang, count = @as(i64, o.conflicts), _ } } } else { ui::write_fmt{ &ui, text = @fmt("{}", tr::operation_resolved{ lang }) } }
+            let words = ui::take_text{ &ui }
+            add_cut_text{ &ui, name = "operation detail", text = words, style = ui::TextStyle{ size = small, color = t.text_muted, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        }
+        let subject = get_operation_subject{ operation = o }
+        if subject.len > 0 {
+            ui::write_fmt{ &ui, text = tr::operation_commit{ lang, name = subject, _ } }
+            let words = ui::take_text{ &ui }
+            add_cut_text{ &ui, name = "operation commit", text = words, style = ui::TextStyle{ size = small, color = t.text_muted, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        }
+        show_operation_steps{ &ui, operation = o }
+        ui::end{ &ui, scope = col }
+        // Beside what is said of it, or in a narrow panel under that.
+        let beside = width >= (if goes_by_steps{ kind } { 520.0 } else { 340.0 })
+        if beside { show_operation_buttons{ &ui, &app, view, kind, conflicts = o.conflicts } }
+        ui::end{ &ui, scope = row }
+        if not beside { show_operation_buttons{ &ui, &app, view, kind, conflicts = o.conflicts } }
+        ui::end{ &ui, scope = panel }
+    }
+
+    fn get_operation_title { lang: l10n::Lang, kind: OperationKind } -> []u8 {
+        return match kind {
+            merge => tr::operation_merge{ lang }, rebase => tr::operation_rebase{ lang }, am => tr::operation_am{ lang }, cherry_pick => tr::operation_cherry_pick{ lang },
+            revert => tr::operation_revert{ lang }, bisect => tr::operation_bisect{ lang }, unmerged => tr::operation_unmerged{ lang },
+        }
+    }
+
+    // Of a rebase, `feature → main`: which branch goes onto what.
+    fn write_operation_context { mut ui: ui::Ui, operation: *git::Operation } -> []u8 from ui {
+        let rebase{ branch, onto } = operation.doing else { return "" }
+        let from = if let b = branch { git::view{ text = operation.text, span = b } } else { "" }
+        let mut hex: [git::HEX_MOST]u8
+        let to: []u8 = if let o = onto { if let n = o.name { git::view{ text = operation.text, span = n } } else { git::format_oid{ oid = o.oid, into = hex[..] }[..7] } } else { "" }
+        if from.len == 0 and to.len == 0 { return "" }
+        if to.len == 0 { ui::write_fmt{ &ui, text = @fmt("· {}", from) } } else { ui::write_fmt{ &ui, text = @fmt("· {}{}→ {}", from, if from.len > 0 { " " } else { "" }, to) } }
+        return ui::take_text{ &ui }
+    }
+
+    // The commit it stands at.
+    fn get_operation_subject { operation: *git::Operation } -> []u8 from operation {
+        let span = match operation.doing {
+            rebase{ stopped } => if let s = stopped { s.subject } else { return "" },
+            cherry_pick{ commit } | revert{ commit } => if let c = commit { c.subject } else { return "" },
+            am{ subject } => subject,
+            nothing | merge | bisect => return "",
+        }
+        return git::view{ text = operation.text, span }
+    }
+
+    fn show_operation_steps { mut ui: ui::Ui, operation: *git::Operation } {
+        let t = ui.theme
+        let mut step: u32 = 0
+        let mut total: u32 = 0
+        match operation.doing {
+            rebase{ step = s, total = n } | am{ step = s, total = n } => {
+                step = s
+                total = n
+            }
+            else => {}
+        }
+        if total == 0 { return }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. } }
+        ui::write_fmt{ &ui, text = tr::operation_step{ lang = ui.lang, step = @as(i64, step), total = @as(i64, total), _ } }
+        ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ size = get_small{ theme = t }, color = t.text_muted, .. }, box = ui::Box{ .. } }
+        let bar = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 120.0 }, height = ui::fix{ size = 4.0 }, fill = t.border, radius = ui::round{ radius = 2.0 }, .. } }
+        let done = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 120.0 * @min(@as(f32, step) / @as(f32, total), 1.0) }, height = ui::GROW, fill = t.success, radius = ui::round{ radius = 2.0 }, .. } }
+        ui::end{ &ui, scope = done }
+        ui::end{ &ui, scope = bar }
+        ui::end{ &ui, scope = row }
+    }
+
+    fn is_operating { app: App, repo: u64 } -> bool {
+        let state = work::get_state{ work = app.work, repo } ifnull { return false }
+        let running = state.running ifnull { return false }
+        return running.action is continue_operation | skip_operation | abort_operation | clear_operation
+    }
+
+    fn show_operation_buttons { mut ui: ui::Ui, mut app: App, view: *mut View, kind: OperationKind, conflicts: u32 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let busy = is_operating{ app, repo = view.repo }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ gap = 6.0, align_y = ui::Align::center, .. } }
+        if is_slow{ &ui, name = "operating", waiting = busy } { add_spinner{ &ui, size = t.font_size + 2.0, color = t.text_muted } }
+        if goes_by_steps{ kind } {
+            let ready = conflicts == 0
+            if ui::add_primary_button{ &ui, label = tr::button_continue{ lang }, opts = ui::Opts{ id = "continue", enabled = ready and not busy, tip = if ready { "" } else { tr::hindered_conflicts{ lang } }, .. } } { act{ &app, repo = view.repo, action = work::Action::continue_operation } }
+            if ui::add_button{ &ui, label = tr::button_skip{ lang }, opts = ui::Opts{ id = "skip", enabled = not busy, tip = tr::operation_skip_tip{ lang }, .. } } { act{ &app, repo = view.repo, action = work::Action::skip_operation } }
+        }
+        if ui::add_button{ &ui, label = tr::button_abort{ lang }, opts = ui::Opts{ id = "abort", enabled = not busy, .. } } { open_abort{ &app, repo = view.repo, doing = kind } }
+        ui::end{ &ui, scope = row }
+    }
+
+    // ---- giving it up
+
+    fn get_abort_title { lang: l10n::Lang, doing: OperationKind } -> []u8 {
+        return match doing {
+            merge => tr::abort_merge_title{ lang }, rebase => tr::abort_rebase_title{ lang }, am => tr::abort_am_title{ lang }, cherry_pick => tr::abort_cherry_pick_title{ lang },
+            revert => tr::abort_revert_title{ lang }, bisect => tr::abort_bisect_title{ lang }, unmerged => tr::abort_unmerged_title{ lang },
+        }
+    }
+
+    fn open_abort { mut app: App, repo: u64, doing: OperationKind } { _ = open_dialog{ &app, kind = DialogKind::abort{ repo, doing, stuck = false }, title = get_abort_title{ lang = app.lang, doing }, text = "" } }
+
+    fn show_abort { mut ui: ui::Ui, mut app: App, repo: u64, doing: OperationKind, stuck: bool } {
+        let lang = ui.lang
+        let frame = begin_frame{ &ui, name = "abort", title = get_abort_title{ lang, doing }, size = FrameSize{ width = 460.0, height = 230.0 }, busy = app.dialog.ticket != 0 }
+        add_words{ &ui, text = match doing {
+            merge => tr::abort_merge_body{ lang }, rebase => tr::abort_rebase_body{ lang }, am => tr::abort_am_body{ lang }, cherry_pick => tr::abort_cherry_pick_body{ lang },
+            revert => tr::abort_revert_body{ lang }, bisect => tr::abort_bisect_body{ lang }, unmerged => tr::abort_unmerged_body{ lang },
+        } }
+        let status = get_status{ app, busy = tr::abort_busy{ lang }, idle = Status::nothing }
+        let go = if stuck { tr::abort_force{ lang } } else if doing == OperationKind::bisect or doing == OperationKind::unmerged { tr::button_reset{ lang } } else { tr::button_abort{ lang } }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go, danger = true, status, .. } }
+        if pressed == Pressed::go {
+            start_dialog_action{ &app, repo, action = if stuck { work::Action::clear_operation } else { work::Action::abort_operation } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+}

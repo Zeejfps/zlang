@@ -14,6 +14,8 @@
 //   --size WxH           the main window in logical units (1440x900); without it a window opens where it
 //                        was closed the last time, maximised if it was
 //   --timing             when it stops, how long its frames took: made, laid out and handed to GL
+//   --hold PATH          a scripted run stands still while a file is at PATH, for another program to do
+//                        something meanwhile that the app is to see
 //   --headless, --script PATH, --frames N, --shot PATH, --font PATH, --icons PATH    as every
 //                        program on ui/desk takes them (ui/desk/options.ctx)
 //   --shots DIR          when it stops, every window's last frame as DIR/zultree3-dock-NAME.png
@@ -36,14 +38,14 @@ const WRITE_AFTER: u64 = 1000000000
 // The longest a scripted frame waits for git, in nanoseconds.
 const PATIENCE: u64 = 20000000000
 
-struct Options { host: ui_desk::Options, app_data: ?[]u8 = null, repo: ?[]u8 = null, shots: ?[]u8 = null, now: u64 = 0, theme: ?ui::ThemeChoice = null, sized: bool = false, timing: bool = false }
+struct Options { host: ui_desk::Options, app_data: ?[]u8 = null, repo: ?[]u8 = null, shots: ?[]u8 = null, now: u64 = 0, theme: ?ui::ThemeChoice = null, sized: bool = false, timing: bool = false, hold: ?[]u8 = null }
 
 fn main {
     mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, mut clock: Clock,
     mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args,
 } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree3 [--app-data DIR] [--repo PATH] [--now SECONDS] [--theme dark|light|system] [--scale S] [--size WxH] [--lang TAG] [--headless] [--script PATH] [--frames N] [--shot PATH] [--shots DIR] [--timing] [--font PATH] [--icons PATH]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree3 [--app-data DIR] [--repo PATH] [--now SECONDS] [--theme dark|light|system] [--scale S] [--size WxH] [--lang TAG] [--headless] [--script PATH] [--frames N] [--shot PATH] [--shots DIR] [--timing] [--hold PATH] [--font PATH] [--icons PATH]" } }
         return 2
     }
     let mut folder_buf: [4096]u8
@@ -104,7 +106,7 @@ fn main {
     zultree3::note_condition{ &app }
     if let path = opts.repo { open_path{ &fs, &app, path } }
     let mut log: [16384]u8
-    let mut shell = Shell{ app = &app, folder, lang, system_lang, forced_lang = opts.host.lang, theme = opts.theme, chosen = app.store.settings.theme, scale = opts.host.scale, clock_now = opts.now, frozen, scripted = opts.host.script != null, timing = opts.timing, times = list::new(u32){ realloc = heap::alloc, heap = &h }, .. }
+    let mut shell = Shell{ app = &app, folder, lang, system_lang, forced_lang = opts.host.lang, theme = opts.theme, chosen = app.store.settings.theme, scale = opts.host.scale, clock_now = opts.now, frozen, scripted = opts.host.script != null, hold = opts.hold, timing = opts.timing, times = list::new(u32){ realloc = heap::alloc, heap = &h }, .. }
     let code = run{ &io, &sdl, lib = fonts_lib, &clock, &proc, &threads, &fs, &bell, &woken, &shell, heap = &arena, clip_heap = &h, opts, face, icons, styles, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         1
@@ -160,6 +162,8 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             o.repo = v
         } else if a == "--shots" {
             o.shots = v
+        } else if a == "--hold" {
+            o.hold = v
         } else if a == "--now" {
             o.now = json::decode_u64{ text = v } iferr { return null }
         } else {
@@ -231,7 +235,7 @@ struct Shell {
     scale: f32, zoom: f32 = 0.0,        // --scale's, and what the windows have
     clock_now: u64,                     // --now's; 0: the clock's
     frozen: bool,
-    scripted: bool,
+    scripted: bool, hold: ?[]u8 = null,      // --hold's
     saved: u64 = 0,
     timing: bool, began: u64 = 0, times: list::List(u32, heap::Heap),     // --timing's: when the frame began, and what each took, in microseconds
     ticket: u32 = 0, picking: zultree3::WishKind = zultree3::WishKind::none,    // the folder picker that is open
@@ -284,14 +288,19 @@ fn take_turn {
     let app = shell.app
     match turn {
         tick => {
-            // The frame before is over: made, laid out and handed to GL.
-            if shell.timing and shell.began != 0 { list::push{ list = &shell.times, item = @saturate(u32, (clock::read_monotonic{ &clock } - shell.began) / 1000) } iferr {} }
+            // The frame before is over: made, laid out and handed to GL. What came between that and now, the
+            // system's messages and the wait for them, isn't the frame's.
+            if shell.timing and shell.began != 0 {
+                let since = @saturate(u64, (ui_sdl::get_seconds{ &sdl } - desk.windows[0].drawn_at) * 1000000.0)
+                let whole = (clock::read_monotonic{ &clock } - shell.began) / 1000
+                list::push{ list = &shell.times, item = @saturate(u32, whole - @min(since, whole)) } iferr {}
+            }
             shell.began = 0
             app.time = ui_desk::get_time{ desk, &sdl }
             app.now = if shell.clock_now > 0 { shell.clock_now } else { @as(u64, @max(clock::read_wall{ &clock }, 0)) / 1000000000 }
             app.live = shell.clock_now == 0
             take_dropped{ &fs, app = &app.* }
-            if shell.scripted { settle_work{ &shell, &threads, &clock, &bell, &woken } }
+            if shell.scripted { settle_work{ &shell, &fs, &threads, &clock, &bell, &woken } }
             let mut changed = work::step{ work = &app.work, &bell, &clock } iferr { false }
             if zultree3::take_reports{ app = &app.* } { changed = true }
             if let docks = shell.docks {
@@ -351,6 +360,24 @@ fn take_turn {
 
 fn say_times { mut io: Io, times: []mut u32 } {
     if times.len == 0 { return }
+    // The slowest five by which they were, from 1, to be found in what was done.
+    let mut worst: [5]usize = [0; 5]
+    let mut count: usize = 0
+    for i in 0..times.len {
+        let mut at = count
+        while at > 0 and times[worst[at - 1]] < times[i] { at = at - 1 }
+        if at >= worst.len { continue }
+        count = @min(count + 1, worst.len)
+        let mut k = count - 1
+        while k > at {
+            worst[k] = worst[k - 1]
+            k = k - 1
+        }
+        worst[at] = i
+    }
+    io::print_fmt{ &io, text = @fmt("zultree3: the slowest frames:") }
+    for w in worst[..count] { io::print_fmt{ &io, text = @fmt(" {} us (frame {})", times[w], w + 1) } }
+    io::print_fmt{ &io, text = @fmt("\n") }
     for i in 1..times.len {
         let own = times[i]
         let mut at = i
@@ -413,8 +440,11 @@ fn keep { mut shell: Shell, mut clock: Clock, mut desk: ui_desk::Desk, mut sdl: 
     if now - since >= WRITE_AFTER { write_store{ &io, &fs, app = &shell.app.* } } else { ui_desk::ask_tick{ &desk, &sdl, after = @as(f32, WRITE_AFTER - (now - since)) / 1000000000.0 } }
 }
 
-// Until git has done all that is wanted.
-fn settle_work { mut shell: Shell, mut threads: Threads, mut clock: Clock, mut bell: work::Bell, mut woken: work::Bell } {
+// How long it looks away from the file it holds for, in nanoseconds.
+const HOLD_LOOK: u64 = 10000000
+
+// Until git has done all that is wanted, and nothing holds it.
+fn settle_work { mut shell: Shell, mut fs: Fs, mut threads: Threads, mut clock: Clock, mut bell: work::Bell, mut woken: work::Bell } {
     let app = shell.app
     let until = clock::read_monotonic{ &clock } + PATIENCE
     while true {
@@ -423,8 +453,9 @@ fn settle_work { mut shell: Shell, mut threads: Threads, mut clock: Clock, mut b
         _ = work::step{ work = &app.work, &bell, &clock } iferr { return }
         _ = zultree3::take_reports{ app = &app.* }
         let now = clock::read_monotonic{ &clock }
-        if is_settled{ app = app.* } or now >= until { return }
-        _ = task::run_within{ cancel = &threads, nanoseconds = until - now, run = wait_for_wake{ &threads, &woken, seen, _ } } iferr {}
+        let held = if let path = shell.hold { fs::get_kind{ &fs, path } is ok } else { false }
+        if (is_settled{ app = app.* } and not held) or now >= until { return }
+        _ = task::run_within{ cancel = &threads, nanoseconds = if held { HOLD_LOOK } else { until - now }, run = wait_for_wake{ &threads, &woken, seen, _ } } iferr {}
     }
 }
 

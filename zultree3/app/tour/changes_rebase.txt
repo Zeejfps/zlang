@@ -1,0 +1,15 @@
+# Two commits to bring over, the first one's conflict resolved: the second has one too.
+frames 4
+key digit_4 alt
+frames 4
+text "operation" "Rebase in progress"
+value "operation" 0
+shot {shot}.png
+click "continue"
+frames 8
+value "operation" 1
+expect "continue" disabled
+shot {shot}-stopped.png
+click "skip"
+frames 8
+expect "amend"

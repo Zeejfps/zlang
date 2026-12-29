@@ -1,0 +1,113 @@
+// A diff read again in place (refresh.ctx): the first line in view stays where it is, whichever side
+// has changed, and hidden lines that were open stay so.
+
+use std::{Mem, Test, heap, list, utf8}
+
+namespace diffview_tests {
+    // A file of `count` lines, `line N`: on the new side every tenth ends in a `!`, and `more` lines come
+    // before the first. The old side has the `!` of line `skip` too.
+    fn write_numbered { heap: *mut heap::Heap, count: u32, more: u32, new: bool, skip: u32 } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = heap::alloc, heap }
+        for k in 0..more { if new { try utf8::push_fmt{ b = &b, text = @fmt("more {}\n", k) } } }
+        for n in 1..count + 1 { try utf8::push_fmt{ b = &b, text = @fmt("line {}{}\n", n, if n % 10 == 0 and (new or n == skip) { "!" } else { "" }) } }
+        return utf8::view{ b }.bytes
+    }
+
+    // The diff of that, with a line around each change; the change at line `skip` is on both sides.
+    fn make_hunks { heap: *mut heap::Heap, count: u32, more: u32, skip: u32 } -> ![]diffview::InputHunk {
+        let mut out = list::new(diffview::InputHunk){ realloc = heap::alloc, heap }
+        if more > 0 {
+            let mut lines = list::new(diffview::InputLine){ realloc = heap::alloc, heap }
+            for k in 0..more { try list::push{ list = &lines, item = diffview::InputLine{ kind = diffview::LineKind::added, text = try name_line{ heap, word = "more", n = k, end = "" }, .. } } }
+            try list::push{ list = &lines, item = diffview::InputLine{ kind = diffview::LineKind::context, text = "line 1", .. } }
+            try list::push{ list = &out, item = diffview::InputHunk{ old_start = 1, old_count = 1, new_start = 1, new_count = more + 1, lines = try list::take{ list = &lines }, .. } }
+        }
+        let mut n: u32 = 10
+        while n < count {
+            if n != skip {
+                let mut lines = list::new(diffview::InputLine){ realloc = heap::alloc, heap }
+                try list::push{ list = &lines, item = diffview::InputLine{ kind = diffview::LineKind::context, text = try name_line{ heap, word = "line", n = n - 1, end = "" }, .. } }
+                try list::push{ list = &lines, item = diffview::InputLine{ kind = diffview::LineKind::removed, text = try name_line{ heap, word = "line", n, end = "" }, .. } }
+                try list::push{ list = &lines, item = diffview::InputLine{ kind = diffview::LineKind::added, text = try name_line{ heap, word = "line", n, end = "!" }, .. } }
+                try list::push{ list = &lines, item = diffview::InputLine{ kind = diffview::LineKind::context, text = try name_line{ heap, word = "line", n = n + 1, end = "" }, .. } }
+                try list::push{ list = &out, item = diffview::InputHunk{ old_start = n - 1, old_count = 3, new_start = n - 1 + more, new_count = 3, lines = try list::take{ list = &lines }, .. } }
+            }
+            n = n + 10
+        }
+        return try list::take{ list = &out }
+    }
+
+    fn name_line { heap: *mut heap::Heap, word: []u8, n: u32, end: []u8 } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = heap::alloc, heap }
+        try utf8::push_fmt{ b = &b, text = @fmt("{} {}{}", word, n, end) }
+        return utf8::view{ b }.bytes
+    }
+
+    // The pixel, from the view's top, at which the line that says `words` begins; null when it doesn't show.
+    fn find_words_y { s: ViewScene, words: []u8 } -> ?i32 {
+        for r in list::items{ list = s.doc.view.rows } {
+            for k in 0..2 {
+                let line = diffview::get_row_line{ row = r, side = k }
+                if r.kind == diffview::RowKind::line and line != diffview::NO_LINE { if diffview::get_line_text{ doc = s.doc, line } == words { return r.y - s.doc.view.y } }
+            }
+        }
+        return null
+    }
+
+    #test
+    fn what_is_in_view_stays_when_the_diff_is_read_again { mut t: Test, mut mem: Mem } -> ! {
+        for split in [false, true] {
+            let mut arena = ui_check::make_heap{ &mem }
+            let mut h = heap::new{ &mem }
+            let mut s = ViewScene{ doc = diffview::make_diff_doc{ heap = &h, path = "a.txt", old_path = "" }, can_open = true, .. }
+            s.shape.split = split
+            let facts = diffview::FileFacts{ .. }
+            try diffview::set_diff_hunks{ doc = &s.doc, facts, hunks = try make_hunks{ heap = &h, count = 400, more = 0, skip = 0 } }
+            let mut rig = try make_view_rig{ &arena, heap = &h, &s, dark = true, scale = 1.0, width = 700, height = 300 }
+            @require(&t, try diffview::set_new_text{ doc = &s.doc, text = try write_numbered{ heap = &h, count = 400, more = 0, new = true, skip = 0 } })
+            // The lines between two hunks above the view are open, and some below it.
+            diffview::open_gap{ doc = &s.doc, gap = 3, how = diffview::GapOpen::all }
+            diffview::open_gap{ doc = &s.doc, gap = 21, how = diffview::GapOpen::all }
+            step_view{ rig = &rig, &s, count = 2 }
+            diffview::go_to_row{ doc = &s.doc, row = diffview::find_line_row{ doc = s.doc, line = 81 } ifnull 0 }
+            step_view{ rig = &rig, &s, count = 2 }
+            let before = find_words_y{ s, words = "line 210!" } ifnull -1000
+            @expect(&t, before >= 0 and before < 300 and s.doc.view.y > 300)
+
+            // The change of line 50, above the view, is staged: the old side has it now, and the new one stays.
+            let hunks_1 = try make_hunks{ heap = &h, count = 400, more = 0, skip = 50 }
+            let text_1 = try write_numbered{ heap = &h, count = 400, more = 0, new = true, skip = 0 }
+            @expect(&t, try diffview::refresh_diff{ doc = &s.doc, facts, hunks = hunks_1, text = text_1, still = diffview::DiffSide::new })
+            step_view{ rig = &rig, &s, count = 1 }
+            @expect(&t, find_words_y{ s, words = "line 210!" } == before)
+            @expect(&t, find_words_y{ s, words = "line 35" } != null and find_words_y{ s, words = "line 215" } != null and find_words_y{ s, words = "line 55" } == null)
+
+            // Seven lines are put in at the file's top: the old side stays.
+            let hunks_2 = try make_hunks{ heap = &h, count = 400, more = 7, skip = 0 }
+            let text_2 = try write_numbered{ heap = &h, count = 400, more = 7, new = true, skip = 0 }
+            @expect(&t, try diffview::refresh_diff{ doc = &s.doc, facts, hunks = hunks_2, text = text_2, still = diffview::DiffSide::old })
+            step_view{ rig = &rig, &s, count = 1 }
+            @expect(&t, find_words_y{ s, words = "line 210!" } == before)
+            @expect(&t, find_words_y{ s, words = "line 35" } != null and find_words_y{ s, words = "line 215" } != null)
+
+            // The change in view goes: the next line takes its place.
+            @expect(&t, try diffview::refresh_diff{ doc = &s.doc, facts, hunks = try make_hunks{ heap = &h, count = 400, more = 7, skip = 210 }, text = null, still = diffview::DiffSide::new })
+            step_view{ rig = &rig, &s, count = 1 }
+            let after = find_words_y{ s, words = "line 220!" } ifnull -1000
+            @expect(&t, after >= 0 and after < 300)
+            @expect(&t, rig.d.unclean == 0)
+        }
+    }
+
+    #test
+    fn a_pick_of_all_that_changed_is_known { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut doc = try read_doc{ heap = &h, path = "a.rs", text = "@@ -1,2 +1,2 @@\n x\n-y\n+z\n" }
+        @expect(&t, diffview::covers_all{ doc, pick = diffview::DiffPick::hunk{ hunk = 0 } })
+        diffview::pick_line{ &doc, line = 1, picked = true }
+        @expect(&t, not diffview::covers_all{ doc, pick = diffview::DiffPick::lines })
+        diffview::pick_line{ &doc, line = 2, picked = true }
+        @expect(&t, diffview::covers_all{ doc, pick = diffview::DiffPick::lines })
+        diffview::free_diff_doc{ &doc }
+    }
+}

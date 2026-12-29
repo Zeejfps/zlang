@@ -10,7 +10,9 @@ namespace zultree3_tests {
             for d at k in zultree3::COMMANDS {
                 if k == i { continue }
                 @expect(&t, c.command != d.command and c.name != d.name)
-                @expect(&t, c.keys.key == ui::Key::none or c.keys != d.keys)
+                // Those that work in different lists may be the same.
+                let apart = c.reach != d.reach and c.reach != zultree3::Reach::window and d.reach != zultree3::Reach::window
+                @expect(&t, c.keys.key == ui::Key::none or c.keys != d.keys or apart)
             }
         }
     }

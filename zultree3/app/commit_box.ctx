@@ -1,0 +1,87 @@
+// The commit box under the lists of Changes: the title and the description, Amend, and Commit. What it
+// holds is commit_words.ctx's, and what it does change_acts.ctx's.
+
+use std::list
+
+namespace zultree3 {
+    const COMMIT_BESIDE: f32 = 250.0
+
+    // While an operation is gone on with there is none, but for a merge, which ends with a commit, and
+    // for conflicts a stash has left.
+    fn has_commit_box { operation: ?*work::Ongoing } -> bool {
+        let o = operation ifnull { return true }
+        return o.operation.doing is nothing or o.operation.doing is merge
+    }
+
+    fn show_commit_box { mut ui: ui::Ui, mut app: App, view: *mut View, operation: ?*work::Ongoing, width: f32, height: f32 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let pane = &view.changes
+        let words = &pane.words
+        let box = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 8.0 }, gap = 6.0, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, .. } }
+        let scope = ui::push_key{ &ui, key = view.repo }
+        // Another repo's own words are in fields of their own, so that undo stays with them.
+        let title_id = ui::make_id{ ui, name = "commit title" }
+        let body_id = ui::make_id{ ui, name = "commit body" }
+        if ui::is_focused{ ui, id = title_id } or ui::is_focused{ ui, id = body_id } { if take_command_key{ &ui, app, command = Command::commit } { run_command{ &app, command = Command::commit, repo = 0 } } }
+        show_title_field{ &ui, words }
+        // As high as its lines, in a low panel no higher than a third of it.
+        let line = ui::measure_line{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size } }.height
+        let lines = @clamp(@as(u32, @max(height * 0.3 * ui::get_scale{ ui } / @as(f32, @max(line, 1)), 0.0)), 1, 12)
+        _ = ui::add_text_editor{ &ui, label = "commit body", edit = &words.body, rules = ui::EditorRules{ hint = tr::commit_body_hint{ lang }, min_lines = @min(2, lines), max_lines = lines, tab = ui::TabKey::focus, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+        // In a very narrow panel Commit has a line of its own.
+        let beside = width >= COMMIT_BESIDE
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = if beside { ui::Axis::row } else { ui::Axis::column }, box = ui::Box{ width = ui::GROW, gap = if beside { 8.0 } else { 6.0 }, align_y = if beside { ui::Align::center } else { ui::Align::start }, .. } }
+        let normal = if let o = operation { o.operation.doing is nothing and o.operation.conflicts == 0 } else { true }
+        if normal { show_amend{ &ui, &app, view } }
+        if beside { ui::add_spacer{ &ui } }
+        show_commit_button{ &ui, &app, view, beside }
+        ui::end{ &ui, scope = row }
+        ui::end{ &ui, scope }
+        ui::end{ &ui, scope = box }
+        keep_words{ store = &app.store, repo = view.repo, words } iferr {}
+    }
+
+    fn show_title_field { mut ui: ui::Ui, words: *mut CommitWords } {
+        // Room for all that this frame may put in it.
+        let more = TITLE_ROOM + ui::count_typed{ ui } + ui::count_paste{ ui }
+        list::reserve{ list = &words.title, extra = more } iferr { return }
+        let mut buf = ui::TextBuf{ bytes = words.title.items, len = words.title.len }
+        _ = ui::add_text_field{ &ui, label = "commit title", text = &buf, rules = ui::TextRules{ hint = tr::commit_title_hint{ lang = ui.lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+        words.title.len = buf.len
+    }
+
+    fn show_amend { mut ui: ui::Ui, mut app: App, view: *mut View } {
+        let lang = ui.lang
+        let pane = &view.changes
+        let facts = get_facts{ app, repo = view.repo } ifnull { return }
+        let was = pane.words.mode is amend or pane.wants_amend
+        let mut on = was
+        let enabled = not facts.unborn and pane.committing == 0 and not pane.asked
+        let changed = ui::add_checkbox{ &ui, label = tr::commit_amend{ lang }, value = &on, opts = ui::Opts{ id = "amend", enabled, tip = if facts.unborn { tr::commit_none_to_amend{ lang } } else { "" }, .. } }
+        if not changed { return }
+        pane.wants_amend = on
+        if not on { end_borrowed{ words = &pane.words } iferr err{ error } { note_trouble{ &app, error } } }
+        note_change{ &app }
+    }
+
+    fn show_commit_button { mut ui: ui::Ui, mut app: App, view: *mut View, beside: bool } {
+        let t = ui.theme
+        let lang = ui.lang
+        let pane = &view.changes
+        let why = get_commit_hindrance{ view }
+        let merging = pane.words.mode is merge
+        let busy = pane.asked or pane.committing != 0
+        let label = if merging { if busy { tr::commit_merge_busy{ lang } } else { tr::commit_merge{ lang } } } else if busy { tr::commit_busy{ lang } } else { tr::command_commit{ lang } }
+        if is_slow{ &ui, name = "committing", waiting = busy } { add_spinner{ &ui, size = t.font_size + 1.0, color = t.text_muted } }
+        // Wide enough for its longest word, so that nothing moves when it changes.
+        let mut wide: f32 = 120.0
+        for l in [if merging { tr::commit_merge{ lang } } else { tr::command_commit{ lang } }, if merging { tr::commit_merge_busy{ lang } } else { tr::commit_busy{ lang } }] { wide = @max(wide, get_button_width{ &ui, label = l }) }
+        let hindered = match why {
+            none | busy => "",
+            conflicts => tr::hindered_conflicts{ lang }, no_title => tr::hindered_no_title{ lang }, nothing_staged => tr::hindered_nothing_staged{ lang },
+        }
+        let tip = write_hindered_tip{ &ui, words = label, keys = get_keys{ app, command = Command::commit }, why = hindered }
+        if ui::add_primary_button{ &ui, label, opts = ui::Opts{ id = "commit", enabled = why == CommitHindrance::none, tip, box = ui::Box{ width = if beside { ui::fix{ size = wide } } else { ui::GROW }, .. }, .. } } { run_command{ &app, command = Command::commit, repo = 0 } }
+    }
+}

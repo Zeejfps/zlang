@@ -1,0 +1,13 @@
+# A merge whose conflicts are resolved and staged: its commit ends it.
+frames 4
+key digit_4 alt
+frames 4
+text "operation" "Merge in progress"
+value "operation" 0
+text "commit title" "Merge branch 'side'"
+expect "commit" enabled
+shot {shot}.png
+click "commit"
+frames 8
+text "commit title" ""
+expect "amend"

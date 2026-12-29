@@ -17,13 +17,14 @@ namespace zultree3 {
         fetch, pull, push, refresh, reveal, terminal, web, copy_path, rename, remove,
         show_repos, show_branches, show_history, show_changes, show_commit, show_diff, back, forward, reset_layout,
         diff_split, diff_wrap, diff_blanks, diff_whole,
+        move_files, discard_files, view_file, discard_all, commit,
     }
 
     enum Menu: u8 { none, file, repo, view }
 
-    // Where its keys work: in the whole window, or only in the list of repos while that has the
-    // keyboard.
-    enum Reach: u8 { window, repos }
+    // Where its keys work: in the whole window, or only in the list of repos, the lists of changed files
+    // or the commit box, while that has the keyboard.
+    enum Reach: u8 { window, repos, files, message }
 
     // `apart`: a line above it in its menu.
     struct CommandInfo { command: Command, name: []u8, icon: ?ui::Icon = null, keys: ui::Shortcut = ui::Shortcut{ .. }, menu: Menu = Menu::none, apart: bool = false, reach: Reach = Reach::window }
@@ -31,7 +32,7 @@ namespace zultree3 {
     const CTRL: u8 = ui::MOD_CTRL
     const CTRL_SHIFT: u8 = ui::MOD_CTRL | ui::MOD_SHIFT
 
-    const COMMAND_COUNT: usize = 28
+    const COMMAND_COUNT: usize = 33
 
     const COMMANDS: [COMMAND_COUNT]CommandInfo = [
         CommandInfo{ command = Command::add_repo, name = "file.open", icon = ui::lucide::folder_open, keys = ui::Shortcut{ key = ui::Key::o, mods = CTRL }, menu = Menu::file, .. },
@@ -65,6 +66,13 @@ namespace zultree3 {
         CommandInfo{ command = Command::diff_wrap, name = "diff.wrap", keys = ui::Shortcut{ key = ui::Key::w, mods = ui::MOD_ALT }, .. },
         CommandInfo{ command = Command::diff_blanks, name = "diff.blanks", keys = ui::Shortcut{ key = ui::Key::b, mods = ui::MOD_ALT }, .. },
         CommandInfo{ command = Command::diff_whole, name = "diff.whole", keys = ui::Shortcut{ key = ui::Key::f, mods = ui::MOD_ALT }, .. },
+
+        // Of the files selected in Changes: staged, or taken back from that.
+        CommandInfo{ command = Command::move_files, name = "changes.move", keys = ui::Shortcut{ key = ui::Key::enter, mods = 0 }, reach = Reach::files, .. },
+        CommandInfo{ command = Command::discard_files, name = "changes.discard", icon = ui::lucide::trash, keys = ui::Shortcut{ key = ui::Key::delete, mods = 0 }, reach = Reach::files, .. },
+        CommandInfo{ command = Command::view_file, name = "changes.view", icon = ui::lucide::scroll_text, keys = ui::Shortcut{ key = ui::Key::space, mods = 0 }, reach = Reach::files, .. },
+        CommandInfo{ command = Command::discard_all, name = "changes.discard-all", icon = ui::lucide::trash, .. },
+        CommandInfo{ command = Command::commit, name = "changes.commit", icon = ui::lucide::check, keys = ui::Shortcut{ key = ui::Key::enter, mods = CTRL }, reach = Reach::message, .. },
     ]
 
     fn find_info { command: Command } -> CommandInfo {
@@ -92,6 +100,7 @@ namespace zultree3 {
             back => tr::command_back{ lang }, forward => tr::command_forward{ lang },
             reset_layout => tr::command_reset_layout{ lang },
             diff_split => tr::settings_diff_split{ lang }, diff_wrap => tr::settings_wrap{ lang }, diff_blanks => tr::diff_blanks{ lang }, diff_whole => tr::settings_whole{ lang },
+            move_files => tr::command_move_files{ lang }, discard_files => tr::command_discard_files{ lang }, view_file => tr::changes_view{ lang }, discard_all => tr::changes_discard_all{ lang }, commit => tr::command_commit{ lang },
             else => get_panel_name{ lang, tab = get_panel{ command } ifnull 0 },
         }
     }
@@ -108,7 +117,7 @@ namespace zultree3 {
     // ---- when
 
     // Why a command can't be used. `question`: it would have to ask something first.
-    enum Hindrance: u8 { none, no_repo, not_there, no_remote, detached, no_upstream, nothing_to_push, diverged, running, no_way }
+    enum Hindrance: u8 { none, no_repo, not_there, no_remote, detached, no_upstream, nothing_to_push, diverged, running, no_way, no_changes }
 
     fn can_use { app: App, command: Command, repo: u64 } -> bool { return find_hindrance{ app, command, repo } == Hindrance::none }
 
@@ -119,6 +128,8 @@ namespace zultree3 {
             else => {}
         }
         let facts = get_facts{ app, repo } ifnull { return Hindrance::no_repo }
+        if command == Command::discard_all { return if has_unstaged{ app, repo = facts.repo.id } { Hindrance::none } else { Hindrance::no_changes } }
+        if command == Command::move_files or command == Command::discard_files or command == Command::view_file or command == Command::commit { return Hindrance::none }
         match command {
             copy_path | rename | remove | refresh => { return Hindrance::none }
             else => {}
@@ -151,7 +162,7 @@ namespace zultree3 {
             none | running | no_way => "",
             no_repo => tr::hindered_no_repo{ lang }, not_there => tr::hindered_not_there{ lang }, no_remote => tr::hindered_no_remote{ lang },
             detached => tr::hindered_detached{ lang }, no_upstream => tr::hindered_no_upstream{ lang }, nothing_to_push => tr::hindered_nothing_to_push{ lang },
-            diverged => tr::hindered_diverged{ lang },
+            diverged => tr::hindered_diverged{ lang }, no_changes => tr::hindered_no_changes{ lang },
         }
     }
 
@@ -186,7 +197,7 @@ namespace zultree3 {
             web => { wish_for{ &app, kind = WishKind::web, repo = to } }
             copy_path => {
                 wish_for{ &app, kind = WishKind::copy, repo = to }
-                say_done{ &app, repo = 0, title = tr::done_copy_path{ lang = app.lang } }
+                say_done{ &app, repo = 0, title = tr::done_copy_path{ lang = app.lang }, words = "" }
             }
             rename => { start_rename{ &app, key = make_repo_key{ repo = to } } }
             remove => { open_remove{ &app, repo = to } }
@@ -194,6 +205,7 @@ namespace zultree3 {
             back => { go{ &app, by = -1 } }
             forward => { go{ &app, by = 1 } }
             reset_layout => { reset_tabs{ tabs = &app.tabs } }
+            move_files | discard_files | view_file | discard_all | commit => { change_by_command{ &app, command, repo = to } }
             else => {}
         }
     }
@@ -223,6 +235,13 @@ namespace zultree3 {
             let which = ui::take_first_shortcut{ &ui, shortcuts = keys[..] } ifnull { break }
             run_command{ &app, command = COMMANDS[which].command, repo }
         }
+    }
+
+    // Whether the command's keys were pressed, which are then taken: for what comes before a list or a
+    // field that would take them itself.
+    fn take_command_key { mut ui: ui::Ui, app: App, command: Command } -> bool {
+        let keys = get_keys{ app, command }
+        return keys.key != ui::Key::none and ui::take_key{ &ui, key = keys.key, mods = keys.mods }
     }
 
     // ---- as menu items
