@@ -81,8 +81,8 @@ namespace zultree3 {
         let lang = ui.lang
         let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
         {
-            let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 30.0 }, padding = ui::Insets{ left = 10.0, right = 4.0, .. }, gap = 4.0, align_y = ui::Align::center, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
-            ui::add_spacer{ &ui }
+            // At the left, as there is no title; its icon above the groups' arrows.
+            let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 30.0 }, padding = ui::Insets{ left = 6.0, right = 4.0, .. }, gap = 4.0, align_y = ui::Align::center, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
             let anchor = ui::make_id{ ui, name = "add repo" }
             let pressed = add_flat_button{ &ui, name = "add repo", icon = ui::lucide::folder_plus, tip = tr::repos_add{ lang }, enabled = true }
             let menu = ui::begin_button_menu{ &ui, id = "add menu", anchor, open = pressed, opts = ui::Opts{ .. } }
