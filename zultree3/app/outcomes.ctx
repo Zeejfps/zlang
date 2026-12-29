@@ -35,6 +35,14 @@ namespace zultree3 {
             failed{ fault } => { return describe_fault{ lang, report, fault } }
             done => { return if report.action is fetch { End::done{ text = tr::done_fetch{ lang } } } else { End::quiet } }
             not_done => { return describe_not_done{ lang, action = report.action, words } }
+            // Where kept, the notice of the stash tells of it (Report.aside).
+            aside_kept{ how } => {
+                return match how {
+                    kept => End::quiet,
+                    nothing => make_wrong{ line = tr::aside_none{ lang }, words },
+                    unusable => make_partly{ title = tr::aside_bad_title{ lang }, line = tr::aside_bad{ lang }, words },
+                }
+            }
             switched{ how } => { return describe_switched{ lang, how, words, &text } }
             attached{ how } => {
                 return match how {
@@ -176,7 +184,6 @@ namespace zultree3 {
             add_remote => make_wrong{ line = tr::remote_exists{ lang }, words },
             drop_stash | rename_stash => make_wrong{ line = tr::stash_gone{ lang }, words },
             clear_operation => make_wrong{ line = tr::operation_none{ lang }, words },
-            keep_aside => make_wrong{ line = tr::aside_none{ lang }, words },
             add_submodule => make_wrong{ line = tr::folder_not_empty{ lang }, words },
             // Its commit was staged already.
             stage_submodule => End::quiet,
