@@ -157,13 +157,15 @@ Each step ends with its tests passing and one local commit on the branch `zultre
 - [x] 11b. GitHub accounts: sign in with the browser, several at once, through Git Credential Manager,
       which keeps the tokens; a profile names its account, and fetch, pull, push and clone use it.
 - [x] The terminal (TERMINAL.md).
-- [ ] `main` merged in, with its new rules for tasks (`ctxlang/docs/todo/task-rule.md`): a task gets copies and
+- [x] `main` merged in, with its new rules for tasks (`ctxlang/docs/todo/task-rule.md`): a task gets copies and
       handles, no pointers, and contracts are gone. `work/`, `term/`, `git/`, `app/`, and `watch` and `pty` in std
       are converted, and every suite runs once with `--check-memory`.
 - [ ] Packages for any program, moved to the top of the repository with nothing else changed: `term/`
       (the emulator, the sessions, the view), `git/`, `diffview/`, and moving to the trash. What names
       zultree3 in them becomes a setting. `work/`, `store/` and `app/` stay here. zultree and zultree2
       stay as they are.
+- [ ] The app as one file: SDL, FreeType and HarfBuzz linked in, the icon font in the program. The text fonts are
+      the system's.
 - [ ] 12. Shortcuts dialog, and a pass over the whole app on real repos: looks, speed, keyboard.
 - [ ] 13. Linux: the tests and the window. Then the Mac: how to build and run it there, for the owner to
       try, and what that finds.
