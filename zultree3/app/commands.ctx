@@ -346,18 +346,7 @@ namespace zultree3 {
         }
         ui::end{ &ui, scope = names }
         ui::add_spacer{ &ui }
-        // Back and Forward, through History, Changes and the opened tabs.
-        for command in [Command::back, Command::forward] {
-            let info = find_info{ command }
-            let words = get_words{ &ui, command }
-            let tip = write_tip{ &ui, words, keys = get_keys{ app, command } }
-            if add_flat_button{ &ui, name = if command == Command::back { "go back" } else { "go forward" }, icon = info.icon ifnull ui::lucide::chevron_left, tip, enabled = can_use{ app, command, repo = 0 } } { run_command{ &app, command, repo = 0 } }
-        }
-        if titled {
-            let apart = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 10.0 }, .. } }
-            ui::end{ &ui, scope = apart }
-            ui::add_caption_buttons{ &ui, title = app.title, width = 46.0 }
-        }
+        if titled { ui::add_caption_buttons{ &ui, title = app.title, width = 46.0 } }
         ui::end{ &ui, scope = bar }
     }
 
