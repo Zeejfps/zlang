@@ -156,7 +156,7 @@ Each step ends with its tests passing and one local commit on the branch `zultre
 - [x] 11. Worktrees, submodules, identity profiles and repo icons.
 - [x] 11b. GitHub accounts: sign in with the browser, several at once, through Git Credential Manager,
       which keeps the tokens; a profile names its account, and fetch, pull, push and clone use it.
-- [ ] The terminal (TERMINAL.md, on the branch zultree3-term).
+- [x] The terminal (TERMINAL.md).
 - [ ] `main` merged in, with its new rules for tasks (`ctxlang/docs/todo/task-rule.md`): a task gets copies and
       handles, no pointers, and contracts are gone. `work/`, `term/`, `git/`, `app/`, and `watch` and `pty` in std
       are converted, and every suite runs once with `--check-memory`.

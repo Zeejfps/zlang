@@ -98,7 +98,7 @@ namespace git_commit_action_tests {
         defer scene::end{ &fs, &s }
         try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "one\n", message = "first" }
         let head = try scene::find{ &proc, &fs, &t, &s, name = "HEAD" }
-        try write_hook{ &proc, &fs, &t, &s, name = "pre-commit", body = "#!/bin/sh\necho > began\nsleep 5\necho > ended\n" }
+        try write_hook{ &proc, &fs, &t, &s, name = "pre-commit", body = "#!/bin/sh\necho > began\nfor i in 1 2 3 4 5 6; do for k in 1 2 3 4 5 6 7 8 9 10; do sleep 1; echo $i$k >> beats; done; done\n" }
         try scene::write{ &fs, &s, path = "a", bytes = "two\n" }
         try git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"] }
         let began = try scene::join{ heap = &h, a = s.dir, b = "began" }
@@ -112,8 +112,10 @@ namespace git_commit_action_tests {
             @expect(&t, task::cancel{ &threads, task = &call } is task::cancelled)
         }
         @require(&t, fs::get_kind{ &fs, path = began } is ok)
-        while clock::read_monotonic{ &clock } - from < 6000000000 { std::thread::sleep{ &threads, nanoseconds = 100000000 } }
-        @expect(&t, fs::get_kind{ &fs, path = try scene::join{ heap = &h, a = s.dir, b = "ended" } } is fs::not_found)
+        // The hook, which writes every second for a minute, has written its last.
+        let beats = try scene::read{ &fs, &s, path = "beats" }
+        std::thread::sleep{ &threads, nanoseconds = 3000000000 }
+        @expect(&t, try scene::read{ &fs, &s, path = "beats" } == beats)
         @expect(&t, try scene::find{ &proc, &fs, &t, &s, name = "HEAD" } == head)
         // The lock it may have left is found, and can go.
         let next = git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"] }
