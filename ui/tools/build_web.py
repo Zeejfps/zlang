@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds a ctxlang program over ui_sdl for a browser: WebAssembly and WebGL 2, by Emscripten.
 
-    python ui/tools/build_web.py [DIR] [--out OUT] [--title TITLE] [--emsdk EMSDK] [--args ARGS] [--names] [--quick]
+    python ui/tools/build_web.py [DIR] [--out OUT] [--title TITLE] [--emsdk EMSDK] [--args ARGS] [--keep NAME] [--names] [--quick]
 
 DIR is the program's (ui/samples/demo_gl), OUT the folder the page is put in (out/web). Serve OUT over
 HTTP (`python -m http.server -d OUT`): a browser runs no WebAssembly from a file. EMSDK is Emscripten's
@@ -128,6 +128,7 @@ def main():
     ask.add_argument("--title", default="ui gallery")
     ask.add_argument("--emsdk", default=os.environ.get("EMSDK", "G:/Dev/emsdk"))
     ask.add_argument("--args", default="", help="the program's arguments when the address has none, with spaces between")
+    ask.add_argument("--keep", default="", metavar="NAME", help="keep the files of the program's home, /home/NAME, in the browser between visits")
     ask.add_argument("--names", action="store_true", help="keep the functions' names, for the browser's stack traces and profiler")
     ask.add_argument("--quick", action="store_true", help="optimize less: a slower, larger program, built sooner")
     opts = ask.parse_args()
@@ -186,13 +187,13 @@ def main():
         "-sASYNCIFY=1", "-sASYNCIFY_STACK_SIZE=1048576", "-sSTACK_SIZE=16MB",
         "-sINITIAL_MEMORY=64MB", "-sALLOW_MEMORY_GROWTH=1", "-sMAXIMUM_MEMORY=16GB",
         "-sMIN_WEBGL_VERSION=2", "-sMAX_WEBGL_VERSION=2", "-sGL_ENABLE_GET_PROC_ADDRESS=1",
-        *(["--profiling-funcs"] if opts.names else []), "-sEXIT_RUNTIME=1", "-sFORCE_FILESYSTEM=1", "-sEXPORTED_RUNTIME_METHODS=FS",
+        *(["--profiling-funcs"] if opts.names else []), "-sEXIT_RUNTIME=1", "-sFORCE_FILESYSTEM=1", "-sEXPORTED_RUNTIME_METHODS=FS,IDBFS,ENV,addRunDependency,removeRunDependency", "-lidbfs.js",
         *[f"-Wl,--wrap={name}" for name in WRAPPED],
         *[a for f in FONTS for a in ("--preload-file", f"{fonts / (f + '.ttf')}@{FONTS_AT}/{f}.ttf")],
         "--preload-file", f"{UI / 'icons/lucide/lucide.ttf'}@/ui/icons/lucide/lucide.ttf",
     ], env=env)
     page = (UI / "web/index.html").read_text(encoding="utf-8")
-    (out / "index.html").write_text(page.replace("TITLE", opts.title, 1).replace("ARGUMENTS", json.dumps(opts.args.split())).replace("PROGRAM", exe), encoding="utf-8", newline="\n")
+    (out / "index.html").write_text(page.replace("TITLE", opts.title, 1).replace("ARGUMENTS", json.dumps(opts.args.split())).replace("KEEP", json.dumps(opts.keep or None)).replace("PROGRAM", exe), encoding="utf-8", newline="\n")
     size = sum(p.stat().st_size for p in out.iterdir() if p.is_file())
     print(f"build_web: {exe} is in {out}, {size / 1e6:.1f} MB")
 

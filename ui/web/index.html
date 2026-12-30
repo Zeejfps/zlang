@@ -8,20 +8,51 @@
   html, body { margin: 0; height: 100%; overflow: hidden; background: #16181d; color: #d8dbe2; font: 14px system-ui, sans-serif; }
   canvas { display: block; width: 100vw; height: 100vh; outline: none; }
   #say { position: fixed; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; white-space: pre-wrap; }
-  #say:empty { display: none; }
+  #say:empty, #note[hidden] { display: none; }
+  #note { position: fixed; left: 50%; bottom: 48px; transform: translateX(-50%); max-width: 560px; display: flex; gap: 16px; align-items: center; padding: 12px 16px; border-radius: 8px; background: #5a2a2a; color: #fff; }
+  #note button { font: inherit; color: inherit; background: none; border: 1px solid; border-radius: 6px; padding: 4px 12px; }
 </style>
 </head>
 <body>
 <canvas id="canvas" tabindex="0"></canvas>
 <div id="say" role="status">Loading…</div>
+<div id="note" role="alert" hidden><span id="noted"></span><button onclick="note('')">OK</button></div>
 <script>
   // The program's arguments are the address's: ?arg=--page&arg=Text
   const say = (text) => { document.getElementById("say").textContent = text; };
   const canvas = document.getElementById("canvas");
   canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+  const note = (text) => { document.getElementById("note").hidden = !text; document.getElementById("noted").textContent = text; };
+  // The folder whose files stay in this browser between visits (build_web.py's --keep), the program's home. null: none do.
+  const keep = KEEP;
+  const extra = window.uiWebPreRun ?? [];               // files a test puts there first (ui/tools/drive_web.mjs)
+  const web = {};
+  function openKept() {
+    const home = `/home/${keep}`;
+    Module.ENV.HOME = home;
+    Module.addRunDependency("kept files");
+    Module.FS.mkdirTree(home);
+    // Every change is put away by itself, once the frame that made it is over.
+    web.kept = Module.FS.mount(Module.IDBFS, { autoPersist: true }, home).mount;
+    // A program that ends would close what its last changes are still on their way to.
+    Module.IDBFS.quit = () => {};
+    const sync = Module.IDBFS.syncfs;
+    Module.IDBFS.syncfs = (mount, isLoading, done) => sync(mount, isLoading, (error) => {
+      if (error) console.error("kept files:", error);
+      if (!isLoading) note(error ? "This browser could not keep your last changes. Download your project before you close this page." : "");
+      done(error);
+    });
+    Module.FS.syncfs(true, (error) => {
+      if (error) note("This browser does not let this page keep files. What you save is gone when you close it, unless you download it.");
+      else navigator.storage?.persist?.();
+      for (const f of extra) f();
+      Module.removeRunDependency("kept files");
+    });
+  }
   var Module = {
     canvas,
-    preRun: window.uiWebPreRun ?? [],               // files a test puts there first (ui/tools/drive_web.mjs)
+    uiWeb: web,
+    preRun: keep ? [openKept] : extra,
     arguments: location.search ? new URLSearchParams(location.search).getAll("arg") : ARGUMENTS,
     onRuntimeInitialized() { say(""); canvas.focus(); },
     onExit(code) { Module.exited = code; say(code === 0 ? "The program has ended. Reload the page to start it again." : `The program ended with an error (${code}). The browser's console says why.`); },
@@ -34,7 +65,16 @@
   const has64 = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 5, 3, 1, 4, 1]));
   if (!has64) say("This browser can't run the program: it lacks 64-bit WebAssembly memory. A current Chrome, Edge or Firefox has it.");
   else if (!canvas.getContext || !window.WebGL2RenderingContext) say("This browser can't run the program: it lacks WebGL 2.");
+  else if (!keep || !navigator.locks) start();
   else {
+    // One page at a time has the files: two would each put away its own, and take the other's for deleted.
+    const name = `files of ${keep}`;
+    navigator.locks.request(name, { signal: AbortSignal.timeout(1500) }, () => { start(); return new Promise(() => {}); }).catch(() => {
+      say("This is open in another tab or window. Carry on there, or close it to use this one.");
+      navigator.locks.request(name, () => location.reload());
+    });
+  }
+  function start() {
     const script = document.createElement("script");
     script.src = "PROGRAM.js";
     script.onerror = () => say("The program couldn't be loaded.");

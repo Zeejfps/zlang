@@ -121,6 +121,18 @@ namespace ui_sdl {
         return FolderAsk::asked
     }
 
+    // ---- where the program sees no folders (HAS_FOLDERS false: a browser's page)
+    //
+    // Its files are its own, and `ask_file` gives the path of a copy it may do with as it likes.
+
+    // Hands the user the file at `path`, under its own name: a browser downloads it, and the file here is
+    // gone. False elsewhere, where a file is where it was put.
+    fn give_file { mut sdl: Sdl, path: []u8 } -> bool { return give_native_file{ &sdl, path } }
+
+    // Whether there is work that closing the program would lose. A browser asks before it closes a page
+    // that has some; elsewhere the program is asked itself (`desk.ask_quit`).
+    fn note_unsaved { mut sdl: Sdl, is_unsaved: bool } { note_native_unsaved{ &sdl, is_unsaved } }
+
     // The ticket of `window`'s ask out now (what its `folder_answered` will carry); 0 with none.
     fn get_folder_ticket { host: Host, window: Window } -> u32 {
         let at = find_picker{ folders = host.folders.*, window } ifnull { return 0 }

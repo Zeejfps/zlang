@@ -7,12 +7,14 @@
 // `move=X,Y`, `click=X,Y`, `down=X,Y`, `up=X,Y`, `wheel=X,Y,DY` in the page's own pixels; `type=TEXT`;
 // `key=NAME` (Enter, ArrowDown, Control+a); `size=WxH`; `wait=MS`; `fits` that it draws at the page's own pixels; `dark` and `light` the system's theme;
 // `file=FROM,TO` a file of the program's file system copied out, `files=FOLDER,TO` a folder's; `frames=MS` how many frames it drew
-// meanwhile; `drag=X,Y,MS` the same with the pointer dragged about; `ask=EXPRESSION` what the page answers; `end` waits for the program to end. It prints the page's console and exits 1 on an error in it. $CHROME names Chrome.
+// meanwhile; `drag=X,Y,MS` the same with the pointer dragged about; `ask=EXPRESSION` what the page answers, `until=EXPRESSION` waits for it to be so;
+// `downloads=FOLDER` where files it is given go, `choose=PATH` what its file picker is answered with from
+// here on, `drop=X,Y,PATH` a file dropped; `kept` until the browser has put the files away, `go=ARGS` another visit; `end` waits for the program to end. It prints the page's console and exits 1 on an error in it. $CHROME names Chrome.
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { extname, join, normalize } from "node:path";
+import { extname, join, normalize, resolve } from "node:path";
 
 const args = process.argv.slice(2);
 const dir = args.shift();
@@ -42,7 +44,7 @@ const base = await new Promise((r) => { let s = ""; browser.stderr.on("data", (d
 const target = (await (await fetch(`http://${base}/json/list`)).json()).find((t) => t.type === "page");
 const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((r) => { ws.onopen = r; });
-let next = 0, bad = false;
+let next = 0, bad = false, chosen;
 const waiting = new Map();
 ws.onmessage = ({ data }) => {
   const m = JSON.parse(data);
@@ -50,8 +52,10 @@ ws.onmessage = ({ data }) => {
   else if (m.method === "Runtime.consoleAPICalled") {
     if (m.params.type === "error") bad = true;
     console.log(`[${m.params.type}]`, ...m.params.args.map((a) => a.value ?? a.description));
-  } else if (m.method === "Runtime.exceptionThrown") { bad = true; console.log("[exception]", m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text); }
-  else if (m.method === "Log.entryAdded" && !m.params.entry.url?.endsWith("favicon.ico")) { if (m.params.entry.level === "error") bad = true; console.log(`[log ${m.params.entry.level}]`, m.params.entry.text); }
+  } else if (m.method === "Page.fileChooserOpened") { console.log("drive_web: the browser's file picker opened"); call("DOM.setFileInputFiles", { files: [chosen], backendNodeId: m.params.backendNodeId }); }
+  else if (m.method === "Page.javascriptDialogOpening") { console.log(`drive_web: the browser asked (${m.params.type})`); call("Page.handleJavaScriptDialog", { accept: true }); }
+  else if (m.method === "Runtime.exceptionThrown") { bad = true; console.log("[exception]", m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text); }
+  else if (m.method === "Log.entryAdded" && !m.params.entry.url?.endsWith("favicon.ico") && !m.params.entry.text.startsWith("Blocked attempt to show a 'beforeunload'")) { if (m.params.entry.level === "error") bad = true; console.log(`[log ${m.params.entry.level}]`, m.params.entry.text); }
 };
 const call = (method, params = {}) => new Promise((resolve, reject) => {
   waiting.set(++next, (m) => (m.error ? reject(new Error(`${method}: ${m.error.message}`)) : resolve(m.result)));
@@ -90,17 +94,21 @@ try {
   await Promise.all([call("Runtime.enable"), call("Log.enable"), call("Page.enable"), resize()]);
   await call("Browser.grantPermissions", { permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] }).catch(() => {});
   const files = puts.map((p) => p.endsWith("/") ? { to: p } : { to: p.split(",")[1], data: readFileSync(p.split(",")[0]).toString("base64") });
-  await call("Page.addScriptToEvaluateOnNewDocument", { source: `window.uiWebPreRun = [() => {
+  const { identifier: putting } = await call("Page.addScriptToEvaluateOnNewDocument", { source: `window.uiWebPreRun = [() => {
     for (const f of ${JSON.stringify(files)}) {
       Module.FS.mkdirTree(f.to.slice(0, f.to.lastIndexOf("/")) || "/");
       if (f.data !== undefined) Module.FS.writeFile(f.to, Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0)));
     }
   }];` });
   const query = programArgs.map((a) => `arg=${encodeURIComponent(a)}`).join("&");
-  const began = Date.now();
-  await call("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?${query}` });
-  await until("typeof Module !== 'undefined' && (Module.calledRun || Module.exited !== undefined)", 30000, "loading");
-  console.log(`drive_web: loaded in ${Date.now() - began} ms`);
+  const load = async (query) => {
+    const began = Date.now();
+    await ask("window.isOld = true");
+    await call("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?${query}` });
+    await until("!window.isOld && typeof Module !== 'undefined' && (Module.calledRun || Module.exited !== undefined)", 30000, "loading");
+    console.log(`drive_web: loaded in ${Date.now() - began} ms`);
+  };
+  await load(query);
   await sleep(500);
   for (const step of steps) {
     const at = step.indexOf("="), name = at < 0 ? step : step.slice(0, at), value = at < 0 ? "" : step.slice(at + 1);
@@ -121,6 +129,17 @@ try {
     }
     else if (name === "dark" || name === "light") await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: name }] });
     else if (name === "file") { const [from, to] = value.split(","); writeFileSync(to, Buffer.from(await ask(`btoa(Array.from(Module.FS.readFile(${JSON.stringify(from)}), (b) => String.fromCharCode(b)).join(""))`), "base64")); }
+    // Another visit, with these arguments, a space between: what the browser keeps is there.
+    else if (name === "go") { files.length = 0; await call("Page.removeScriptToEvaluateOnNewDocument", { identifier: putting }).catch(() => {}); await load(value.split(" ").filter(Boolean).map((a) => `arg=${encodeURIComponent(a)}`).join("&")); }
+    else if (name === "downloads") await call("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: resolve(value) });
+    else if (name === "choose") { chosen = resolve(value); await call("Page.setInterceptFileChooserDialog", { enabled: true }); }
+    else if (name === "drop") {
+      const [, , ...path] = value.split(",");
+      const data = { items: [], files: [resolve(path.join(","))], dragOperationsMask: 1 };
+      for (const type of ["dragEnter", "dragOver", "drop"]) await call("Input.dispatchDragEvent", { type, x, y, data });
+    }
+    else if (name === "kept") await until("!Module.uiWeb.kept?.idbPersistState", 10000, "keeping files");
+    else if (name === "until") await until(value, 30000, value);
     else if (name === "ask") console.log(`drive_web: ${value}: ${JSON.stringify(await ask(value))}`);
     else if (name === "files") {
       const [from, to] = value.split(",");

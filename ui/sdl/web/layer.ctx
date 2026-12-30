@@ -11,6 +11,8 @@ namespace ui_sdl {
 
     // A page is one window.
     const HAS_MANY_WINDOWS: bool = false
+    // Nor does it see the user's folders: files are picked and given one at a time (common/folder.ctx).
+    const HAS_FOLDERS: bool = false
 
     // The most to ask of mem::reserve for an arena. A browser on Windows has all of it set aside for the page,
     // though it takes no memory until it is used.
@@ -33,6 +35,11 @@ namespace ui_sdl {
     extern fn ui_web_get_offset { mut sdl: Sdl, unix_ms: f64 } -> i32
     extern fn ui_web_is_dark { mut sdl: Sdl } -> i32
     extern fn ui_web_take_theme_change { mut sdl: Sdl } -> i32
+    extern fn ui_web_ask_file { mut sdl: Sdl }
+    // The path of what was picked, into `into`: its length; 0 when nothing was, -1 while there is no answer.
+    extern fn ui_web_take_picked { mut sdl: Sdl, into: *mut u8, size: usize } -> i32
+    extern fn ui_web_give_file { mut sdl: Sdl, path: *u8, len: usize } -> i32
+    extern fn ui_web_note_unsaved { mut sdl: Sdl, is_unsaved: i32 }
 
     // ---- the local time (common/clock.ctx)
 
@@ -61,7 +68,16 @@ namespace ui_sdl {
     // ---- what the host does as it polls (common/host.ctx)
 
     fn reap_native_children { mut sdl: Sdl, mut host: Host } {}
-    fn follow_native_folders { mut sdl: Sdl, mut folders: Folders } {}
+    fn follow_native_folders { mut sdl: Sdl, mut folders: Folders } {
+        for i in 0..MAX_PICKERS {
+            let p = &folders.pickers[i]
+            if p.state != FolderState::asking or p.kept { continue }
+            let mut path: [FOLDER_PATH_MOST]u8
+            let len = ui_web_take_picked{ &sdl, into = &path[0], size = path.len }
+            if len < 0 { return }
+            note_folder_answer{ picker = p, path = if len > 0 { path[..@as(usize, len)] } else { null } }
+        }
+    }
 
     // ---- the clipboard's pictures (common/host.ctx)
 
@@ -76,9 +92,15 @@ namespace ui_sdl {
     fn begin_native_modal { mut sdl: Sdl, host: Host, child: WmInfo, parent: WmInfo } -> bool { return false }
     fn end_native_modal { mut sdl: Sdl, host: Host, owner: *mut u8 } {}
 
-    // ---- the folder picker (common/folder.ctx): a page is not shown the user's folders
+    // ---- the pickers (common/folder.ctx): the browser's for a file, whose bytes are put in a file of the page's own
 
-    fn ask_native_folder { mut sdl: Sdl, host: Host, mut folders: Folders, at: usize, title: []u8, start: []u8 } -> bool { return false }
+    fn ask_native_folder { mut sdl: Sdl, host: Host, mut folders: Folders, at: usize, title: []u8, start: []u8 } -> bool {
+        if not folders.pickers[at].files { return false }
+        ui_web_ask_file{ &sdl }
+        return true
+    }
+    fn give_native_file { mut sdl: Sdl, path: []u8 } -> bool { return path.len > 0 and ui_web_give_file{ &sdl, path = path.ptr, len = path.len } == 0 }
+    fn note_native_unsaved { mut sdl: Sdl, is_unsaved: bool } { ui_web_note_unsaved{ &sdl, is_unsaved = if is_unsaved { 1 } else { 0 } } }
     fn stop_native_folders { mut sdl: Sdl, watch: NativeWatch, mut folders: Folders } {}
     fn drop_native_box { box: *mut u8 } {}
     fn end_native_picker { mut sdl: Sdl, watch: NativeWatch, mut folders: Folders, at: usize, quitting: bool } {}

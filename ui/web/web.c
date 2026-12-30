@@ -6,6 +6,7 @@
 //   - SDL_GL_SwapWindow waits for the browser's next frame, where SDL's only lets it run.
 //   - The canvas keeps the page's size, whatever size the program asks its window to have.
 //   - The clipboard is the system's, where SDL's is the page's own.
+//   - Files are picked, dropped and downloaded, and a page with unsaved work asks before it closes.
 //   - A PDF goes to the browser's print dialog.
 //   - The system's theme and time zone (ui/sdl/web/layer.ctx).
 //   - Memory that costs nothing until it is used.
@@ -16,6 +17,7 @@
 // The linker gives the program the __wrap_ ones. The waits suspend it with Asyncify.
 #include <SDL2/SDL.h>
 #include <emscripten.h>
+#include <emscripten/html5.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -52,6 +54,23 @@ EM_ASYNC_JS(void, web_wait, (int ms), {
         document.addEventListener("visibilitychange", wake);
         document.addEventListener("pointerlockchange", wake);
         web.dark.addEventListener("change", () => { web.themeChanged = true; wake(); });
+        // Files dropped on the page: a copy of each in a file of the page's own.
+        window.addEventListener("dragover", (e) => e.preventDefault());
+        window.addEventListener("drop", async (e) => {
+            e.preventDefault();
+            const paths = [];
+            for (const file of e.dataTransfer?.files ?? []) paths.push(await web.takeIn(file));
+            web.dropped = [...(web.dropped ?? []), ...paths];
+            wake();
+        });
+        web.takeIn = async (file) => {
+            const path = `/tmp/picked/${file.name}`;
+            Module.FS.mkdirTree("/tmp/picked");
+            Module.FS.writeFile(path, new Uint8Array(await file.arrayBuffer()));
+            return path;
+        };
+        // Work that isn't saved, or that the browser hasn't yet put away (index.html).
+        window.addEventListener("beforeunload", (e) => { if (web.unsaved || web.kept?.idbPersistState) e.preventDefault(); });
     }
     await new Promise((resolve) => {
         let timer = 0;
@@ -64,10 +83,35 @@ EM_ASYNC_JS(void, web_wait_frame, (void), { await new Promise((resolve) => reque
 
 int __real_SDL_WaitEventTimeout(SDL_Event *event, int timeout);
 
+// Files that were dropped, as SDL tells of them elsewhere.
+static int push_dropped(void) {
+    const int count = EM_ASM_INT({ return Module.uiWeb?.dropped?.length ?? 0; });
+    if (!count) return 0;
+    SDL_Event event = { .drop = { .type = SDL_DROPBEGIN, .windowID = 1 } };
+    SDL_PushEvent(&event);
+    for (int i = 0; i < count; i++) {
+        char path[4096];
+        EM_ASM({ stringToUTF8(Module.uiWeb.dropped.shift(), Number($0), $1); }, path, (int)sizeof path);
+        event = (SDL_Event){ .drop = { .type = SDL_DROPFILE, .windowID = 1, .file = SDL_strdup(path) } };
+        if (SDL_PushEvent(&event) <= 0) SDL_free(event.drop.file);
+    }
+    event = (SDL_Event){ .drop = { .type = SDL_DROPCOMPLETE, .windowID = 1 } };
+    SDL_PushEvent(&event);
+    return count;
+}
+
 // SDL_PollEvent is SDL_WaitEventTimeout with no time to wait, so it comes here too.
 int __wrap_SDL_WaitEventTimeout(SDL_Event *event, int timeout) {
+    // SDL's handler of a page that closes says nothing to it, and Emscripten can't read that with 64-bit
+    // memory. web_wait has one.
+    static int is_quiet;
+    if (!is_quiet) {
+        is_quiet = 1;
+        emscripten_set_beforeunload_callback(NULL, NULL);
+    }
     const Uint64 start = SDL_GetTicks64();
     for (;;) {
+        push_dropped();
         if (__real_SDL_WaitEventTimeout(event, 0)) return 1;
         // A loop that only looks, a script's, never waits: this is its threads' turn.
         if (timeout == 0) return web_run_threads() ? __real_SDL_WaitEventTimeout(event, 0) : 0;
@@ -82,8 +126,8 @@ int __wrap_SDL_WaitEventTimeout(SDL_Event *event, int timeout) {
         const double until = web_get_thread_wait();
         if (until >= 0 && (left < 0 || until < left)) left = (int)until;
         web_wait(left);
-        // The theme isn't in SDL's queue: the host asks for it once this returns.
-        if (EM_ASM_INT({ return Module.uiWeb.themeChanged ? 1 : 0; })) return 0;
+        // The theme and the file picker aren't in SDL's queue: the host asks for them once this returns.
+        if (EM_ASM_INT({ return Module.uiWeb.themeChanged || Module.uiWeb.picked !== undefined ? 1 : 0; })) return 0;
     }
 }
 
@@ -129,6 +173,49 @@ char *__wrap_SDL_GetClipboardText(void) {
     EM_ASM({ stringToUTF8(Module.uiWeb.clip, Number($0), $1); }, text, len + 1);
     return text;
 }
+
+// ---- files in and out
+
+// The browser's picker, which it shows for a moment after a press of a button or a key.
+void ui_web_ask_file(void) {
+    EM_ASM({
+        const web = Module.uiWeb;
+        const input = document.createElement("input");
+        input.type = "file";
+        const answer = (path) => { web.picked = path; web.wake?.(); };
+        input.onchange = async () => answer(input.files.length ? await web.takeIn(input.files[0]) : "");
+        input.oncancel = () => answer("");
+        web.picked = undefined;
+        web.picker = input;                    // kept: one nobody holds may never answer
+        input.click();
+    });
+}
+
+int ui_web_take_picked(char *into, size_t size) {
+    return EM_ASM_INT({
+        const path = Module.uiWeb?.picked;
+        if (path === undefined) return -1;
+        Module.uiWeb.picked = undefined;
+        return stringToUTF8(path, Number($0), Number($1));
+    }, into, size);
+}
+
+int ui_web_give_file(const char *path, size_t len) {
+    return EM_ASM_INT({
+        try {
+            const path = UTF8ToString(Number($0), Number($1));
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(new Blob([Module.FS.readFile(path)]));
+            link.download = path.slice(path.lastIndexOf("/") + 1);
+            Module.FS.unlink(path);
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+            return 0;
+        } catch { return 1; }
+    }, path, len);
+}
+
+void ui_web_note_unsaved(int is_unsaved) { EM_ASM({ (Module.uiWeb ||= {}).unsaved = $0 !== 0; }, is_unsaved); }
 
 // ---- printing
 

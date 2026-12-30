@@ -321,7 +321,10 @@ stages no location (`ui_gl::compile_shader`). A script (`--headless --script`) u
 browser's events: test a change to waiting or input with `drive_web.mjs`'s steps. Threads take turns on
 the page's one (`ui/web/threads.c`): a task that computes for long holds the page up. A package with a
 folder for each system may have a `web` one, else a page has its `linux` and `posix`. A page is one
-window: `ui_sdl::HAS_MANY_WINDOWS` is false, and docks open none.
+window: `ui_sdl::HAS_MANY_WINDOWS` is false, and docks open none. Nor does its user see folders
+(`HAS_FOLDERS`): `ask_file` gives a copy of what was picked, `give_file` downloads one, and a page asks
+before it closes with work that isn't saved (`note_unsaved`). With `build_web.py --keep NAME` the files
+of the program's home stay in the browser, for one page at a time.
 
 demo_gl's options: `--font PATH` (default the platform's, `C:/Windows/Fonts/segoeui.ttf` on
 Windows), `--icons PATH` (the icon font; default Lucide's, `ui/icons/lucide/lucide.ttf` from the
