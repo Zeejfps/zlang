@@ -9,6 +9,7 @@
 //    frame as those after it; the header held at the top.
 //  - The keys, going to a file and to a change, finding in files that aren't there yet, a selection copied
 //    from out of view, diffs let go of.
+//  - Each file with long lines has its own bar, which moves that file alone.
 
 use std::{Io, Mem, Test, arena, heap, list, utf8}
 
@@ -751,6 +752,89 @@ namespace diffview_tests {
                 }
                 @expect(&t, bar == row.rect.x)
                 @expect(&t, content >= row.rect.x + ui::to_pixels{ ui, length = 8.0 })
+                free_stack_scene{ &s }
+            }
+        }
+    }
+
+    // A diff of one hunk of `lines` lines, one of them `long` characters.
+    fn write_long_diff { heap: *mut heap::Heap, lines: u32, long: u32 } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = heap::alloc, heap }
+        try utf8::push_fmt{ &b, text = @fmt("@@ -1,0 +1,{} @@\n+", lines) }
+        for _ in 0..long { try utf8::push_fmt{ &b, text = @fmt("{}", "x") } }
+        try utf8::push_fmt{ &b, text = @fmt("{}", "\n") }
+        for i in 1..lines { try utf8::push_fmt{ &b, text = @fmt("+line {}\n", i) } }
+        return utf8::view{ b }.bytes
+    }
+
+    fn find_bar { rig: ViewRig, file: usize } -> ?ui::Rect {
+        let node = ui::find_node{ ui = rig.ui, path = get_bar_path{ file } } ifnull { return null }
+        return node.rect
+    }
+
+    fn get_bar_path { file: usize } -> []u8 { return ["a00.rs/across", "a01.rs/across", "a02.rs/across", "a03.rs/across"][file] }
+
+    #test
+    fn each_file_scrolls_sideways_by_its_own_bar { mut t: Test, mut mem: Mem } -> ! {
+        for scale in [1.0, 1.25, 1.5] {
+            for split in [false, true] {
+                let mut arena = ui_check::make_heap{ &mem }
+                let mut h = heap::new{ &mem }
+                let mut s = try make_stack_scene{ heap = &h, count = 4 }
+                s.gives = false
+                s.opts.shape.split = split
+                let mut rig = try make_stack_rig{ &arena, heap = &h, scale, width = 900, height = 600 }
+                step_stack{ rig = &rig, &s, count = 2 }
+                // The second has no long line, the third is higher than the view.
+                for i in 0..4 { try give_doc{ &s, file = i, text = try write_long_diff{ heap = &h, lines = if i == 2 { 60 } else { 4 }, long = if i == 1 { 5 } else { 300 } } } }
+                step_stack{ rig = &rig, &s, count = 3 }
+                @expect(&t, get_entry{ s, file = 0 }.bar and not get_entry{ s, file = 1 }.bar and get_entry{ s, file = 2 }.bar)
+                let room = s.stack.measures.bar
+                let view_y = (find_header{ rig, name = "a00.rs/header" } ifnull ui::Rect{ .. }).y
+                let bottom = view_y + s.stack.view_h
+                // One is at its file's end, the other at the view's while its file goes on below.
+                let first = find_bar{ rig, file = 0 } ifnull { @panic("no bar") }
+                let third = find_bar{ rig, file = 2 } ifnull { @panic("no bar") }
+                @expect(&t, find_bar{ rig, file = 1 } == null)
+                @expect(&t, first.y >= view_y + list::items{ list = s.stack.ends }[0] - room and first.y + first.h < view_y + list::items{ list = s.stack.ends }[0])
+                @expect(&t, third.y >= bottom - room and third.y + third.h < bottom and list::items{ list = s.stack.ends }[2] > s.stack.view_h)
+                // The wheel across moves what is under the pointer, and nothing where that has no bar.
+                for file at k in [0, 1, 2] {
+                    _ = ui_test::move_pointer{ ui = &rig.ui, x = 500, y = view_y + get_top{ s, file } + s.stack.measures.header + s.stack.measures.hunk + 3 }
+                    step_stack{ rig = &rig, &s, count = 2 }
+                    _ = ui_test::turn_wheel{ ui = &rig.ui, dx = @as(f32, k + 1), dy = 0.0 }
+                    step_stack{ rig = &rig, &s, count = 3 }
+                }
+                let one = get_entry{ s, file = 0 }.shift
+                @expect(&t, one > 0 and get_entry{ s, file = 1 }.shift == 0 and get_entry{ s, file = 2 }.shift == one * 3)
+                // Over a header too.
+                _ = ui_test::move_pointer{ ui = &rig.ui, x = 500, y = view_y + 5 }
+                step_stack{ rig = &rig, &s, count = 2 }
+                _ = ui_test::turn_wheel{ ui = &rig.ui, dx = 1.0, dy = 0.0 }
+                step_stack{ rig = &rig, &s, count = 3 }
+                @expect(&t, get_entry{ s, file = 0 }.shift == one * 2 and get_entry{ s, file = 2 }.shift == one * 3)
+                // The thumb dragged to the end: its file is marked, and the keys are for it.
+                @expect(&t, (find_bar{ rig, file = 0 } ifnull first).x > first.x)
+                @expect(&t, ui_test::drag{ d = &rig.d, ui = &rig.ui, path = "a00.rs/across", dx = 2000, dy = 0, show = show_stack_scene{ &s, _ } })
+                step_stack{ rig = &rig, &s, count = 2 }
+                let far = get_entry{ s, file = 0 }.shift
+                let doc = get_entry{ s, file = 0 }.doc ifnull { @panic("no diff") }
+                @expect(&t, far > one * 2 and far < doc.view.widest and not ui::has_selection{ select = doc.view.select[1] } and get_entry{ s, file = 2 }.shift == one * 3)
+                @expect(&t, diffview::get_marked{ stack = s.stack } == 0)
+                tap_stack{ rig = &rig, &s, key = ui::Key::left, mods = 0 }
+                @expect(&t, get_entry{ s, file = 0 }.shift == far - one and get_entry{ s, file = 2 }.shift == one * 3)
+                // It is where it was after its file was out of view.
+                diffview::go_to_file{ stack = &s.stack, path = "d1/a03.rs" }
+                step_stack{ rig = &rig, &s, count = 4 }
+                @expect(&t, find_bar{ rig, file = 0 } == null)
+                diffview::go_to_file{ stack = &s.stack, path = "d0/a00.rs" }
+                step_stack{ rig = &rig, &s, count = 3 }
+                @expect(&t, get_entry{ s, file = 0 }.shift == far - one)
+                // Wrapped there is none, nor room for one.
+                s.opts.shape.wrap = true
+                step_stack{ rig = &rig, &s, count = 3 }
+                @expect(&t, not get_entry{ s, file = 0 }.bar and find_bar{ rig, file = 0 } == null)
+                @expect(&t, rig.d.unclean == 0)
                 free_stack_scene{ &s }
             }
         }

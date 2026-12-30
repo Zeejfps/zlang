@@ -470,12 +470,12 @@ namespace diffview {
         return ask
     }
 
-    // One bar under both sides: as long as the view, its thumb the part of the widest line that shows.
+    // One bar under both sides, from `left` on: its thumb is the part of the widest line that shows.
     // `bottom`: where it ends, in the element open now, whose id is `own`.
-    fn add_side_bar { mut ui: ui::Ui, own: ui::Id, laying: Laying, widest: i32, code_w: i32, shift: i32, width: i32, bottom: i32, bar_h: i32 } {
+    fn add_side_bar { mut ui: ui::Ui, own: ui::Id, laying: Laying, widest: i32, code_w: i32, shift: i32, left: i32, width: i32, bottom: i32, bar_h: i32 } {
         let part = @as(f64, width) / @as(f64, @max(code_w, 1))
         let long = ui::text_lines::Long{ font = laying.font, size = laying.size, color = ui.theme.text, effect = ui::TextEffect{ .. }, align = ui::Align::start, lh = 1, across = true, own,
-            place = ui::LongPlace{ width, .. }, widest = @saturate(i32, @as(f64, widest) * part), shift = @saturate(i32, @as(f64, shift) * part) }
+            place = ui::LongPlace{ pad = ui::Sides{ left, .. }, width, .. }, widest = @saturate(i32, @as(f64, widest) * part), shift = @saturate(i32, @as(f64, shift) * part) }
         ui::text_lines::add_across_bar{ &ui, long, bottom = @as(i64, bottom), bar_h }
     }
 
