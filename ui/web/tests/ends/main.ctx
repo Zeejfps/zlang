@@ -1,0 +1,37 @@
+// The page is told that a program has ended, however it does, after it has waited (ui/web/system.ctx):
+//
+//   python ui/tools/build_web.py ui/web/tests/ends --out out/ends
+//   node ui/tools/drive_web.mjs out/ends --arg return end wait=500       # it ended with 3
+//   node ui/tools/drive_web.mjs out/ends --arg panic end wait=500        # it ended with 134, and drive_web with 1
+//   node ui/tools/drive_web.mjs out/ends --arg task-panic end wait=500   # likewise
+//
+// None prints "went on": nothing of a program runs once it has ended.
+use std::{Args, Io, Threads, io, task, thread}
+
+const MS: u64 = 1000000
+
+fn go_on { mut io: Io, mut threads: Threads } -> ! {
+    thread::sleep{ &threads, nanoseconds = 300 * MS }
+    try task::check_cancelled{ &threads }
+    io::print_fmt{ &io, text = @fmt("went on\n") }
+    io::flush{ &io }
+}
+fn fail { mut threads: Threads } {
+    thread::sleep{ &threads, nanoseconds = 20 * MS }
+    @panic("as asked")
+}
+
+fn main { mut io: Io, mut threads: Threads, args: Args } -> !i32 {
+    let how: []u8 = if args.len > 0 { args[0] } else { "return" }
+    let mut other: task::Task(!)
+    try task::start_blocking{ &threads, task = &other, run = go_on{ &io, &threads, _ } }
+    if how == "panic" { fail{ &threads } }
+    if how == "task-panic" {
+        let mut g = task::Group{ .. }
+        try task::start_blocking_in{ &threads, group = &g, run = fail_in_task{ &threads, _ } }
+        try task::wait_all{ &threads, group = &g }
+    }
+    task::cancel{ &threads, task = &other } iferr {}
+    return 3
+}
+fn fail_in_task { mut threads: Threads } -> ! { fail{ &threads } }

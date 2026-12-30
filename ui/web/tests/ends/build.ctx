@@ -1,0 +1,4 @@
+use build::Build
+
+// How a program ends in a browser: main.ctx says how it is run.
+fn build { mut b: Build } { _ = build::exe{ &b, name = "web_ends", root = "." } }

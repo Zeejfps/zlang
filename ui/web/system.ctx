@@ -154,4 +154,9 @@ namespace web {
         emscripten_force_exit{ &page, code }
         return code
     }
+
+    // What ends a program that panics. Emscripten's exit stops only the call it is in once the program has ever
+    // waited: the page isn't told, and what waits would go on.
+    #c_export{ name = "web_exit" }
+    fn exit_program { mut page: Page, code: i32 } { emscripten_force_exit{ &page, code } }
 }

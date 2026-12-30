@@ -312,6 +312,7 @@ python ui/tools/build_web.py --out out/web                # ui/samples/demo_gl a
 python -m http.server -d out/web 8000                     # then http://localhost:8000/?arg=--page&arg=Text
 node ui/tools/drive_web.mjs out/web click=66,174 shot=out/web.png     # in headless Chrome, with real input
 python ui/tools/build_web.py ui/web/tests/threads --out out/threads && node ui/tools/drive_web.mjs out/threads end     # its last lines: 0 failed, ended with 0
+python ui/tools/build_web.py ui/web/tests/ends --out out/ends     # then as ui/web/tests/ends/main.ctx says: how a program ends
 ```
 
 `ui/sdl/web` is the page's layer of `ui_sdl`. `ui/web` is what SDL and the C library lack there: ctxlang

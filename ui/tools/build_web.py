@@ -39,7 +39,7 @@ FONTS_AT = "/usr/share/fonts/truetype/dejavu"
 
 # What std calls of the C library that ui/web's files stand in for: their export web_NAME is called in NAME's
 # place, and what they themselves call c_NAME is the library's own.
-REPLACED = ["open", "fcntl", "prctl", "syscall", "mmap", "munmap", "__errno_location",
+REPLACED = ["open", "fcntl", "prctl", "syscall", "mmap", "munmap", "__errno_location", "exit",
             "nanosleep", "sched_yield", "eventfd", "read", "write", "close", "poll"]
 REPLACED += [f"pthread_{name}" for name in ["attr_init", "attr_setstacksize", "attr_destroy", "create", "detach", "join", "self", "setname_np",
                                             "mutex_lock", "mutex_trylock", "mutex_unlock", "mutex_destroy",
