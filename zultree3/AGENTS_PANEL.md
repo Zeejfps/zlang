@@ -7,9 +7,9 @@ Claude Code and Codex run in terminals. This panel lists them all: which works o
 - Every agent is a row under its repo and worktree: its state, its task, how long it has been so, and a line on what it does or asks.
 - **Where it works** counts, not where it was started. One started in `main` that edits another worktree is listed under that one.
 - A click goes to its terminal, wherever that is in the dock. Rows stay in their place.
-- The same mark is on the terminal's tab and at the end of the repo's row. The status bar says how many need you.
+- The same mark is at the end of the repo's row. The terminal's tab has a dot when its agent needs you, finished or failed. The status bar says how many need you.
 - While no window of the app is in use, an agent that comes to need you is a notification of the system. A click goes to it.
-- **New agent** opens a terminal and types `claude` or `codex` in it. One started by hand is listed all the same.
+- **New agent** asks which program, and in which repo or worktree of the list; then it opens a terminal there and types `claude` or `codex` in it. One started by hand is listed all the same.
 - An agent that ran when the app was closed is listed as not running. A click resumes its session.
 
 | State | |

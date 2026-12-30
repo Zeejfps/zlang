@@ -1185,6 +1185,9 @@ paste-flatten = Paste as One Line
 
 ## The Agents tab: Claude Code and Codex in the terminals.
 agent-new = New agent
+agent-program = Agent
+agent-start-in = Start in
+agent-start = Start
 agent-new-here = New agent in this folder
 agent-only-needing = Show only agents that need you
 agent-none = No agents are running

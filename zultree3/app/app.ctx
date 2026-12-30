@@ -37,7 +37,8 @@
 //   hold.ctx          the answer before, while the next is read    dates.ctx, measures.ctx
 //   terminals.ctx     the terminals: opening, following and closing them; terminal_view.ctx a terminal's tab,
 //                     over term/view; terminal_dialogs.ctx what is asked of them
-//   agents.ctx        the agents in the terminals, over ../agents; agents_panel.ctx the Agents tab
+//   agents.ctx        the agents in the terminals, over ../agents; agents_panel.ctx the Agents tab,
+//                     agent_dialog.ctx where a new one is to start
 //   status_bar.ctx, notices.ctx, welcome.ctx, theme.ctx, keys.ctx
 
 use std::{Fs, fs, heap, list}
@@ -418,8 +419,7 @@ namespace zultree3 {
                         if let o = find_opened{ tabs = app.tabs, tab = id } { if o.passing { ui::set_dock_tab_italic{ &dock } } }
                         if let t = find_terminal{ app, tab = id } { add_terminal_items{ &ui, &app, &dock, t } }
                     }
-                    ui::set_dock_tab_icon{ &dock, icon = get_shown_icon{ app, tab = id } }
-                    if is_working{ app, tab = id } { ui::set_dock_tab_busy{ &dock } }
+                    ui::set_dock_tab_icon{ &dock, icon = get_tab_icon{ tabs = app.tabs, tab = id } }
                 }
                 panel{ id } => {
                     if id == TAB_REPOS {

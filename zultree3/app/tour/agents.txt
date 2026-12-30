@@ -70,8 +70,31 @@ text "status repo" harbor
 expect "staged"
 # A new one is typed into a shell of its own.
 click "new agent"
-frames 3
-expect "new agent menu/new codex"
-click "new agent menu/new claude"
 frames 4
-await "terminal 4" "claude"
+# The active repo is picked, and the keys are the list's.
+value "agent program" 0
+expect "agent repos/#0/name" selected
+shot {shot}-new.png
+click "agent program"
+frames 3
+shot {shot}-program.png
+key down
+key enter
+frames 3
+value "agent program" 1
+click "agent repos/#0"
+frames 3
+key down
+frames 3
+expect "agent repos/#1/name" selected
+text "agent repos/#1/name" lantern
+key enter
+frames 4
+await "terminal 4" "codex"
+text "status repo" harbor
+# What was started last is what is offered next.
+click "new agent"
+frames 4
+value "agent program" 1
+click "start agent/cancel"
+frames 3

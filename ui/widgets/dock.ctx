@@ -217,7 +217,7 @@ namespace ui {
     // A tab's header as the program gave it this frame; `tip`: its tooltip when that is not its label
     // (set_dock_tab_tip); `icon`: before its label (set_dock_tab_icon); `menu`: its menu was begun; `italic`: its
     // label's letters are (set_dock_tab_italic).
-    struct DockLabel { text: Span = Span{ .. }, tip: Span = Span{ .. }, icon: ?Icon = null, dot: ?Color = null, closable: bool = true, menu: bool = false, italic: bool = false, busy: bool = false }
+    struct DockLabel { text: Span = Span{ .. }, tip: Span = Span{ .. }, icon: ?Icon = null, dot: ?Color = null, closable: bool = true, menu: bool = false, italic: bool = false }
 
     // A button the program puts in a group's strip right after its tabs (a new tab of the
     // group's kind): its icon, its tooltip and the program's key for it, which a click gives back
@@ -530,14 +530,6 @@ namespace ui {
         if dock.phase != DOCK_ASK or dock.asked >= dock.count { return }
         let k = @as(usize, dock.asked)
         dock.labels[k].icon = icon
-        name_dock_tab{ &dock, tab = dock.tabs[k], info = dock.labels[k] }
-    }
-
-    // A spinner in the place of the icon of the tab being asked for, after its set_dock_tab_icon: something goes on in it.
-    fn set_dock_tab_busy { mut dock: Dock } {
-        if dock.phase != DOCK_ASK or dock.asked >= dock.count { return }
-        let k = @as(usize, dock.asked)
-        dock.labels[k].busy = true
         name_dock_tab{ &dock, tab = dock.tabs[k], info = dock.labels[k] }
     }
 
@@ -1182,7 +1174,7 @@ namespace ui {
             end{ &ui, scope = dot }
         }
         let color = if on or ghost != null { t.text } else { t.text_muted }
-        if let icon = info.icon { add_dock_icon{ &ui, icon = if info.busy { null } else { icon }, color = if info.busy { t.info } else { color } } }
+        if let icon = info.icon { add_dock_icon{ &ui, icon, color } }
         add_text{ &ui, text = label, style = TextStyle{ font = get_dock_font{ theme = t, info }, color, overflow = Overflow::ellipsis, .. }, box = Box{ width = GROW, .. } }
         if info.closable and ghost == null {
             if let it = close {
@@ -1197,11 +1189,10 @@ namespace ui {
 
     fn get_dock_icon_width { theme: Theme } -> f32 { return pick_max_f32{ a = DOCK_ICON, b = get_mark_size{ theme } } }
 
-    // `icon` null: a spinner.
-    fn add_dock_icon { mut ui: Ui, icon: ?Icon, color: Color } {
+    fn add_dock_icon { mut ui: Ui, icon: Icon, color: Color } {
         let t = ui.theme
         let column = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ width = fix{ size = get_dock_icon_width{ theme = t } }, align_x = Align::center, align_y = Align::center, .. } }
-        if let own = icon { add_icon{ &ui, icon = own, size = get_mark_size{ theme = t }, color } } else { add_spinner{ &ui, size = get_mark_size{ theme = t }, color } }
+        add_icon{ &ui, icon, size = get_mark_size{ theme = t }, color }
         end{ &ui, scope = column }
     }
 

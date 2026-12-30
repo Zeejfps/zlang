@@ -75,19 +75,7 @@ namespace zultree3 {
         }
     }
 
-    // On its tab: how its agent is, and a dot where that is for the user to know.
-    fn get_shown_icon { app: App, tab: u64 } -> ui::Icon {
-        let t = find_terminal{ app, tab } ifnull { return get_tab_icon{ tabs = app.tabs, tab } }
-        let a = t.agent ifnull { return get_tab_icon{ tabs = app.tabs, tab } }
-        return get_agent_look{ theme = ui::Theme{ .. }, state = a.state }.icon
-    }
-
-    fn is_working { app: App, tab: u64 } -> bool {
-        let t = find_terminal{ app, tab } ifnull { return false }
-        let a = t.agent ifnull { return false }
-        return a.state == AgentState::working
-    }
-
+    // On its terminal's tab: a dot, where how the agent is is for the user to know.
     fn get_tab_dot { theme: ui::Theme, app: App, tab: u64 } -> ?ui::Color {
         let t = find_terminal{ app, tab } ifnull { return null }
         let a = t.agent ifnull { return null }
@@ -98,7 +86,14 @@ namespace zultree3 {
         return match state { needs => tr::agent_needs{ lang }, working => tr::agent_working{ lang }, finished => tr::agent_finished{ lang }, failed => tr::agent_failed{ lang }, idle => tr::agent_idle{ lang } }
     }
 
-    fn get_maker_name { maker: agents::Maker } -> []u8 { return if maker == agents::Maker::claude { "Claude Code" } else { "Codex" } }
+    // Every program there is, in the order they are offered.
+    const MAKER_COUNT: usize = 2
+    const MAKERS: [MAKER_COUNT]agents::Maker = [agents::Maker::claude, agents::Maker::codex]
+
+    fn get_maker_name { maker: agents::Maker } -> []u8 { return match maker { claude => "Claude Code", codex => "Codex" } }
+
+    // What it is started with in a shell.
+    fn get_maker_word { maker: agents::Maker } -> []u8 { return match maker { claude => "claude", codex => "codex" } }
 
     // What the user named the terminal, else what the agent works on, else which program it is.
     fn get_agent_name { t: *Terminal } -> []u8 {
@@ -197,12 +192,7 @@ namespace zultree3 {
         let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
         {
             let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 30.0 }, padding = ui::Insets{ left = 6.0, right = 4.0, .. }, gap = 4.0, align_y = ui::Align::center, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
-            let anchor = ui::make_id{ ui, name = "new agent" }
-            let enabled = can_use{ app, command = Command::new_terminal, repo = 0 }
-            let pressed = add_flat_button{ &ui, name = "new agent", icon = ui::lucide::plus, tip = tr::agent_new{ lang }, enabled }
-            let menu = ui::begin_button_menu{ &ui, id = "new agent menu", anchor, open = pressed, opts = ui::Opts{ .. } }
-            if menu.open { add_maker_items{ &ui, &app, repo = app.store.active, folder = "" } }
-            ui::end{ &ui, scope = menu }
+            if add_flat_button{ &ui, name = "new agent", icon = ui::lucide::plus, tip = tr::agent_new{ lang }, enabled = true } { open_new_agent{ &app } }
             if add_flat_toggle{ &ui, name = "only needing", icon = ui::lucide::diamond, tip = tr::agent_only_needing{ lang }, on = app.agents.only } {
                 app.agents.only = not app.agents.only
                 note_change{ &app }
@@ -220,8 +210,8 @@ namespace zultree3 {
     }
 
     fn add_maker_items { mut ui: ui::Ui, mut app: App, repo: u64, folder: []u8 } {
-        for maker in [agents::Maker::claude, agents::Maker::codex] {
-            if ui::add_menu_item{ &ui, label = get_maker_name{ maker }, opts = ui::Opts{ id = if maker == agents::Maker::claude { "new claude" } else { "new codex" }, icon = ui::lucide::bot, .. } } { start_agent{ &app, maker, repo, folder, resumes = null } }
+        for maker in MAKERS {
+            if ui::add_menu_item{ &ui, label = get_maker_name{ maker }, opts = ui::Opts{ id = get_maker_word{ maker }, icon = ui::lucide::bot, .. } } { start_agent{ &app, maker, repo, folder, resumes = null } }
         }
     }
 
