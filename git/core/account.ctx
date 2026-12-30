@@ -7,7 +7,9 @@
 //   is_github_host   whether GCM takes a host for GitHub's
 //
 // Which of them a git takes for a remote is git's setting credential.https://HOST.username, which
-// make_profile_env gives (profile.ctx). A name in the remote's own URL goes before it.
+// make_profile_env gives (profile.ctx). A name in the remote's own URL goes before it. With it goes GCM as the one
+// credential helper for that host: the user's may be another, as GitHub's own `gh`, which has other accounts, or
+// answers for one of them only.
 //
 // The GCM that is run is the one git finds. The environment variable that the program's
 // Names.manager names, or an entry of it in Said.env, gives another program to run in its place, or none where
@@ -122,17 +124,29 @@ namespace git {
         try add_args{ &args, more = ["--url", list::items{ list = url }] }
     }
 
+    // What the variable Names.manager says of GCM: `usual` where it isn't set, for the one that git finds.
+    union GivenManager { usual, none, program{ path: []u8 } }
+
+    fn find_given_manager { mut proc: Proc, mut fs: Fs, names: Names, env: [][]u8 } -> !GivenManager {
+        let key = names.manager
+        let mut given = proc::env{ &proc, name = key }
+        for e in env { if e.len > key.len and e[..key.len] == key and e[key.len] == '=' { given = e[key.len + 1..] } }
+        let path = given ifnull { return GivenManager::usual }
+        if path.len == 0 or not (try look_at{ &fs, path } == fs::Kind::file) { return GivenManager::none }
+        return GivenManager::program{ path }
+    }
+
     // The path of GCM's program, in `into`; null where there is none. A git's shell looks for it, whose
     // PATH has the folders git itself looks in.
     fn find_manager { mut proc: Proc, mut fs: Fs, mut said: Said, mut into: Text } -> !?[]u8 {
-        let key = said.names.manager
-        let mut given = proc::env{ &proc, name = key }
-        for e in said.env { if e.len > key.len and e[..key.len] == key and e[key.len] == '=' { given = e[key.len + 1..] } }
         list::clear{ list = &into }
-        if let path = given {
-            if path.len == 0 or not (try look_at{ &fs, path } == fs::Kind::file) { return null }
-            _ = try add_text{ text = &into, bytes = path }
-            return list::items{ list = into }
+        match try find_given_manager{ &proc, &fs, names = said.names, env = said.env } {
+            none => { return null }
+            program{ path } => {
+                _ = try add_text{ text = &into, bytes = path }
+                return list::items{ list = into }
+            }
+            usual => {}
         }
         let script: []u8 = "alias.findgcm=!f() { p=$(command -v git-credential-manager) || exit 1; cygpath -w \"$p\" 2>/dev/null || printf '%s\\n' \"$p\"; }; f"
         let end = try run_git{ &proc, &fs, &said, dir = ".", call = Call{ args = ["-c", script, "findgcm"], literal = false, .. }, out = &into, most = NO_MOST }
