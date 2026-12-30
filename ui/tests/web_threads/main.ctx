@@ -1,0 +1,102 @@
+// What std's tasks and threads promise, checked where ui/web/threads.c stands in for the system's:
+//
+//   python ui/tools/build_web.py ui/tests/web_threads --out out/threads
+//   node ui/tools/drive_web.mjs out/threads end            # its last line: 0 failed
+//
+// It runs natively too (`kotor/tools/ctxc run ui/tests/web_threads`), where it must say the same.
+use std::{Clock, Io, Threads, clock, io, sync, task, thread}
+
+const MS: u64 = 1000000
+
+struct Tally { right: u32, wrong: u32 }
+
+fn check { mut io: Io, mut tally: Tally, name: []u8, ok: bool } {
+    if ok { tally.right = tally.right + 1 } else { tally.wrong = tally.wrong + 1 }
+    io::print_fmt{ &io, text = @fmt("{} {}\n", if ok { "ok  " } else { "FAIL" }, name) }
+}
+
+fn square { n: u64 } -> u64 { return n * n }
+fn count_up { mut threads: Threads, n: sync::Atomic(u64), pause: u64 } -> ! {
+    if pause > 0 { thread::sleep{ &threads, nanoseconds = pause } }
+    _ = sync::add{ atomic = n, value = 1 }
+}
+fn put { mut value: u64, next: u64 } { value = next }
+fn put_later { mut threads: Threads, at: sync::Guarded(u64) } -> ! {
+    thread::sleep{ &threads, nanoseconds = 20 * MS }
+    sync::with{ guarded = at, run = put{ next = 7, _ } }
+}
+fn is_seven { value: u64 } -> bool { return value == 7 }
+fn give { mut value: u64 } -> !u64 { return value }
+fn sleep_long { mut threads: Threads } -> ! {
+    thread::sleep{ &threads, nanoseconds = 60000 * MS }
+    try task::check_cancelled{ &threads }
+}
+fn yield_often { mut threads: Threads, n: sync::Atomic(u64) } -> u64 {
+    for _ in 0..100 {
+        _ = sync::add{ atomic = n, value = 1 }
+        thread::yield_now{ &threads }
+    }
+    return 100
+}
+// A deep stack that waits at its bottom.
+fn go_down { mut threads: Threads, left: u32 } -> u64 {
+    if left == 0 {
+        thread::sleep{ &threads, nanoseconds = MS }
+        return 0
+    }
+    return go_down{ &threads, left = left - 1 } + @as(u64, left)
+}
+fn wait_all { mut threads: Threads, mut group: task::Group } -> bool { return task::wait_all{ &threads, &group } is ok }
+
+fn main { mut io: Io, mut threads: Threads, mut clock: Clock } -> !i32 {
+    let mut tally = Tally{ right = 0, wrong = 0 }
+
+    let mut one: task::Task(u64)
+    try task::start_concurrent{ &threads, task = &one, run = square{ n = 12, _ } }
+    check{ &io, &tally, name = "a task's result", ok = task::wait{ &threads, task = &one } == 144 }
+
+    let n = try sync::atomic(u64){ &threads, value = 0 }
+    {
+        let mut g = task::Group{ .. }
+        for i in 0..200 { try task::start_blocking_in{ &threads, group = &g, run = count_up{ &threads, n, pause = @as(u64, i % 5) * MS, _ } } }
+        check{ &io, &tally, name = "200 at once, some asleep", ok = wait_all{ &threads, group = &g } and sync::load{ atomic = n } == 200 }
+    }
+
+    let at = try sync::make(u64){ &threads, value = 0 }
+    {
+        let mut g = task::Group{ .. }
+        try task::start_blocking_in{ &threads, group = &g, run = put_later{ &threads, at, _ } }
+        let got = sync::when{ &threads, guarded = at, ready = is_seven{ _ }, run = give{ _ } } iferr 0
+        check{ &io, &tally, name = "waited for a value under a lock", ok = got == 7 }
+        _ = wait_all{ &threads, group = &g }
+    }
+
+    {
+        let began = clock::read_monotonic{ &clock }
+        let mut slow: task::Task(!)
+        try task::start_blocking{ &threads, task = &slow, run = sleep_long{ &threads, _ } }
+        check{ &io, &tally, name = "a wait with a time ends", ok = not task::wait_for{ &threads, task = &slow, nanoseconds = 30 * MS } }
+        let stopped = task::cancel{ &threads, task = &slow }
+        let took = clock::read_monotonic{ &clock } - began
+        check{ &io, &tally, name = "a sleeper told to stop, stops", ok = stopped is err and took < 5000 * MS }
+    }
+
+    {
+        sync::store{ atomic = n, value = 0 }
+        let mut a: thread::Handle(u64)
+        let mut b: thread::Handle(u64)
+        try thread::spawn{ &threads, handle = &a, run = yield_often{ &threads, n, _ } }
+        try thread::spawn{ &threads, handle = &b, run = yield_often{ &threads, n, _ } }
+        let sum = thread::join{ &threads, handle = &a } + thread::join{ &threads, handle = &b }
+        check{ &io, &tally, name = "two threads that take turns, joined", ok = sum == 200 and sync::load{ atomic = n } == 200 }
+    }
+
+    let mut deep: task::Task(u64)
+    try task::start_blocking{ &threads, task = &deep, run = go_down{ &threads, left = 1000, _ } }
+    check{ &io, &tally, name = "a thousand calls deep, asleep there", ok = task::wait{ &threads, task = &deep } == 500500 }
+
+    sync::free{ guarded = at }
+    io::print_fmt{ &io, text = @fmt("web_threads: {} right, {} failed\n", tally.right, tally.wrong) }
+    io::flush{ &io }
+    return if tally.wrong == 0 { 0 } else { 1 }
+}

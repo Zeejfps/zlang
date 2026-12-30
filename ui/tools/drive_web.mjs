@@ -6,8 +6,8 @@
 // program starts (TO alone, ending in /: an empty folder). The steps, in order: `shot=PATH` a picture;
 // `move=X,Y`, `click=X,Y`, `down=X,Y`, `up=X,Y`, `wheel=X,Y,DY` in the page's own pixels; `type=TEXT`;
 // `key=NAME` (Enter, ArrowDown, Control+a); `size=WxH`; `wait=MS`; `fits` that it draws at the page's own pixels; `dark` and `light` the system's theme;
-// `file=FROM,TO` a file of the program's file system copied out; `frames=MS` how many frames it drew
-// meanwhile; `drag=X,Y,MS` the same with the pointer dragged about; `end` waits for the program to end. It prints the page's console and exits 1 on an error in it. $CHROME names Chrome.
+// `file=FROM,TO` a file of the program's file system copied out, `files=FOLDER,TO` a folder's; `frames=MS` how many frames it drew
+// meanwhile; `drag=X,Y,MS` the same with the pointer dragged about; `ask=EXPRESSION` what the page answers; `end` waits for the program to end. It prints the page's console and exits 1 on an error in it. $CHROME names Chrome.
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
@@ -27,9 +27,10 @@ while (args.length) {
   else steps.push(a);
 }
 const KINDS = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm" };
+let missing;
 const server = createServer((ask, answer) => {
   const path = join(dir, normalize(decodeURIComponent(ask.url.split("?")[0])).replace(/[\\/]$/, "/index.html"));
-  if (!existsSync(path)) return answer.writeHead(404).end();
+  if (!existsSync(path)) { if (extname(path) === ".js" || extname(path) === ".html") missing = path; return answer.writeHead(404).end(); }
   answer.writeHead(200, { "content-type": KINDS[extname(path)] ?? "application/octet-stream" }).end(readFileSync(path));
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -68,7 +69,7 @@ const ask = async (expression) => {
   if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
   return r.result.value;
 };
-const until = async (expression, ms, what) => { for (const end = Date.now() + ms; !(await ask(expression)); await sleep(50)) if (Date.now() > end) throw new Error(`${what} took over ${ms} ms`); };
+const until = async (expression, ms, what) => { for (const end = Date.now() + ms; !(await ask(expression)); await sleep(50)) if (missing) throw new Error(`there is no ${missing}`); else if (Date.now() > end) throw new Error(`${what} took over ${ms} ms`); };
 const resize = () => call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile: false });
 const mouse = (type, x, y, more = {}) => call("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" || type === "mouseWheel" ? "none" : "left", clickCount: 1, ...more });
 const CODES = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35, PageUp: 33, PageDown: 34 };
@@ -120,6 +121,12 @@ try {
     }
     else if (name === "dark" || name === "light") await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: name }] });
     else if (name === "file") { const [from, to] = value.split(","); writeFileSync(to, Buffer.from(await ask(`btoa(Array.from(Module.FS.readFile(${JSON.stringify(from)}), (b) => String.fromCharCode(b)).join(""))`), "base64")); }
+    else if (name === "ask") console.log(`drive_web: ${value}: ${JSON.stringify(await ask(value))}`);
+    else if (name === "files") {
+      const [from, to] = value.split(",");
+      for (const f of await ask(`Module.FS.readdir(${JSON.stringify(from)}).filter((f) => Module.FS.isFile(Module.FS.stat(${JSON.stringify(from)} + "/" + f).mode))`))
+        writeFileSync(join(to, f), Buffer.from(await ask(`btoa(Array.from(Module.FS.readFile(${JSON.stringify(from)} + "/" + ${JSON.stringify(f)}), (b) => String.fromCharCode(b)).join(""))`), "base64"));
+    }
     else if (name === "frames") {
       await count();
       await sleep(Number(value));

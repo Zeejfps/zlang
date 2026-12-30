@@ -207,6 +207,8 @@ namespace ui {
         // The part of the dock the pointer is over: where the carry would go there, from its last
         // frame, and that dock's root.
         target: ?DockPlace = null, target_root: u8 = DOCK_NONE,
+        // Whether the host can open windows: without, a dock is as one given none (a browser's page).
+        can_open: bool = true,
     }
 
     // What the program records at this step of the loop.
@@ -308,6 +310,7 @@ namespace ui {
         _ = begin_element{ &ui, id = room, axis = Axis::column, box = Box{ width = GROW, height = GROW, .. } }
         _ = push_id{ &ui, name = id }
         let mut dock = Dock{ scope = outer, id = dock_id, layout, root, opts, room, .. }
+        if let w = opts.windows { if not w.can_open { dock.opts.windows = null } }
         let v = load_state{ &ui, id = dock_id }
         // The group focused last, by its serial: a group made since at its index is not it.
         let was = find_dock_serial{ layout = layout.*, serial = @trunc(u32, v.i[0]) }

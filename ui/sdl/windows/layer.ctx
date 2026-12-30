@@ -7,6 +7,9 @@ namespace ui_sdl {
     // ---- what the host keeps of the platform
 
     const NATIVE_GL: GlWish = DESKTOP_GL
+    const HAS_MANY_WINDOWS: bool = true
+    // The most to ask of mem::reserve for an arena: address space, which costs nothing here.
+    const ROOM_FOR_ARENA: usize = 4294967296
     type NativeWatch = WindowsWatch                // the system's theme, and DWM's calls (theme.ctx)
     type NativeClipboard = WindowsClipboard        // the clipboard's pictures (clipboard.ctx)
     type NativeOwners = WindowsOwnerCalls          // owned and modal windows (owner.ctx)

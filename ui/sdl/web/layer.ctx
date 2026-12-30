@@ -9,6 +9,13 @@ namespace ui_sdl {
     // WebGL 2 is OpenGL ES 3.0.
     const NATIVE_GL: GlWish = GlWish{ major = 3, minor = 0, profile = GL_CONTEXT_PROFILE_ES, flags = 0 }
 
+    // A page is one window.
+    const HAS_MANY_WINDOWS: bool = false
+
+    // The most to ask of mem::reserve for an arena. A browser on Windows has all of it set aside for the page,
+    // though it takes no memory until it is used.
+    const ROOM_FOR_ARENA: usize = 1073741824
+
     type NativeWatch = NoNative
     type NativeClipboard = NoNative
     type NativeOwners = NoNative

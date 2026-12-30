@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds a ctxlang program over ui_sdl for a browser: WebAssembly and WebGL 2, by Emscripten.
 
-    python ui/tools/build_web.py [DIR] [--out OUT] [--title TITLE] [--emsdk EMSDK] [--names] [--quick]
+    python ui/tools/build_web.py [DIR] [--out OUT] [--title TITLE] [--emsdk EMSDK] [--args ARGS] [--names] [--quick]
 
 DIR is the program's (ui/samples/demo_gl), OUT the folder the page is put in (out/web). Serve OUT over
 HTTP (`python -m http.server -d OUT`): a browser runs no WebAssembly from a file. EMSDK is Emscripten's
@@ -13,6 +13,7 @@ and ui/sdl/web's and the shaders for ui/gl_es's; `ctxc build` makes one C file o
 """
 import argparse
 import hashlib
+import json
 import os
 import pathlib
 import re
@@ -35,7 +36,11 @@ FONTS = ["DejaVuSans", "DejaVuSans-Bold", "DejaVuSans-Oblique", "DejaVuSans-Bold
          "DejaVuSansMono", "DejaVuSansMono-Bold", "DejaVuSansMono-Oblique", "DejaVuSansMono-BoldOblique"]
 FONTS_AT = "/usr/share/fonts/truetype/dejavu"
 
-REPLACED = ["open", "fcntl", "prctl", "syscall", "mmap", "munmap"]                   # by web.c's web_NAME
+REPLACED = ["open", "fcntl", "prctl", "syscall", "mmap", "munmap", "__errno_location"]   # by web.c's web_NAME
+THREADED = [f"pthread_{name}" for name in ["attr_init", "attr_setstacksize", "attr_destroy", "create", "detach", "join", "self", "setname_np",
+                                           "mutex_lock", "mutex_trylock", "mutex_unlock", "mutex_destroy",
+                                           "cond_wait", "cond_timedwait", "cond_signal", "cond_broadcast", "cond_destroy"]]
+THREADED += ["nanosleep", "usleep", "sched_yield", "eventfd", "read", "write", "close", "poll"]     # by threads.c's
 WRAPPED = ["SDL_WaitEventTimeout", "SDL_GL_SwapWindow", "SDL_SetWindowSize", "SDL_SetWindowMinimumSize",
            "SDL_SetClipboardText", "SDL_GetClipboardText"]
 
@@ -66,7 +71,8 @@ def list_program(folder, work):
     """What `ctxc build` takes of the program: its files, with the flags that go before one."""
     listing = work / "files.txt"
     run_ctxc("graph", pathlib.Path(folder).as_posix(), (work / "gen").as_posix(), listing.as_posix())
-    layer = re.compile(re.escape((UI / "sdl").as_posix()) + "/(windows|macos|linux|posix)/")
+    layer = re.compile(r"(.*)/(windows|macos|linux|posix)/[^/]+\.ctx")
+    layered = []
     shaders = (UI / "gl/glsl").as_posix() + "/"
     out, exe = [], None
     for line in listing.read_text(encoding="utf-8").splitlines():
@@ -81,10 +87,17 @@ def list_program(folder, work):
         elif kind == "place":
             out.insert(len(out) - 1, "--place")
             out.insert(len(out) - 1, value)
-        elif kind == "file" and not layer.match(value) and not value.startswith(shaders):
+        elif kind == "file" and (its := layer.match(value)):
+            if its[1] not in layered:
+                layered.append(its[1])
+        elif kind == "file" and value.endswith("_test.ctx") and "/ui/test/" not in value:
+            continue                        # what may run on this system alone
+        elif kind == "file" and not value.startswith(shaders):
             out.append(value)
-    if any("/ui/sdl/common/" in f for f in out):
-        out += sorted(p.as_posix() for p in (UI / "sdl/web").glob("*.ctx"))
+    # A package with a folder for each system: its own for a page, or else Linux's.
+    for top in map(pathlib.Path, layered):
+        for part in ["web"] if (top / "web").is_dir() else ["posix", "linux"]:
+            out += sorted(p.as_posix() for p in (top / part).glob("*.ctx"))
     out += sorted(p.as_posix() for p in (UI / "gl_es").glob("*.ctx"))
     return exe, out
 
@@ -114,6 +127,7 @@ def main():
     ask.add_argument("--out", default=str(ROOT / "out/web"))
     ask.add_argument("--title", default="ui gallery")
     ask.add_argument("--emsdk", default=os.environ.get("EMSDK", "G:/Dev/emsdk"))
+    ask.add_argument("--args", default="", help="the program's arguments when the address has none, with spaces between")
     ask.add_argument("--names", action="store_true", help="keep the functions' names, for the browser's stack traces and profiler")
     ask.add_argument("--quick", action="store_true", help="optimize less: a slower, larger program, built sooner")
     opts = ask.parse_args()
@@ -126,7 +140,10 @@ def main():
     made = work / f"{exe}.c"
     run_ctxc("build", made.as_posix(), *[p.as_posix() for p in list_std()], "--", *files)
     text = made.read_text(encoding="utf-8")
-    for name in REPLACED:
+    # As drive.ctx tells (uses_threads). A lock may be used without a thread, and is threads.c's all the same.
+    has_threads = "ctx_thread_" in text
+    threaded = has_threads or 'CTX_SYMBOL("pthread_mutex_' in text
+    for name in REPLACED + (THREADED if threaded else []):
         text = text.replace(f'CTX_SYMBOL("{name}")', f'CTX_SYMBOL("web_{name}")')
     made.write_text(text, encoding="utf-8", newline="\n")
 
@@ -138,10 +155,12 @@ def main():
     emcc = [sys.executable, emsdk / "upstream/emscripten/emcc.py", "-sMEMORY64=1", "-O1" if opts.quick else "-O2"]
     ports = ["-sUSE_SDL=2", "-sUSE_FREETYPE=1", "-sUSE_HARFBUZZ=1"]
     ctx = ["-std=gnu11", "-w", "-fwrapv", "-fno-optimize-sibling-calls", "-fno-strict-aliasing", "-I", RT, f'-DCTX_PROGRAM_NAME="{exe}"']
-    units = {"program": (made, [*ctx, "-Dmain=ctx_main"]), "web": (UI / "web/web.c", ports)}
+    units = {"program": (made, [*ctx, "-Dmain=ctx_main"]), "web": (UI / "web/web.c", [*ports, *(["-DWEB_THREADS"] if threaded else [])])}
+    if threaded:
+        units["threads"] = (UI / "web/threads.c", [])
     # A program without tasks is linked without the runtime's part of threads (drive.ctx, uses_threads).
-    names = ["ctxrt", "ctxfloat"] + (["ctxthread"] if "ctx_thread_" in text else [])
-    threads = ["-DCTX_THREADS"] if "ctxthread" in names else []
+    names = ["ctxrt", "ctxfloat"] + (["ctxthread"] if has_threads else [])
+    threads = ["-DCTX_THREADS", '-D_Thread_local=__attribute__((section("web_locals")))'] if has_threads else []
     units |= {name: (RT / f"{name}.c", ctx) for name in names}
     jobs, sums = [], {}
     for name, (source, flags) in units.items():
@@ -152,7 +171,7 @@ def main():
             continue
         kept.unlink(missing_ok=True)
         sums[name] = now
-        jobs.append((name, subprocess.Popen([str(a) for a in [*emcc, *flags, *(threads if name != "web" else []), "-c", source, "-o", work / f"{name}.o"]], env=env)))
+        jobs.append((name, subprocess.Popen([str(a) for a in [*emcc, *flags, *(threads if name not in ("web", "threads") else []), "-c", source, "-o", work / f"{name}.o"]], env=env)))
     began = time.monotonic()
     failed = [name for name, job in jobs if job.wait() != 0]
     print(f"build_web: emcc: {time.monotonic() - began:.0f} s", flush=True)
@@ -165,7 +184,7 @@ def main():
     run("the link", [
         *emcc, *[work / f"{name}.o" for name in units], *ports, "-o", out / f"{exe}.js",
         "-sASYNCIFY=1", "-sASYNCIFY_STACK_SIZE=1048576", "-sSTACK_SIZE=16MB",
-        "-sINITIAL_MEMORY=512MB", "-sALLOW_MEMORY_GROWTH=1", "-sMAXIMUM_MEMORY=16GB",
+        "-sINITIAL_MEMORY=64MB", "-sALLOW_MEMORY_GROWTH=1", "-sMAXIMUM_MEMORY=16GB",
         "-sMIN_WEBGL_VERSION=2", "-sMAX_WEBGL_VERSION=2", "-sGL_ENABLE_GET_PROC_ADDRESS=1",
         *(["--profiling-funcs"] if opts.names else []), "-sEXIT_RUNTIME=1", "-sFORCE_FILESYSTEM=1", "-sEXPORTED_RUNTIME_METHODS=FS",
         *[f"-Wl,--wrap={name}" for name in WRAPPED],
@@ -173,7 +192,7 @@ def main():
         "--preload-file", f"{UI / 'icons/lucide/lucide.ttf'}@/ui/icons/lucide/lucide.ttf",
     ], env=env)
     page = (UI / "web/index.html").read_text(encoding="utf-8")
-    (out / "index.html").write_text(page.replace("TITLE", opts.title, 1).replace("PROGRAM", exe), encoding="utf-8", newline="\n")
+    (out / "index.html").write_text(page.replace("TITLE", opts.title, 1).replace("ARGUMENTS", json.dumps(opts.args.split())).replace("PROGRAM", exe), encoding="utf-8", newline="\n")
     size = sum(p.stat().st_size for p in out.iterdir() if p.is_file())
     print(f"build_web: {exe} is in {out}, {size / 1e6:.1f} MB")
 

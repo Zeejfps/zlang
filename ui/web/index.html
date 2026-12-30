@@ -22,7 +22,7 @@
   var Module = {
     canvas,
     preRun: window.uiWebPreRun ?? [],               // files a test puts there first (ui/tools/drive_web.mjs)
-    arguments: new URLSearchParams(location.search).getAll("arg"),
+    arguments: location.search ? new URLSearchParams(location.search).getAll("arg") : ARGUMENTS,
     onRuntimeInitialized() { say(""); canvas.focus(); },
     onExit(code) { Module.exited = code; say(code === 0 ? "The program has ended. Reload the page to start it again." : `The program ended with an error (${code}). The browser's console says why.`); },
     onAbort(what) { Module.exited = -1; say(`The program stopped: ${what}`); },

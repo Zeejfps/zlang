@@ -111,6 +111,7 @@ namespace ui_sdl {
     }
 
     fn create_window { mut sdl: Sdl, mut host: Host, title: cstr, rect: Rect, flags: u32, kind: WindowKind } -> !Window {
+        if not HAS_MANY_WINDOWS { return too_many_windows }
         let mut slot: usize = 1
         while slot < MAX_WINDOWS and host.windows[slot].sdl != null { slot = slot + 1 }
         if slot >= MAX_WINDOWS { return too_many_windows }

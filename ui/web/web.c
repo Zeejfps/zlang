@@ -6,8 +6,10 @@
 //   - SDL_GL_SwapWindow waits for the browser's next frame, where SDL's only lets it run.
 //   - The canvas keeps the page's size, whatever size the program asks its window to have.
 //   - The clipboard is the system's, where SDL's is the page's own.
+//   - A PDF goes to the browser's print dialog.
 //   - The system's theme and time zone (ui/sdl/web/layer.ctx).
 //   - Memory that costs nothing until it is used.
+//   - Errors numbered as Linux numbers them.
 //   - C's variadic functions std calls with fixed arguments. Linux's conventions pass both alike and
 //     WASM's don't: build_web.py has the program call these in their place.
 //
@@ -22,6 +24,16 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
+
+// ---- threads (threads.c), in a program that has them
+
+#ifdef WEB_THREADS
+int web_run_threads(void);
+double web_get_thread_wait(void);
+#else
+static int web_run_threads(void) { return 0; }
+static double web_get_thread_wait(void) { return -1; }
+#endif
 
 // ---- waiting
 
@@ -57,13 +69,18 @@ int __wrap_SDL_WaitEventTimeout(SDL_Event *event, int timeout) {
     const Uint64 start = SDL_GetTicks64();
     for (;;) {
         if (__real_SDL_WaitEventTimeout(event, 0)) return 1;
-        if (timeout == 0) return 0;
+        // A loop that only looks, a script's, never waits: this is its threads' turn.
+        if (timeout == 0) return web_run_threads() ? __real_SDL_WaitEventTimeout(event, 0) : 0;
         int left = -1;
         if (timeout >= 0) {
             const Uint64 passed = SDL_GetTicks64() - start;
             if (passed >= (Uint64)timeout) return 0;
             left = timeout - (int)passed;
         }
+        // The threads have their turn while the page has none.
+        if (web_run_threads()) continue;
+        const double until = web_get_thread_wait();
+        if (until >= 0 && (left < 0 || until < left)) left = (int)until;
         web_wait(left);
         // The theme isn't in SDL's queue: the host asks for it once this returns.
         if (EM_ASM_INT({ return Module.uiWeb.themeChanged ? 1 : 0; })) return 0;
@@ -73,6 +90,7 @@ int __wrap_SDL_WaitEventTimeout(SDL_Event *event, int timeout) {
 // The browser shows what was drawn once the program lets it run.
 void __wrap_SDL_GL_SwapWindow(SDL_Window *window) {
     (void)window;
+    web_run_threads();
     web_wait_frame();
 }
 
@@ -110,6 +128,30 @@ char *__wrap_SDL_GetClipboardText(void) {
     if (!text) return NULL;
     EM_ASM({ stringToUTF8(Module.uiWeb.clip, Number($0), $1); }, text, len + 1);
     return text;
+}
+
+// ---- printing
+
+// The PDF in a frame of its own that isn't seen, whose print dialog is the browser's. The one before it
+// goes when the next comes: the dialog may still be reading it until then.
+int ui_web_print_pdf(const void *pdf, size_t size) {
+    return EM_ASM_INT({
+        try {
+            const web = Module.uiWeb ||= {};
+            const at = Number($0);
+            const url = URL.createObjectURL(new Blob([HEAPU8.slice(at, at + Number($1))], { type: "application/pdf" }));
+            web.printed?.remove();
+            if (web.printedUrl) URL.revokeObjectURL(web.printedUrl);
+            const frame = document.createElement("iframe");
+            frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0";
+            frame.onload = () => frame.contentWindow.print();
+            frame.src = url;
+            document.body.append(frame);
+            web.printed = frame;
+            web.printedUrl = url;
+            return 0;
+        } catch { return 1; }
+    }, pdf, size);
 }
 
 // ---- the system's theme and time zone
@@ -171,7 +213,39 @@ int web_munmap(void *at, size_t size) {
 // Emscripten forgets a main that was suspended when it returns: this one says so (Module.onExit).
 // build_web.py names the program's own ctx_main.
 int ctx_main(int argc, char **argv);
-int main(int argc, char **argv) { exit(ctx_main(argc, argv)); }
+int main(int argc, char **argv) {
+    const int code = ctx_main(argc, argv);
+    // Forced: a thread that began (threads.c) counts as work the page still has.
+    emscripten_force_exit(code);
+}
+
+// ---- errors' numbers
+
+#define EIO_LINUX 5
+
+// std reads errno as Linux numbers it (std/os/posix/os.ctx), and Emscripten numbers it as WASI does.
+static const unsigned char LINUX[256] = {
+    [E2BIG] = 7, [EACCES] = 13, [EADDRINUSE] = 98, [EADDRNOTAVAIL] = 99, [EAFNOSUPPORT] = 97, [EAGAIN] = 11, [EALREADY] = 114,
+    [EBADF] = 9, [EBUSY] = 16, [ECANCELED] = 125, [ECHILD] = 10, [ECONNABORTED] = 103, [ECONNREFUSED] = 111, [ECONNRESET] = 104,
+    [EDEADLK] = 35, [EDESTADDRREQ] = 89, [EDOM] = 33, [EDQUOT] = 122, [EEXIST] = 17, [EFAULT] = 14, [EFBIG] = 27,
+    [EHOSTUNREACH] = 113, [EILSEQ] = 84, [EINPROGRESS] = 115, [EINTR] = 4, [EINVAL] = 22, [EIO] = 5, [EISCONN] = 106,
+    [EISDIR] = 21, [ELOOP] = 40, [EMFILE] = 24, [EMLINK] = 31, [EMSGSIZE] = 90, [ENAMETOOLONG] = 36, [ENETDOWN] = 100,
+    [ENETUNREACH] = 101, [ENFILE] = 23, [ENODEV] = 19, [ENOENT] = 2, [ENOEXEC] = 8, [ENOLCK] = 37, [ENOMEM] = 12,
+    [ENOPROTOOPT] = 92, [ENOSPC] = 28, [ENOSYS] = 38, [ENOTCONN] = 107, [ENOTDIR] = 20, [ENOTEMPTY] = 39, [ENOTSOCK] = 88,
+    [ENOTSUP] = 95, [ENOTTY] = 25, [ENXIO] = 6, [EOVERFLOW] = 75, [EPERM] = 1, [EPIPE] = 32, [EPROTO] = 71,
+    [EPROTONOSUPPORT] = 93, [EPROTOTYPE] = 91, [ERANGE] = 34, [EROFS] = 30, [ESPIPE] = 29, [ESRCH] = 3, [ESTALE] = 116,
+    [ETIMEDOUT] = 110, [ETXTBSY] = 26, [EXDEV] = 18,
+};
+
+// std's own errno. C's is taken from and cleared, so that one std clears stays clear until a call fails.
+int *web___errno_location(void) {
+    static int own;
+    if (errno) {
+        own = errno < 256 && LINUX[errno] ? LINUX[errno] : EIO_LINUX;
+        errno = 0;
+    }
+    return &own;
+}
 
 // ---- C's variadic functions
 
