@@ -442,6 +442,8 @@ fn take_turn {
             if event is theme_changed{ theme } { shell.system_dark = theme == ui_sdl::SystemTheme::dark }
             if event is focus{ gained } { if gained { work::gain_focus{ work = &app.work } iferr {} } }
             if event is notice_clicked{ tag } {
+                // Their texts were Work's, which has gone on since.
+                zultree3::collect_insides{ app = &app.* } iferr {}
                 for t in list::items{ list = app.terminals.all } {
                     let mut buf: [40]u8
                     if zultree3::write_number{ word = AGENT_TAG, n = t.tab, into = buf[..] } == tag { zultree3::go_to_agent{ app = &app.*, tab = t.tab } }

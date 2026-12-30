@@ -39,10 +39,12 @@ expect "agent 257"
 shot {shot}-only.png
 click "only needing"
 frames 4
-# A click goes to the terminal, and then it is no longer news.
+# A click goes to the terminal, and to its repo, and then it is no longer news.
+text "status repo" lantern
 click "agent 256"
 frames 6
 expect "terminal 1" focused
+text "status repo" harbor
 await "agent 256" "Idle: Fix the tides"
 # By the keys.
 click "agent 257"
@@ -98,3 +100,22 @@ frames 4
 value "agent program" 1
 click "start agent/cancel"
 frames 3
+# One in a worktree that wasn't opened: a click on it opens that.
+click "new agent"
+frames 4
+click "agent repos/#4"
+frames 3
+text "agent repos/#4/name" quarry-docs
+click "start agent/go"
+frames 4
+await "terminal 5" "codex"
+type "say=\e]7501;state=idle:app=codex\a"
+key enter
+await "agent 260" "Idle: Codex"
+click "agent 256"
+frames 6
+text "status repo" harbor
+click "agent 260"
+frames 6
+expect "terminal 5" focused
+text "status repo" quarry-docs

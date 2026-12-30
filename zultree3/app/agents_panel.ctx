@@ -1,7 +1,7 @@
 // The Agents tab: every agent under the repo and the worktree it works in, with how it is and a line on what it does; after them
 // those that ran when the app last ended, which a click goes on with (agents.ctx).
 //
-// A click on a row goes to its terminal, wherever that is in the dock; the rows stay where they are, whatever their agents do. Keys, while a
+// A click on a row goes to its terminal, wherever that is in the dock, and makes the folder it works in the active repo; the rows stay where they are, whatever their agents do. Keys, while a
 // row has them: up and down go to the next, Enter does what a click does, the Menu key opens the row's menu.
 
 use std::{heap, list}
@@ -387,9 +387,9 @@ namespace zultree3 {
         ui::end{ &ui, scope = sub }
     }
 
-    // Opens the folder, if it wasn't, as Changes is of the active repo.
+    // As Changes is of the active repo.
     fn show_changes_of { mut app: App, tree: Tree } {
-        if tree.repo != 0 { pick_repo{ &app, repo = tree.repo } } else { list_folder{ &app, path = tree.path, under = tree.top } }
+        switch_to{ &app, tree }
         show_panel{ tabs = &app.tabs, tab = TAB_CHANGES }
         note_change{ &app }
     }

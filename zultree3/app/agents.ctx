@@ -248,10 +248,16 @@ namespace zultree3 {
 
     // ---- what is done with them
 
+    // Its terminal, and with it the folder it works in, so that Changes, History and Branches are of what it does.
     fn go_to_agent { mut app: App, tab: u64 } {
+        if let t = find_terminal{ app, tab } { if let tree = find_agent_tree{ app, t } { switch_to{ &app, tree } } }
+        // After that, which brings History or Changes to the front as that repo was left.
         show_panel{ tabs = &app.tabs, tab }
         note_change{ &app }
     }
+
+    // Makes the folder the active repo; one that wasn't opened is, for that.
+    fn switch_to { mut app: App, tree: Tree } { if tree.repo != 0 { pick_repo{ &app, repo = tree.repo } } else { list_folder{ &app, path = tree.path, under = tree.top } } }
 
     // A terminal of its own, whose shell is given the program's name as if typed: so what is left once it ends is a shell. `resumes`: the
     // session that it goes on with.
@@ -301,6 +307,7 @@ namespace zultree3 {
     // Goes on with the one at `at`. Its repo may be gone from its folder, or the folder itself.
     fn resume_left { mut app: App, at: usize } {
         let l = list::items{ list = app.agents.lefts }[at]
+        if let tree = find_left_tree{ app, left = l } { switch_to{ &app, tree } }
         store::drop_at(Left){ list = &app.agents.lefts, at }
         start_agent{ &app, maker = l.maker, repo = l.repo, folder = list::items{ list = l.folder }, resumes = l }
         note_change{ &app }

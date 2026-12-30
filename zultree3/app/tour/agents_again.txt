@@ -2,7 +2,9 @@
 frames 6
 await "left 1" "Not running: Fix the tides, Click to resume"
 shot {shot}-again.png
+text "status repo" quarry-docs
 click "left 1"
 frames 4
+text "status repo" harbor
 # As typed into a shell of its own.
 await "terminal 1" "codex resume 01a2c7b9-7c83-7042-aab4-85e1dd2a0795"
