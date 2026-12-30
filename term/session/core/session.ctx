@@ -25,7 +25,7 @@
 //   pieces of PIECE bytes, some 50 microseconds each, and looks at `wanted` between them. What the keeper does for
 //   long is announced by `busy`: then there is no frame, and the window is woken after.
 
-use std::{Clock, Fs, Proc, Threads, alloc, condition, heap, list, mutex, sync, task}
+use std::{Clock, Fs, Proc, Threads, alloc, condition, heap, list, mutex, pty, sync, task}
 
 namespace term {
     type Text = list::List(u8, heap::Heap)
@@ -46,12 +46,14 @@ namespace term {
     struct Inside {
         heap: *mut heap::Heap,
         door: sync::Guarded(Door),
+        conpty: bool,                           // the program is behind one
         start: Start,                           // the keeper's
 
         // Under `screen`.
         screen: mutex::Mutex,
         turn: condition::Condition,             // who was wanted has left
         emulator: *mut vt::Terminal,
+        reports: Reports,
         held_since: u64 = 0,                    // when the update that is being drawn began; 0 for none
         // Atomic.
         wanted: u32 = 0,                        // how many are to have `screen` before the reader has it again
@@ -72,6 +74,7 @@ namespace term {
         writing: bool = false,                  // a writer runs
         reading: Reading,
         exit: ?Exit,
+        pty: ?pty::Pty = null,                  // while its program runs and before it is closed, for has_process
         news: Posted,
         news_told: bool = false,
 
@@ -80,6 +83,7 @@ namespace term {
         frame: vt::Frame,
         selected: bool = false,
         state: State,
+        activity: Activity = Activity::none, blocked: Blocked = Blocked::other, app: Text, task: Text, message: Text,
         title: Text, name: Text, folder: Text, host: Text,
     }
 
@@ -94,8 +98,9 @@ namespace term {
     struct Posted {
         state: ?State,
         title: bool = false, name: bool = false, folder: bool = false, bell: bool = false, clipboard: bool = false, copied: bool = false,
+        status: ?Activity = null, blocked: Blocked = Blocked::other,
         ask: ?usize = null, found: ?Found = null,
-        titled: Text, named: Text, folder_path: Text, host: Text, clip: Text, copy: Text, first: Text,
+        titled: Text, named: Text, folder_path: Text, host: Text, clip: Text, copy: Text, first: Text, app: Text, task: Text, message: Text,
     }
 
     // Texts are the request's own, on the heap.
@@ -119,7 +124,7 @@ namespace term {
     fn make_text { heap: *mut heap::Heap } -> Text { return list::new(u8){ realloc = heap::alloc, heap } }
 
     fn make_posted { heap: *mut heap::Heap } -> Posted {
-        return Posted{ state = null, titled = make_text{ heap }, named = make_text{ heap }, folder_path = make_text{ heap }, host = make_text{ heap }, clip = make_text{ heap }, copy = make_text{ heap }, first = make_text{ heap }, .. }
+        return Posted{ state = null, titled = make_text{ heap }, named = make_text{ heap }, folder_path = make_text{ heap }, host = make_text{ heap }, clip = make_text{ heap }, copy = make_text{ heap }, first = make_text{ heap }, app = make_text{ heap }, task = make_text{ heap }, message = make_text{ heap }, .. }
     }
 
     // Ready for more news, with the memory it has.
@@ -131,6 +136,7 @@ namespace term {
         posted.bell = false
         posted.clipboard = false
         posted.copied = false
+        posted.status = null
         posted.ask = null
         posted.found = null
     }
@@ -143,6 +149,9 @@ namespace term {
         list::free{ list = &posted.clip }
         list::free{ list = &posted.copy }
         list::free{ list = &posted.first }
+        list::free{ list = &posted.app }
+        list::free{ list = &posted.task }
+        list::free{ list = &posted.message }
     }
 
     // `text` becomes `bytes`; empty if there is no memory for it.
@@ -205,7 +214,7 @@ namespace term {
         try list::reserve{ list = &terminals.all, extra = 1 }
         let behind_conpty = std::proc::os{ &proc } == std::Os::windows and not (options.run is recording)
         let emulator = try vt::open{ &library, heap, options = vt::Options{ size = options.size, theme = options.theme, scrollback = options.scrollback, conpty = behind_conpty, option_is_alt = options.option_is_alt } }
-        let session = try_make{ heap, door = terminals.door, emulator, options } iferr err{ error } {
+        let session = try_make{ heap, door = terminals.door, emulator, behind_conpty, options } iferr err{ error } {
             vt::close{ terminal = emulator }
             return error
         }
@@ -224,10 +233,10 @@ namespace term {
 
     fn count_closing { terminals: Terminals } -> usize { return sync::get{ guarded = terminals.door }.kept - terminals.all.len }
 
-    fn try_make { heap: *mut heap::Heap, door: sync::Guarded(Door), emulator: *mut vt::Terminal, options: Options } -> !Session {
+    fn try_make { heap: *mut heap::Heap, door: sync::Guarded(Door), emulator: *mut vt::Terminal, behind_conpty: bool, options: Options } -> !Session {
         let mut start = try copy_start{ heap, options }
         let at = alloc::new(Inside, heap::Heap){ realloc = heap::alloc, heap, value = Inside{
-            heap, door, start, emulator,
+            heap, door, start, emulator, conpty = behind_conpty, reports = make_reports{ heap }, app = make_text{ heap }, task = make_text{ heap }, message = make_text{ heap },
             screen = mutex::make{}, turn = condition::make{}, lock = mutex::make{}, rings = condition::make{},
             requests = list::new(Request){ realloc = heap::alloc, heap }, size = options.size, state = State::starting, reading = Reading::going, exit = null,
             out = make_text{ heap }, news = make_posted{ heap }, seen = make_posted{ heap }, frame = vt::make_frame{ heap },
@@ -295,12 +304,16 @@ namespace term {
     fn free_session { s: *mut Inside } {
         let heap = s.heap
         vt::close{ terminal = s.emulator }
+        free_reports{ reports = &s.reports }
         vt::free_frame{ frame = &s.frame }
         for request in list::items{ list = s.requests } { free_request{ heap, request } }
         list::free{ list = &s.requests }
         list::free{ list = &s.out }
         free_posted{ posted = &s.news }
         free_posted{ posted = &s.seen }
+        list::free{ list = &s.app }
+        list::free{ list = &s.task }
+        list::free{ list = &s.message }
         list::free{ list = &s.title }
         list::free{ list = &s.name }
         list::free{ list = &s.folder }
@@ -458,8 +471,15 @@ namespace term {
             set_text{ text = &s.folder, bytes = view{ text = n.folder_path } }
             set_text{ text = &s.host, bytes = view{ text = n.host } }
         }
+        if let state = n.status {
+            s.activity = state
+            s.blocked = n.blocked
+            set_text{ text = &s.app, bytes = view{ text = n.app } }
+            set_text{ text = &s.task, bytes = view{ text = n.task } }
+            set_text{ text = &s.message, bytes = view{ text = n.message } }
+        }
         return News{
-            state = n.state != null, title = n.title or n.name, folder = n.folder, bell = n.bell,
+            status = n.status != null, state = n.state != null, title = n.title or n.name, folder = n.folder, bell = n.bell,
             clipboard = if n.clipboard { view{ text = n.clip } } else { null }, copied = if n.copied { view{ text = n.copy } } else { null },
             ask = if let lines = n.ask { Ask{ lines, first = view{ text = n.first } } } else { null }, found = n.found,
         }
@@ -469,6 +489,20 @@ namespace term {
     fn get_title { session: Session } -> []u8 { return view{ text = session.at.title } }
     fn get_name { session: Session } -> []u8 { return view{ text = session.at.name } }
     fn get_folder { session: Session } -> vt::Folder { return vt::Folder{ path = view{ text = session.at.folder }, host = view{ text = session.at.host } } }
+
+    fn get_status { session: Session } -> Status {
+        let s = session.at
+        return Status{ activity = s.activity, blocked = s.blocked, app = view{ text = s.app }, task = view{ text = s.task }, message = view{ text = s.message } }
+    }
+
+    fn has_process { mut proc: Proc, session: Session, id: u32 } -> bool {
+        let s = session.at
+        // The keeper takes `pty` out under the lock before it closes it.
+        mutex::lock{ mutex = &s.lock }
+        defer mutex::unlock{ mutex = &s.lock }
+        let pty = s.pty ifnull { return false }
+        return pty::has_process{ &proc, pty, id }
+    }
 
     // ---- the tasks' ways in
 

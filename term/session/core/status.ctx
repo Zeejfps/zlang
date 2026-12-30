@@ -1,0 +1,269 @@
+// What a program says of its own state: the Program Status Protocol, OSC 7501
+// (https://iterm2.com/documentation-escape-codes.html). Claude Code and Codex speak it. The emulator knows nothing of
+// it, so the reader looks for it in the same bytes.
+//
+//   OSC 7501 ; KEY=VALUE : KEY=VALUE ... ST     a report. `state` is its only key that must be there; `title` and `msg` are base64
+//   OSC 7501 ; ? ST                             asks whether this terminal knows the protocol, which answers with the same
+//
+// A program may report of several tasks, each with an `id` of parts with `/` between them; without one it is of the
+// program itself. A report takes the place of the one before of the same id, and the most urgent of all is what the
+// terminal shows. What working, blocked and idle say goes when a shell's prompt begins (OSC 133;A); all goes when the
+// terminal is reset or the program ends.
+//
+// Behind ConPTY an answer that is written as it is never comes to the program: ConPTY takes an OSC for itself. Key records carry
+// it (write_answer). Even so it is late at times: Claude Code asks other things with it, which ConPTY answers by
+// itself, and takes no answer after those for "no". Then it reports nothing, which nobody here can tell from a program that
+// doesn't know the protocol.
+
+use std::{base64, heap, list, utf8}
+
+namespace term {
+    const STATUS_MOST: usize = 4096             // the longest report
+    const RECORDS_MOST: usize = 256
+    const ID_MOST: usize = 128
+    const APP_MOST: usize = 32
+    const TITLE_MOST: usize = 192
+    const MESSAGE_MOST: usize = 2048
+
+    struct Record { state: Activity, blocked: Blocked, id: Text, app: Text, title: Text, message: Text, at: u64 }
+
+    // Where the scan is: outside of a sequence, after an ESC, in an OSC, or in one after an ESC.
+    enum Scan: u8 { ground, escape, body, body_escape }
+
+    // The reader's alone.
+    struct Reports { heap: *mut heap::Heap, scan: Scan = Scan::ground, body: Text, too_long: bool = false, records: list::List(Record, heap::Heap), count: u64 = 0 }
+
+    // What a piece of the program's bytes had of it.
+    struct Heard { asked: bool = false, changed: bool = false }
+
+    fn make_reports { heap: *mut heap::Heap } -> Reports {
+        return Reports{ heap, body = make_text{ heap }, records = list::new(Record){ realloc = heap::alloc, heap }, .. }
+    }
+
+    fn free_reports { mut reports: Reports } {
+        for i in 0..reports.records.len { free_record{ record = list::at{ list = reports.records, i } } }
+        list::free{ list = &reports.records }
+        list::free{ list = &reports.body }
+    }
+
+    fn free_record { mut record: Record } {
+        list::free{ list = &record.id }
+        list::free{ list = &record.app }
+        list::free{ list = &record.title }
+        list::free{ list = &record.message }
+    }
+
+    // Reads on in what the program writes, cut anywhere.
+    fn hear { mut reports: Reports, bytes: []u8 } -> Heard {
+        let mut heard = Heard{ .. }
+        for c in bytes {
+            match reports.scan {
+                ground => { if c == 0x1b { reports.scan = Scan::escape } }
+                escape => {
+                    if c == ']' {
+                        reports.scan = Scan::body
+                        reports.too_long = false
+                        list::clear{ list = &reports.body }
+                    } else if c != 0x1b {
+                        reports.scan = Scan::ground
+                        // RIS, the full reset.
+                        if c == 'c' and forget{ &reports, id = "", ended = true } { heard.changed = true }
+                    }
+                }
+                body => {
+                    if c == 0x07 {
+                        reports.scan = Scan::ground
+                        end_body{ &reports, &heard }
+                    } else if c == 0x1b {
+                        reports.scan = Scan::body_escape
+                    } else if c == 0x18 or c == 0x1a {
+                        reports.scan = Scan::ground             // CAN and SUB end a sequence that is not to count
+                    } else if reports.body.len == STATUS_MOST {
+                        reports.too_long = true
+                    } else {
+                        list::push{ list = &reports.body, item = c } iferr { reports.too_long = true }
+                    }
+                }
+                body_escape => {
+                    reports.scan = if c == ']' { Scan::body } else if c == 0x1b { Scan::escape } else { Scan::ground }
+                    if c == '\\' { end_body{ &reports, &heard } }
+                    list::clear{ list = &reports.body }
+                    reports.too_long = false
+                }
+            }
+        }
+        return heard
+    }
+
+    fn end_body { mut reports: Reports, mut heard: Heard } {
+        if reports.too_long { return }
+        let body: []u8 = view{ text = reports.body }
+        if starts_with{ text = body, with = "7501;" } {
+            let report = body[5..]
+            if report == "?" { heard.asked = true } else if take_report{ &reports, report } { heard.changed = true }
+        } else if starts_with{ text = body, with = "133;A" } {
+            if forget_going{ &reports } { heard.changed = true }
+        }
+    }
+
+    fn starts_with { text: []u8, with: []u8 } -> bool { return text.len >= with.len and text[..with.len] == with }
+
+    // One report. Whether anything of what is known changed; a wrong one changes nothing.
+    fn take_report { mut reports: Reports, report: []u8 } -> bool {
+        let mut state: ?Activity = null
+        let mut clears = false
+        let mut blocked = Blocked::other
+        let mut id: []u8 = ""
+        let mut app: []u8 = ""
+        let mut title_buf: [TITLE_MOST]u8
+        let mut message_buf: [MESSAGE_MOST]u8
+        let mut title: []u8 = ""
+        let mut message: []u8 = ""
+        let mut at: usize = 0
+        while at < report.len {
+            let mut end = at
+            while end < report.len and report[end] != ':' { end = end + 1 }
+            let pair = report[at..end]
+            at = end + 1
+            let mut eq: usize = 0
+            while eq < pair.len and pair[eq] != '=' { eq = eq + 1 }
+            if eq == pair.len { continue }
+            let key = pair[..eq]
+            let value = pair[eq + 1..]
+            if key == "state" {
+                clears = value == "clear"
+                state = read_activity{ word = value }
+            } else if key == "kind" {
+                blocked = if value == "permission" { Blocked::permission } else if value == "question" { Blocked::question } else if value == "auth" { Blocked::sign_in } else { Blocked::other }
+            } else if key == "id" {
+                if value.len == 0 or value.len > ID_MOST or not is_plain{ text = value, slash = true } { return false }
+                id = value
+            } else if key == "app" {
+                if value.len <= APP_MOST and is_plain{ text = value, slash = false } { app = value }
+            } else if key == "title" {
+                title = read_words{ value, into = title_buf[..] } ifnull { return false }
+            } else if key == "msg" {
+                message = read_words{ value, into = message_buf[..] } ifnull { return false }
+            }
+        }
+        if clears { return forget{ reports = &reports, id, ended = true } }
+        let own = state ifnull { return false }
+        let record = find_record{ &reports, id } ifnull { return false }
+        reports.count = reports.count + 1
+        record.at = reports.count
+        record.state = own
+        record.blocked = blocked
+        set_text{ text = &record.app, bytes = app }
+        set_text{ text = &record.title, bytes = title }
+        set_text{ text = &record.message, bytes = message }
+        return true
+    }
+
+    fn read_activity { word: []u8 } -> ?Activity {
+        if word == "idle" { return Activity::idle }
+        if word == "working" { return Activity::working }
+        if word == "blocked" { return Activity::blocked }
+        if word == "done" { return Activity::done }
+        if word == "error" { return Activity::failed }
+        return null
+    }
+
+    fn is_plain { text: []u8, slash: bool } -> bool {
+        for c in text {
+            let fine = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_' or c == '.' or c == '+' or c == '-' or (slash and c == '/')
+            if not fine { return false }
+        }
+        return true
+    }
+
+    // The text of a base64 value, padded or not; null for what isn't one line of UTF-8, or is too long.
+    fn read_words { value: []u8, into: []mut u8 } -> ?[]u8 {
+        if base64::count_decoded{ count = value.len } > into.len { return null }
+        let mut end = value.len
+        while end > 0 and value[end - 1] == '=' { end = end - 1 }
+        let n = base64::decode{ text = value[..end], into, alphabet = base64::Alphabet::standard } iferr { return null }
+        let text: []u8 = into[..n]
+        for c in text { if c < 0x20 or c == 0x7f { return null } }
+        _ = utf8::from{ bytes = text } iferr { return null }
+        return text
+    }
+
+    // The record of `id`, a new one if there is none and there is room.
+    fn find_record { mut reports: Reports, id: []u8 } -> ?*mut Record {
+        for i in 0..reports.records.len {
+            let r = list::at{ list = reports.records, i }
+            if view{ text = r.id } == id { return r }
+        }
+        if reports.records.len == RECORDS_MOST { return null }
+        let heap = reports.heap
+        let mut own = Record{ state = Activity::idle, blocked = Blocked::other, id = make_text{ heap }, app = make_text{ heap }, title = make_text{ heap }, message = make_text{ heap }, at = 0 }
+        add_text{ text = &own.id, bytes = id } iferr { return null }
+        list::push{ list = &reports.records, item = own } iferr {
+            free_record{ record = &own }
+            return null
+        }
+        return list::at{ list = reports.records, i = reports.records.len - 1 }
+    }
+
+    // Drops the record of `id` and those beneath it, all for none; without `ended` only what was going on. Whether
+    // there was one.
+    fn forget { mut reports: Reports, id: []u8, ended: bool } -> bool {
+        let mut any = false
+        let mut i: usize = 0
+        while i < reports.records.len {
+            let r = list::at{ list = reports.records, i }
+            let own: []u8 = view{ text = r.id }
+            let beneath = id.len == 0 or own == id or (own.len > id.len and own[..id.len] == id and own[id.len] == '/')
+            if not beneath or (not ended and (r.state == Activity::done or r.state == Activity::failed)) {
+                i = i + 1
+                continue
+            }
+            any = true
+            free_record{ record = r }
+            let last = list::pop{ list = &reports.records } ifnull { return any }
+            if i < reports.records.len { list::at{ list = reports.records, i }.* = last }
+        }
+        return any
+    }
+
+    fn forget_going { mut reports: Reports } -> bool { return forget{ &reports, id = "", ended = false } }
+
+    // What the terminal is to show: the most urgent, and of several as urgent the newest.
+    fn find_urgent { reports: Reports } -> ?*Record {
+        let mut best: ?*Record = null
+        for i in 0..reports.records.len {
+            let r: *Record = list::at{ list = reports.records, i }
+            if let b = best { if get_urgency{ state = b.state } > get_urgency{ state = r.state } or (b.state == r.state and b.at > r.at) { continue } }
+            best = r
+        }
+        return best
+    }
+
+    fn get_urgency { state: Activity } -> u8 { return match state { none => 0, idle => 1, working => 2, done => 3, failed => 4, blocked => 5 } }
+
+    // The program's own name for itself, or, of a task that has none, that of what is above it.
+    fn find_app { reports: Reports, record: *Record } -> []u8 {
+        if record.app.len > 0 { return view{ text = record.app } }
+        for i in 0..reports.records.len {
+            let r = list::at{ list = reports.records, i }
+            if r.id.len == 0 { return view{ text = r.app } }
+        }
+        return ""
+    }
+
+    // The answer to a program that asks, for the bytes to it. ConPTY takes each key record for a key pressed that types that letter,
+    // and gives the program the letter: ESC [ virtual key ; scan code ; letter ; down ; modifiers ; times _
+    fn write_answer { mut into: Text, conpty: bool } {
+        let answer: []u8 = "\x1b]7501;?\x1b\\"
+        if not conpty {
+            add_text{ text = &into, bytes = answer } iferr {}
+            return
+        }
+        // Whole or not at all: half of it would be typed.
+        list::reserve{ list = &into, extra = answer.len * 20 } iferr { return }
+        for c in answer {
+            let digits: [3]u8 = ['0' + c / 100, '0' + c / 10 % 10, '0' + c % 10]
+            for part in ["\x1b[0;0;", digits[..], ";1;0;1_"] { add_text{ text = &into, bytes = part } iferr {} }
+        }
+    }
+}
