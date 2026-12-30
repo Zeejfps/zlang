@@ -311,7 +311,7 @@ In a browser, by WebAssembly and WebGL 2 (Emscripten's SDK; a browser with 64-bi
 python ui/tools/build_web.py --out out/web                # ui/samples/demo_gl as a page; --quick builds it far sooner, --names keeps names in stack traces
 python -m http.server -d out/web 8000                     # then http://localhost:8000/?arg=--page&arg=Text
 node ui/tools/drive_web.mjs out/web click=66,174 shot=out/web.png     # in headless Chrome, with real input
-python ui/tools/build_web.py ui/tests/web_threads --out out/threads && node ui/tools/drive_web.mjs out/threads end     # its last lines: 0 failed, ended with 0
+python ui/tools/build_web.py ui/web/tests/threads --out out/threads && node ui/tools/drive_web.mjs out/threads end     # its last lines: 0 failed, ended with 0
 ```
 
 `ui/sdl/web` is the page's layer of `ui_sdl` and `ui/web/web.c` what SDL lacks there; `ui/gl_es` is
