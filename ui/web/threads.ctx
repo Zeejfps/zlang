@@ -1,0 +1,409 @@
+// Threads for a ctxlang program in a browser: the C functions std starts them by and waits with
+// (std/os/posix/os.ctx, threads), as fibers that take turns on the page's own thread. A page may have
+// real ones only where its server sends the headers that isolate it, and this needs none.
+//
+// Nothing runs at the same time: a thread goes on until it waits, sleeps, yields or ends. So one that
+// computes for long holds the page up, as the program's own thread would, and no lock is ever
+// contended but across a wait. The first thread, main, runs the others when it waits: for an event
+// (events.ctx), for a frame, or here.
+//
+// The program calls the web_NAME exported here for each NAME (system.ctx).
+use std::math
+
+namespace web {
+    const FOREVER: f64 = math::INF
+
+    // What a pthread function returns for an error, which isn't through errno: Linux's numbers.
+    const LINUX_TRY_AGAIN: i32 = 11
+    const LINUX_BUSY: i32 = 16
+    const LINUX_TIMED_OUT: i32 = 110
+
+    // What a thread's calls are kept in while it waits.
+    const ASYNC_STACK: usize = 256 * 1024
+    const FIRST_ASYNC_STACK: usize = 1024 * 1024
+
+    // emscripten_fiber_t.
+    struct Fiber { stack: [3]usize, entry: usize, arg: usize, async_stack: [2]usize, rewind: i32 }
+
+    type ThreadEntry = extern fn{ start: *mut u8 } -> ?*mut u8
+    enum State: u8 { ready, waiting, ended }
+
+    struct Thread {
+        fiber: Fiber,
+        next: ?*mut Thread,
+        entry: ?ThreadEntry,
+        arg: ?*mut u8,
+        state: State,
+        is_woken: bool,
+        is_detached: bool,
+        on: usize,                         // the address of what it waits for, or 0 for a time alone
+        until: f64,                        // and at most until then, by emscripten_get_now
+        stack: ?*mut u8,
+        async_stack: ?*mut u8,
+        locals: ?*mut u8,                  // its thread-locals, kept here while it doesn't run
+    }
+
+    extern fn emscripten_fiber_init { mut page: Page, mut fiber: Fiber, entry: extern fn{ mut page: Page, thread: *mut Thread }, arg: *mut Thread, stack: *mut u8, stack_size: usize, async_stack: *mut u8, async_size: usize }
+    extern fn emscripten_fiber_init_from_current_context { mut page: Page, mut fiber: Fiber, async_stack: *mut u8, async_size: usize }
+    extern fn emscripten_get_now { mut page: Page } -> f64
+    extern fn emscripten_sleep { mut page: Page, ms: u32 }
+    extern fn malloc { mut page: Page, size: usize } -> ?*mut u8
+    #c_symbol{ name = "calloc" }
+    extern fn allocate_thread { mut page: Page, count: usize, size: usize } -> ?*mut Thread
+    extern fn aligned_alloc { mut page: Page, align: usize, size: usize } -> ?*mut u8
+    extern fn free { mut page: Page, at: ?*mut u8 }
+
+    // page.js
+    extern fn ui_web_count_locals { mut page: Page } -> usize
+    extern fn ui_web_clear_locals { mut page: Page }
+    extern fn ui_web_switch { mut page: Page, mut from: Fiber, mut to: Fiber, locals: *mut u8 }
+
+    // ---- turns
+
+    fn get_running { mut page: Page } -> *mut Thread { return page.running ifnull { return &page.first } }
+    fn is_first { mut page: Page, thread: *mut Thread } -> bool { return @addr(thread) == @addr(&page.first) }
+
+    // Returns when `thread` or another switches back.
+    fn switch_to { mut page: Page, thread: *mut Thread } {
+        let from = get_running{ &page }
+        page.running = thread
+        let locals = from.locals ifnull { @panic("a thread switched from without room for its thread-locals") }
+        ui_web_switch{ &page, from = &from.fiber, to = &thread.fiber, locals }
+    }
+
+    fn can_run { mut page: Page, thread: *mut Thread } -> bool {
+        return thread.state == State::ready or (thread.state == State::waiting and (thread.is_woken or emscripten_get_now{ &page } >= thread.until))
+    }
+
+    fn free_memory { mut page: Page, thread: *mut Thread } {
+        free{ &page, at = thread.stack }
+        free{ &page, at = thread.async_stack }
+        free{ &page, at = thread.locals }
+        free{ &page, at = @cast(*mut u8, thread) }
+    }
+
+    fn free_thread { mut page: Page, thread: *mut Thread } {
+        let mut before: ?*mut Thread = null
+        let mut at = page.others
+        while true {
+            let t = at ifnull { break }
+            if @addr(t) == @addr(thread) {
+                if let b = before { b.next = t.next } else { page.others = t.next }
+                break
+            }
+            before = t
+            at = t.next
+        }
+        free_memory{ &page, thread }
+    }
+
+    // Main's: each other thread that can go on does, until it next waits. Whether any did.
+    fn run_threads { mut page: Page } -> bool {
+        if not is_first{ &page, thread = get_running{ &page } } { return false }
+        let mut any = false
+        let mut at = page.others
+        while true {
+            let t = at ifnull { break }
+            if can_run{ &page, thread = t } {
+                any = true
+                t.state = State::ready
+                switch_to{ &page, thread = t }
+            }
+            at = t.next                    // after its turn, which may have started another
+            if t.state == State::ended and t.is_detached { free_thread{ &page, thread = t } }
+        }
+        return any
+    }
+
+    // How long until a thread's time comes, in whole milliseconds; null: none waits for a time.
+    fn get_thread_wait { mut page: Page } -> ?f64 {
+        let mut until = FOREVER
+        let mut at = page.others
+        while true {
+            let t = at ifnull { break }
+            if t.state != State::ended { until = @min(until, if can_run{ &page, thread = t } { 0.0 } else { t.until }) }
+            at = t.next
+        }
+        if until == FOREVER { return null }
+        return @max(0.0, math::ceil{ x = until - emscripten_get_now{ &page } })
+    }
+
+    // The running thread waits for `on` until a time: whether it was woken.
+    fn wait_for { mut page: Page, on: usize, until: f64 } -> bool {
+        let me = get_running{ &page }
+        me.on = on
+        me.until = until
+        me.is_woken = false
+        me.state = State::waiting
+        if not is_first{ &page, thread = me } {
+            switch_to{ &page, thread = &page.first }
+        } else {
+            while not can_run{ &page, thread = me } {
+                if run_threads{ &page } { continue }
+                let mut left = math::ceil{ x = until - emscripten_get_now{ &page } }
+                if let others = get_thread_wait{ &page } { left = @min(left, others) }
+                if left == FOREVER { @panic("every thread of the program waits for another") }
+                emscripten_sleep{ &page, ms = @saturate(u32, left) }
+            }
+        }
+        me.state = State::ready
+        me.on = 0
+        return me.is_woken
+    }
+
+    fn wake { mut page: Page, on: usize, all: bool } {
+        let mut at: ?*mut Thread = &page.first
+        while true {
+            let t = at ifnull { break }
+            at = if is_first{ &page, thread = t } { page.others } else { t.next }
+            if t.state != State::waiting or t.on != on or t.is_woken { continue }
+            t.is_woken = true
+            if not all { return }
+        }
+    }
+
+    #c_export{ name = "web_sched_yield" }
+    fn yield_turn { mut page: Page } -> i32 {
+        if is_first{ &page, thread = get_running{ &page } } { _ = run_threads{ &page } } else { switch_to{ &page, thread = &page.first } }
+        return 0
+    }
+
+    // ---- starting and ending
+
+    // std's Attr is 64 bytes: the stack's size is all that is kept in it.
+    #c_export{ name = "web_pthread_attr_init" }
+    fn init_attr { mut size: usize } -> i32 {
+        size = 1024 * 1024
+        return 0
+    }
+    #c_export{ name = "web_pthread_attr_setstacksize" }
+    fn set_stack_size { mut kept: usize, size: usize } -> i32 {
+        kept = size
+        return 0
+    }
+    #c_export{ name = "web_pthread_attr_destroy" }
+    fn destroy_attr { mut size: usize } -> i32 { return 0 }
+
+    // A fiber's first function, which never returns: Emscripten has nowhere for it to go.
+    #c_callback
+    fn run_thread { mut page: Page, thread: *mut Thread } {
+        // A thread's first callback has the runtime's state for it, and gives it up as it returns, with what the
+        // thread printed (ctxrt.h, threads). That is to be std's entry, which returns: this one's is forgotten.
+        ui_web_clear_locals{ &page }
+        if let entry = thread.entry {
+            if let start = thread.arg { _ = entry{ start } }
+        }
+        thread.state = State::ended
+        wake{ &page, on = @addr(thread), all = true }
+        switch_to{ &page, thread = &page.first }
+    }
+
+    // Main as a fiber that others switch back to, once.
+    fn prepare_first { mut page: Page } -> bool {
+        if page.first_async is some { return true }
+        let locals = malloc{ &page, size = ui_web_count_locals{ &page } + 1 } ifnull { return false }
+        let async_stack = malloc{ &page, size = FIRST_ASYNC_STACK } ifnull {
+            free{ &page, at = locals }
+            return false
+        }
+        page.first.locals = locals
+        page.first_async = async_stack
+        emscripten_fiber_init_from_current_context{ &page, fiber = &page.first.fiber, async_stack, async_size = FIRST_ASYNC_STACK }
+        return true
+    }
+
+    #c_export{ name = "web_pthread_create" }
+    fn create_thread { mut page: Page, mut out: u64, stack_size: *usize, entry: ThreadEntry, start: *mut u8 } -> i32 {
+        if not prepare_first{ &page } { return LINUX_TRY_AGAIN }
+        let t = allocate_thread{ &page, count = 1, size = @size_of(Thread) } ifnull { return LINUX_TRY_AGAIN }
+        let size = (stack_size.* + 15) & ~15
+        t.stack = aligned_alloc{ &page, align = 16, size }
+        t.async_stack = malloc{ &page, size = ASYNC_STACK }
+        t.locals = malloc{ &page, size = ui_web_count_locals{ &page } + 1 }
+        t.entry = entry
+        t.arg = start
+        let stack = t.stack ifnull {
+            free_memory{ &page, thread = t }
+            return LINUX_TRY_AGAIN
+        }
+        let async_stack = t.async_stack ifnull {
+            free_memory{ &page, thread = t }
+            return LINUX_TRY_AGAIN
+        }
+        if t.locals is null {
+            free_memory{ &page, thread = t }
+            return LINUX_TRY_AGAIN
+        }
+        emscripten_fiber_init{ &page, fiber = &t.fiber, entry = run_thread, arg = t, stack, stack_size = size, async_stack, async_size = ASYNC_STACK }
+        if let first = page.others {
+            let mut last = first
+            while true { last = last.next ifnull { break } }
+            last.next = t
+        } else { page.others = t }
+        out = @as(u64, @addr(t))
+        return 0
+    }
+
+    // A pthread_t is its Thread's address.
+    #c_export{ name = "web_pthread_detach" }
+    fn detach_thread { mut thread: Thread } -> i32 {
+        thread.is_detached = true
+        return 0
+    }
+
+    #c_export{ name = "web_pthread_join" }
+    fn join_thread { mut page: Page, thread: *mut Thread, result: ?*mut u8 } -> i32 {      // std takes no result
+        while thread.state != State::ended { _ = wait_for{ &page, on = @addr(thread), until = FOREVER } }
+        free_thread{ &page, thread }
+        return 0
+    }
+
+    #c_export{ name = "web_pthread_self" }
+    fn get_self { mut page: Page } -> *mut Thread { return get_running{ &page } }
+    #c_export{ name = "web_pthread_setname_np" }
+    fn set_name { thread: u64, name: *u8 } -> i32 { return 0 }
+
+    // ---- mutexes and conditions: std's are 64 bytes that start as zeros. A condition is its address alone.
+
+    struct Mutex { sig: i64, is_held: u64 }
+
+    #c_export{ name = "web_pthread_mutex_trylock" }
+    fn try_lock { mut mutex: Mutex } -> i32 {
+        if mutex.is_held != 0 { return LINUX_BUSY }
+        mutex.is_held = 1
+        return 0
+    }
+    #c_export{ name = "web_pthread_mutex_lock" }
+    fn lock { mut page: Page, mutex: *mut Mutex } -> i32 {
+        while mutex.is_held != 0 { _ = wait_for{ &page, on = @addr(mutex), until = FOREVER } }
+        mutex.is_held = 1
+        return 0
+    }
+    #c_export{ name = "web_pthread_mutex_unlock" }
+    fn unlock { mut page: Page, mutex: *mut Mutex } -> i32 {
+        mutex.is_held = 0
+        wake{ &page, on = @addr(mutex), all = false }
+        return 0
+    }
+    #c_export{ name = "web_pthread_mutex_destroy" }
+    fn destroy_mutex { mutex: *mut Mutex } -> i32 { return 0 }
+
+    fn wait_on { mut page: Page, condition: *mut u8, mutex: *mut Mutex, until: f64 } -> i32 {
+        _ = unlock{ &page, mutex }
+        let is_woken = wait_for{ &page, on = @addr(condition), until }
+        _ = lock{ &page, mutex }
+        return if is_woken { 0 } else { LINUX_TIMED_OUT }
+    }
+    #c_export{ name = "web_pthread_cond_wait" }
+    fn wait_condition { mut page: Page, condition: *mut u8, mutex: *mut Mutex } -> i32 { return wait_on{ &page, condition, mutex, until = FOREVER } }
+    #c_export{ name = "web_pthread_cond_timedwait" }
+    fn wait_condition_until { mut page: Page, condition: *mut u8, mutex: *mut Mutex, at: *Time } -> i32 {
+        let mut now = Time{ sec = 0, nsec = 0 }
+        _ = clock_gettime{ &page, clock = 0, &now }        // the wall clock
+        let left = @as(f64, at.sec - now.sec) * 1000.0 + @as(f64, at.nsec - now.nsec) / 1000000.0
+        return wait_on{ &page, condition, mutex, until = emscripten_get_now{ &page } + left }
+    }
+    #c_export{ name = "web_pthread_cond_signal" }
+    fn signal_condition { mut page: Page, condition: *mut u8 } -> i32 {
+        wake{ &page, on = @addr(condition), all = false }
+        return 0
+    }
+    #c_export{ name = "web_pthread_cond_broadcast" }
+    fn broadcast_condition { mut page: Page, condition: *mut u8 } -> i32 {
+        wake{ &page, on = @addr(condition), all = true }
+        return 0
+    }
+    #c_export{ name = "web_pthread_cond_destroy" }
+    fn destroy_condition { condition: *mut u8 } -> i32 { return 0 }
+
+    // ---- sleeping
+
+    struct Time { sec: i64, nsec: i64 }
+    extern fn clock_gettime { mut page: Page, clock: i32, mut now: Time } -> i32
+
+    #c_export{ name = "web_nanosleep" }
+    fn sleep { mut page: Page, time: *Time, left: ?*mut Time } -> i32 {
+        _ = wait_for{ &page, on = 0, until = emscripten_get_now{ &page } + @as(f64, time.sec) * 1000.0 + @as(f64, time.nsec) / 1000000.0 }
+        return 0
+    }
+
+    // ---- eventfds, which Emscripten has none of: a task's way to be told to stop. Their numbers are past
+    // any file's.
+
+    struct Event { is_open: bool, count: u64 }
+    const EVENTS: usize = 1024
+    const FIRST_EVENT: i32 = 0x40000000
+    const POLL_IN: i16 = 1
+
+    #c_symbol{ name = "c_read" }
+    extern fn c_read { mut page: Page, fd: i32, into: *mut u8, size: usize } -> i64
+    #c_symbol{ name = "c_write" }
+    extern fn c_write { mut page: Page, fd: i32, from: *u8, size: usize } -> i64
+    #c_symbol{ name = "c_close" }
+    extern fn c_close { mut page: Page, fd: i32 } -> i32
+    #c_symbol{ name = "c_poll" }
+    extern fn c_poll { mut page: Page, fds: *mut PollFd, count: u64, ms: i32 } -> i32
+
+    fn find_event { mut page: Page, fd: i32 } -> ?*mut Event {
+        if fd < FIRST_EVENT or fd - FIRST_EVENT >= EVENTS { return null }
+        return &page.events[fd - FIRST_EVENT]
+    }
+    // What a thread that polls waits for: any event.
+    fn get_events_address { mut page: Page } -> usize { return @addr(&page.events[0]) }
+
+    #c_export{ name = "web_eventfd" }
+    fn open_event { mut page: Page, count: u32, flags: i32 } -> i32 {      // std's never block
+        for &event at i in page.events[..] {
+            if event.is_open { continue }
+            event = Event{ is_open = true, count = @as(u64, count) }
+            return FIRST_EVENT + @as(i32, i)
+        }
+        c_errno{ &page }.* = TOO_MANY_FILES
+        return -1
+    }
+
+    #c_export{ name = "web_read" }
+    fn read { mut page: Page, fd: i32, into: *mut u8, size: usize } -> i64 {
+        let event = find_event{ &page, fd } ifnull { return c_read{ &page, fd, into, size } }
+        if event.count == 0 {
+            c_errno{ &page }.* = TRY_AGAIN
+            return -1
+        }
+        @cast(*mut u64, into).* = event.count
+        event.count = 0
+        return 8
+    }
+    #c_export{ name = "web_write" }
+    fn write { mut page: Page, fd: i32, from: *u8, size: usize } -> i64 {
+        let event = find_event{ &page, fd } ifnull { return c_write{ &page, fd, from, size } }
+        event.count = event.count +% @cast(*u64, from).*
+        wake{ &page, on = get_events_address{ &page }, all = true }
+        return 8
+    }
+    #c_export{ name = "web_close" }
+    fn close { mut page: Page, fd: i32 } -> i32 {
+        let event = find_event{ &page, fd } ifnull { return c_close{ &page, fd } }
+        event.is_open = false
+        return 0
+    }
+
+    struct PollFd { fd: i32, events: i16, revents: i16 }
+
+    #c_export{ name = "web_poll" }
+    fn poll { mut page: Page, fds: *mut PollFd, count: u64, ms: i32 } -> i32 {
+        let until = if ms < 0 { FOREVER } else { emscripten_get_now{ &page } + @as(f64, ms) }
+        let mut has_event = false
+        while true {
+            let mut ready: i32 = 0
+            for &p in @slice(fds, @as(usize, count)) {
+                let event = find_event{ &page, fd = p.fd } ifnull { continue }
+                has_event = true
+                p.revents = if event.count > 0 { p.events & POLL_IN } else { 0 }
+                if p.revents != 0 { ready = ready + 1 }
+            }
+            if not has_event { return c_poll{ &page, fds, count, ms } }
+            if ready > 0 or emscripten_get_now{ &page } >= until { return ready }
+            _ = wait_for{ &page, on = get_events_address{ &page }, until }
+        }
+    }
+}

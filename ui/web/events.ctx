@@ -1,0 +1,134 @@
+// What a program over ui_sdl needs in a browser that SDL doesn't do as it wants:
+//
+//   - SDL_WaitEventTimeout waits for the page's next event, where SDL's looks at its queue every
+//     few milliseconds; a page with nothing to do does nothing.
+//   - SDL_GL_SwapWindow waits for the browser's next frame, where SDL's only lets it run.
+//   - The canvas keeps the page's size, whatever size the program asks its window to have.
+//   - The clipboard is the system's, where SDL's is the page's own.
+//   - Files dropped on the page are told of as SDL tells of them elsewhere.
+//
+// The linker gives the program the __wrap_ ones for SDL's, which are __real_ here (ui/tools/build_web.py).
+// The waits suspend it with Asyncify. What they ask of the page is page.js's, as the rest of ui_sdl's is
+// (ui/sdl/web/layer.ctx).
+namespace web {
+    // ---- waiting
+
+    extern fn ui_web_wait { mut page: Page, ms: i32 }
+    extern fn ui_web_wait_frame { mut page: Page }
+    extern fn ui_web_has_answer { mut page: Page } -> i32
+    extern fn ui_web_count_dropped { mut page: Page } -> i32
+    extern fn ui_web_take_dropped { mut page: Page, into: *mut u8, size: usize }
+
+    extern fn SDL_GetTicks64 { mut page: Page } -> u64
+    extern fn SDL_PushEvent { mut page: Page, event: *mut DropEvent } -> i32
+    extern fn SDL_strdup { mut page: Page, text: *u8 } -> ?*mut u8
+    extern fn SDL_free { mut page: Page, at: ?*mut u8 }
+    extern fn SDL_malloc { mut page: Page, size: usize } -> ?*mut u8
+    // `event` is SDL's to write and may be null.
+    #c_symbol{ name = "__real_SDL_WaitEventTimeout" }
+    extern fn real_wait_event { mut page: Page, event: ?*mut u8, timeout: i32 } -> i32
+    // What emscripten_set_beforeunload_callback is for.
+    extern fn emscripten_set_beforeunload_callback_on_thread { mut page: Page, state: ?*mut u8, callback: ?*mut u8, thread: usize } -> i32
+
+    const MAIN_THREAD: usize = 1
+
+    // SDL_DropEvent, in the room of the largest SDL_Event.
+    struct DropEvent { kind: u32, time: u32, file: ?*mut u8, window: u32, rest: [9]u32 }
+    const DROP_FILE: u32 = 0x1000
+    const DROP_BEGIN: u32 = 0x1002
+    const DROP_COMPLETE: u32 = 0x1003
+
+    fn push_drop { mut page: Page, kind: u32, file: ?*mut u8 } -> bool {
+        let mut event = DropEvent{ kind, time = 0, file, window = 1, rest = [0; 9] }
+        return SDL_PushEvent{ &page, event = &event } > 0
+    }
+
+    // Files that were dropped, as SDL tells of them elsewhere.
+    fn push_dropped { mut page: Page } {
+        let count = ui_web_count_dropped{ &page }
+        if count == 0 { return }
+        _ = push_drop{ &page, kind = DROP_BEGIN, file = null }
+        for _ in 0..count {
+            let mut path: [4096]u8
+            ui_web_take_dropped{ &page, into = &path[0], size = path.len }
+            let file = SDL_strdup{ &page, text = &path[0] }
+            if not push_drop{ &page, kind = DROP_FILE, file } { SDL_free{ &page, at = file } }
+        }
+        _ = push_drop{ &page, kind = DROP_COMPLETE, file = null }
+    }
+
+    // SDL_PollEvent is SDL_WaitEventTimeout with no time to wait, so it comes here too.
+    #c_export{ name = "__wrap_SDL_WaitEventTimeout" }
+    fn wait_event { mut page: Page, event: ?*mut u8, timeout: i32 } -> i32 {
+        // SDL's handler of a page that closes says nothing to it, and Emscripten can't read that with 64-bit
+        // memory. ui_web_wait has one.
+        if not page.has_quieted {
+            page.has_quieted = true
+            _ = emscripten_set_beforeunload_callback_on_thread{ &page, state = null, callback = null, thread = MAIN_THREAD }
+        }
+        let start = SDL_GetTicks64{ &page }
+        while true {
+            push_dropped{ &page }
+            if real_wait_event{ &page, event, timeout = 0 } != 0 { return 1 }
+            // A loop that only looks, a script's, never waits: this is its threads' turn.
+            if timeout == 0 { return if run_threads{ &page } { real_wait_event{ &page, event, timeout = 0 } } else { 0 } }
+            let mut left: i32 = -1
+            if timeout > 0 {
+                let passed = SDL_GetTicks64{ &page } - start
+                if passed >= timeout { return 0 }
+                left = timeout - @as(i32, passed)
+            }
+            // The threads have their turn while the page has none.
+            if run_threads{ &page } { continue }
+            if let until = get_thread_wait{ &page } {
+                if left < 0 or until < @as(f64, left) { left = @saturate(i32, until) }
+            }
+            ui_web_wait{ &page, ms = left }
+            // The theme and the file picker aren't in SDL's queue: the host asks for them once this returns.
+            if ui_web_has_answer{ &page } != 0 { return 0 }
+        }
+    }
+
+    // The browser shows what was drawn once the program lets it run.
+    #c_export{ name = "__wrap_SDL_GL_SwapWindow" }
+    fn swap_window { mut page: Page, window: *mut u8 } {
+        _ = run_threads{ &page }
+        ui_web_wait_frame{ &page }
+    }
+
+    // ---- the canvas
+
+    // The page sizes the canvas, and SDL draws at the size it has. A size the program gives its window would
+    // only have the browser stretch what it draws.
+    #c_export{ name = "__wrap_SDL_SetWindowSize" }
+    fn set_window_size { window: *mut u8, w: i32, h: i32 } {}
+    #c_export{ name = "__wrap_SDL_SetWindowMinimumSize" }
+    fn set_window_minimum_size { window: *mut u8, w: i32, h: i32 } {}
+
+    // ---- the clipboard
+
+    extern fn ui_web_write_clipboard { mut page: Page, text: *u8 }
+    extern fn ui_web_read_clipboard { mut page: Page } -> i32
+    extern fn ui_web_take_clipboard { mut page: Page, into: *mut u8, size: usize }
+    #c_symbol{ name = "__real_SDL_SetClipboardText" }
+    extern fn real_set_clipboard { mut page: Page, text: *u8 } -> i32
+    #c_symbol{ name = "__real_SDL_GetClipboardText" }
+    extern fn real_get_clipboard { mut page: Page } -> ?*mut u8
+
+    // SDL's own copy is kept for a browser that refuses the system's.
+    #c_export{ name = "__wrap_SDL_SetClipboardText" }
+    fn set_clipboard { mut page: Page, text: *u8 } -> i32 {
+        ui_web_write_clipboard{ &page, text }
+        return real_set_clipboard{ &page, text }
+    }
+
+    #c_export{ name = "__wrap_SDL_GetClipboardText" }
+    fn get_clipboard { mut page: Page } -> ?*mut u8 {
+        let len = ui_web_read_clipboard{ &page }
+        if len < 0 { return real_get_clipboard{ &page } }
+        let size = @as(usize, len) + 1
+        let text = SDL_malloc{ &page, size } ifnull { return null }
+        ui_web_take_clipboard{ &page, into = text, size }
+        return text
+    }
+}

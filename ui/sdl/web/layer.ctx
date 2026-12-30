@@ -1,7 +1,7 @@
 // ui_sdl's layer in a browser: what common/ calls of the platform, by the names every platform's
 // layer.ctx declares (linux/layer.ctx). The page is one canvas, SDL's only window: it has no title
 // bar, owners, folder picker or console, and no notifications here. What it asks of the page is
-// ui/web/web.c's, which also waits for events and frames in SDL's place. ui/tools/build_web.py
+// ui/web/page.js's; ui/web/events.ctx waits for events and frames in SDL's place. ui/tools/build_web.py
 // builds a program with it; std's layer beneath is Linux's, over Emscripten's C library.
 namespace ui_sdl {
     // ---- what the host keeps of the platform
@@ -30,7 +30,7 @@ namespace ui_sdl {
     // Nothing is watched beside SDL's queue (`is_native_watching`), so it is never waited for.
     const NATIVE_WATCH_MS: i32 = 1000
 
-    // ---- the page (ui/web/web.c)
+    // ---- the page (ui/web/page.js)
 
     extern fn ui_web_get_offset { mut sdl: Sdl, unix_ms: f64 } -> i32
     extern fn ui_web_is_dark { mut sdl: Sdl } -> i32
