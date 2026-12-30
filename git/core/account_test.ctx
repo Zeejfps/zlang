@@ -182,7 +182,7 @@ namespace git_account_tests {
         let mut others = git::make_args{ heap = &h }
         try git::add_args{ args = &others, more = plain }
         try git::add_args{ args = &others, more = ["GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=test.mine", "GIT_CONFIG_VALUE_0=yes"] }
-        let mut own = try git::make_profile_env{ &proc, heap = &h, others = list::items{ list = others }, profile = git::Profile{ name = "", email = "", account = git::Account{ host = "github.com", name = "ann" }, .. } }
+        let mut own = try git::make_profile_env{ &proc, &fs, heap = &h, names = scene::NAMES, others = list::items{ list = others }, profile = git::Profile{ name = "", email = "", account = git::Account{ host = "github.com", name = "ann" }, .. } }
         defer git::free_profile_env{ env = &own }
         for e in list::items{ list = own.entries } { try git::set_env{ env = &others, entry = e } }
         s.said.env = list::items{ list = others }
@@ -208,6 +208,61 @@ namespace git_account_tests {
         @expect(&t, try fake::take_log{ &fs, f } == "get github.com ann")
         // Nothing of it was written.
         @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["config", "--local", "--get-regexp", "credential"] } == "credential.https://github.com/acme.username cy")
+    }
+
+    // A helper of the user's for GitHub that has no such account, as `gh` for one that isn't its active one, isn't
+    // asked for a profile's: the credential manager is.
+    #test
+    fn a_profiles_account_is_the_managers { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "accounts-helper" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "1\n", message = "first" }
+        let f = try fake::start{ &t, &fs, &s, accounts = "github.com ann\n" } ifnull { return }
+        try scene::git{ &proc, &fs, &t, &s, args = ["remote", "add", "origin", "https://github.com/acme/x.git"] }
+        // What it is asked is in the folder `.git`, a line each time.
+        let helper: []u8 = "!f() { echo $1 >> \"$(git rev-parse --absolute-git-dir)/other\"; }; f"
+        for value in ["", helper] { try scene::git{ &proc, &fs, &t, &s, args = ["config", "--add", "credential.https://github.com.helper", value] } }
+        let plain = s.said.env
+        let tell = git::tell_no_one
+        // Without an account all is as the user has set it.
+        @expect(&t, git::fetch{ &proc, &fs, said = &s.said, dir = s.dir, options = git::FetchOptions{ .. }, tell = tell{ _ } } is git::needs_sign_in)
+        @expect(&t, try fake::take_log{ &fs, f } == "" and try scene::read{ &fs, &s, path = ".git/other" } == "get\n")
+
+        let ann = git::Profile{ name = "Ann", email = "ann@example.com", account = git::Account{ name = "ann", .. }, .. }
+        let mut others = git::make_args{ heap = &h }
+        try git::add_args{ args = &others, more = plain }
+        let mut own = try git::make_profile_env{ &proc, &fs, heap = &h, names = scene::NAMES, others = plain, profile = ann }
+        defer git::free_profile_env{ env = &own }
+        for e in list::items{ list = own.entries } { try git::set_env{ env = &others, entry = e } }
+        s.said.env = list::items{ list = others }
+        @expect(&t, git::publish{ &proc, &fs, said = &s.said, dir = s.dir, name = "main", remote = "origin", branch = "main", follow = true, tell = tell{ _ } } is git::needs_sign_in)
+        @expect(&t, try fake::take_log{ &fs, f } == "get github.com ann" and try scene::read{ &fs, &s, path = ".git/other" } == "get\n")
+
+        // Where there is no manager the user's helper stays.
+        let mut without = git::make_args{ heap = &h }
+        try git::add_args{ args = &without, more = plain }
+        try git::set_env{ env = &without, entry = "GIT_TEST_GCM=none" }
+        let mut bare = try git::make_profile_env{ &proc, &fs, heap = &h, names = scene::NAMES, others = list::items{ list = without }, profile = ann }
+        defer git::free_profile_env{ env = &bare }
+        for e in list::items{ list = bare.entries } { try git::set_env{ env = &without, entry = e } }
+        s.said.env = list::items{ list = without }
+        @expect(&t, git::fetch{ &proc, &fs, said = &s.said, dir = s.dir, options = git::FetchOptions{ .. }, tell = tell{ _ } } is git::needs_sign_in)
+        @expect(&t, try fake::take_log{ &fs, f } == "" and try scene::read{ &fs, &s, path = ".git/other" } == "get\nget\n")
+
+        // Written in the repository it goes for any git, once however often it is written, but not over a helper that
+        // the user has set there.
+        s.said.env = plain
+        let every: [_][]u8 = ["config", "--local", "-z", "--get-all", "credential.https://github.com.helper"]
+        let before = try scene::ask{ &proc, &fs, &t, &s, args = every[..] }
+        try git::write_profile{ &proc, &fs, said = &s.said, dir = s.dir, profile = ann }
+        try git::clear_profile{ &proc, &fs, said = &s.said, dir = s.dir }
+        @expect(&t, before.len > 9 and try scene::ask{ &proc, &fs, &t, &s, args = every[..] } == before)
+        try scene::git{ &proc, &fs, &t, &s, args = ["config", "--local", "--unset-all", "credential.https://github.com.helper"] }
+        for _ in 0..2 { try git::write_profile{ &proc, &fs, said = &s.said, dir = s.dir, profile = ann } }
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = every[..] } == "\0manager\0")
+        try git::clear_profile{ &proc, &fs, said = &s.said, dir = s.dir }
+        @expect(&t, try scene::try_in{ &proc, &fs, &s, dir = s.dir, args = every[..] } == 1)
     }
 
     #test

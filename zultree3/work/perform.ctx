@@ -50,7 +50,7 @@ namespace work {
             defer list::free{ list = &command }
             if p.ssh_key.len > 0 { _ = try git::write_ssh_command{ path = p.ssh_key, into = &command } }
             let account = git::Account{ host = p.account.host, name = p.account.name }
-            let mut own = try git::make_profile_env{ &proc, heap = said.heap, others = list::items{ list = env }, profile = git::Profile{ name = p.author, email = p.email, ssh_command = list::items{ list = command }, account } }
+            let mut own = try git::make_profile_env{ &proc, &fs, heap = said.heap, names = said.names, others = list::items{ list = env }, profile = git::Profile{ name = p.author, email = p.email, ssh_command = list::items{ list = command }, account } }
             defer git::free_profile_env{ env = &own }
             for e in list::items{ list = own.entries } { try list::push{ list = &env, item = e } }
             return try run_with{ &proc, &fs, &threads, &said, env = list::items{ list = env }, line, wake, errand, action }

@@ -35,14 +35,15 @@
 // One file is the marked one: that clicked, or gone to, last. Scrolling doesn't change it, however far; what is
 // at the view's top is another matter (get_top_file), for which nothing is drawn.
 //
-// Long lines scroll sideways for all files together, by one bar at the bottom.
+// Long lines scroll sideways, each file by itself. One that has some has a bar under its code: at the file's
+// end, or at the view's bottom while that end is below it.
 //
 // The pointer and the keys, besides those of a diff (view.ctx):
 //  - A click on a header, or its arrow, folds or unfolds the file; on the sign at its right end asks for it to be
 //    checked or not. A right press on the header asks for the program's menu.
 //  - A press anywhere on a file marks it.
 //  - With the focus: J and K go to the file after the marked one and the one before, or, with that far out of view,
-//    from the one at the top; Enter folds or unfolds it, Space checks it or takes that back, Alt+Down and Alt+Up go from change to change through all files, Ctrl+F finds
+//    from the one at the top; Left and Right scroll it sideways; Enter folds or unfolds it, Space checks it or takes that back, Alt+Down and Alt+Up go from change to change through all files, Ctrl+F finds
 //    in all of them: for that every file's diff is wanted.
 
 use std::{heap, list, map}
@@ -102,10 +103,12 @@ namespace diffview {
     // What the view keeps of a file. `other`: it isn't lines, and is so high, in logical units. `high`:
     // how high it was when last laid out, in pixels, -1 for never. `check`: as in the last frame.
     // `asked_at`: since when its diff is wanted, 0 for not yet. `found`: in how many places what is looked
-    // for is, for the text `found_for`.
+    // for is, for the text `found_for`. `bar`: it has lines longer than there is room for, and so a bar; `shift`: how
+    // far it is scrolled sideways, in pixels.
     struct StackFile {
         key: u64, folded: bool, check: Check = Check::none, doc: ?*mut DiffDoc = null, other: ?f32 = null, high: i32 = -1,
         asked_at: f32 = 0.0, found: u32 = 0, found_for: u64 = 0, look: FileLook = FileLook{ .. },
+        bar: bool = false, shift: i32 = 0,
     }
 
     // What the top of the view is at: `offset` pixels below the header's top of the file `key`; or, with
@@ -131,8 +134,8 @@ namespace diffview {
         find_open: bool = false, find_focus: bool = false, find_text: [FIND_MOST]u8 = [0; FIND_MOST], find_len: usize = 0, find_now: ?StackFound = null,
     }
 
-    // In pixels, as the frame has them.
-    struct StackMeasures { margin: i32 = 0, gap: i32 = 0, inset: i32 = 0, apart: i32 = 0, header: i32 = 0, line: i32 = 1, hunk: i32 = 1, message: i32 = 0, unit: f32 = 1.0, split: bool = false }
+    // In pixels, as the frame has them. `bar`: the room of a file's bar.
+    struct StackMeasures { margin: i32 = 0, gap: i32 = 0, inset: i32 = 0, apart: i32 = 0, header: i32 = 0, line: i32 = 1, hunk: i32 = 1, message: i32 = 0, bar: i32 = 0, unit: f32 = 1.0, split: bool = false }
 
     fn make_file_stack { heap: *mut heap::Heap } -> FileStack {
         return FileStack{ heap, files = list::new(StackFile){ realloc = heap::alloc, heap }, places = map::make(u64, u32){ realloc = heap::alloc, heap },
@@ -415,12 +418,18 @@ namespace diffview {
         return if file.folded { 0 } else { ui::add_pixels{ a = get_lead{ stack, file }, b = get_lines_high{ stack, file, of } } }
     }
 
+    // Under its lines.
+    fn get_bar_room { stack: FileStack, file: StackFile } -> i32 { return if file.bar { stack.measures.bar } else { 0 } }
+
+    // A card's outline's.
+    fn get_line_width { ui: ui::Ui } -> i32 { return @max(ui::to_pixels{ ui, length = ui.theme.border_width }, 1) }
+
     fn get_lines_high { stack: FileStack, file: StackFile, of: ChangeFile } -> i32 {
         if file.look.bare and file.doc != null { return 0 }
         if let height = file.other { return @max(ui::round_pixels{ v = height * stack.measures.unit }, 0) }
         if let doc = file.doc {
             if doc.lines.len == 0 { return stack.measures.message }
-            if doc.view.layouts > 0 { return doc.view.total }
+            if doc.view.layouts > 0 { return ui::add_pixels{ a = doc.view.total, b = get_bar_room{ stack, file } } }
         }
         if file.high >= 0 { return file.high }
         let added = @as(i64, of.added)
@@ -513,7 +522,7 @@ namespace diffview {
         return ui::add_pixels{ a = top, b = @min(place.offset, @max(get_file_end{ stack, at = i } - top, 0)) }
     }
 
-    fn hold_y { stack: FileStack, y: i32, bar_h: i32 } -> i32 { return @clamp(y, 0, @max(ui::add_pixels{ a = stack.total, b = bar_h } - stack.view_h, 0)) }
+    fn hold_y { stack: FileStack, y: i32 } -> i32 { return @clamp(y, 0, @max(stack.total - stack.view_h, 0)) }
 
     // ---- laying out
 
@@ -562,8 +571,10 @@ namespace diffview {
                 if ui::add_pixels{ a = into, b = stack.view_h } > 0 and into < ui::add_pixels{ a = doc.view.total, b = stack.measures.header } {
                     _ = settle_rows{ &ui, doc, laying, lo = @max(into - stack.measures.header, 0), hi = @max(ui::add_pixels{ a = into, b = stack.view_h }, 0), at = @max(into, 0) }
                 }
-                f.high = doc.view.total
-                if doc.view.layouts != layouts or doc.view.total != total { any = true }
+                let bar = not laying.shape.wrap and doc.view.widest > laying.columns.sides[0].code_w
+                if doc.view.layouts != layouts or doc.view.total != total or f.bar != bar { any = true }
+                f.bar = bar
+                f.high = get_lines_high{ stack, file = f.*, of = files[i] }
             }
             if not any { break }
             sum_heights{ &stack, files }
@@ -575,10 +586,10 @@ namespace diffview {
     // ---- a frame
 
     // What goes on between begin_file_stack and end_file_stack. `at`: the file being drawn, and which of
-    // its parts was given last (`part`).
+    // its parts was given last (`part`). `keyed`: the file the keys are for.
     struct StackFrame {
         files: []ChangeFile, opts: StackOpts, with: StackLaying, titles: []HunkTitle = [], open_actions: []DiffAction = [], done_actions: []DiffAction = [], frame: ui::Scope, named: ui::Scope, region: ui::Scope, body: ui::Scope,
-        view_id: ui::Id, body_id: ui::Id, card: i32, y: i32, shift: i32, widest: i32, bar_h: i32, focused: bool,
+        view_id: ui::Id, card: i32, y: i32, focused: bool, keyed: ?u32,
         at: usize = 0, part: u8 = 0, file: ui::Scope, open: ui::Scope, header: ui::Scope, header_id: ui::Id = 0, checked: bool = false, ask: StackAsk = StackAsk::none, seen_used: bool = false,
     }
 
@@ -592,7 +603,6 @@ namespace diffview {
         let frame = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::merge_box{ box = opts.box, base = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.surface, clip = true, padding = ui::Insets{ top = opts.look.margin, .. }, .. } } }
         let named = ui::push_id{ &ui, name = id }
         let view_id = ui::make_id{ ui, name = "view" }
-        let body_id = ui::make_id{ ui, name = "body" }
         let region = ui::begin_scroll_with{ &ui, id = "view", axes = ui::ScrollAxes::vertical, axis = ui::Axis::column, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, .. }, .. } }
         take_file_list{ &stack, version, files, opts } iferr { ui::report_drop{ &ui, kind = ui::ProblemKind::lines_full } }
         // Without memory for the list there are as many as were there before.
@@ -604,7 +614,7 @@ namespace diffview {
         let heights = get_heights{ &ui, font, size }
         let last = ui::get_scroll{ ui, id = view_id }
         let measures = StackMeasures{ margin = ui::to_pixels{ ui, length = opts.look.margin }, gap = ui::to_pixels{ ui, length = opts.look.gap }, inset = ui::to_pixels{ ui, length = opts.look.inset }, apart = ui::to_pixels{ ui, length = opts.look.apart }, header = ui::to_pixels{ ui, length = opts.look.header },
-            line = heights.line, hunk = heights.header, message = ui::to_pixels{ ui, length = MESSAGE_ROOM }, unit = @as(f32, ui::to_pixels{ ui, length = 1000.0 }) / 1000.0, split = opts.shape.split }
+            line = heights.line, hunk = heights.header, message = ui::to_pixels{ ui, length = MESSAGE_ROOM }, bar = ui::scroll::get_thickness{ ui } + get_line_width{ ui }, unit = @as(f32, ui::to_pixels{ ui, length = 1000.0 }) / 1000.0, split = opts.shape.split }
         if stack.measures != measures {
             stack.measures = measures
             stack.moved = true
@@ -638,7 +648,7 @@ namespace diffview {
         let mut place = stack.place
         let mut y = if stack.moved { ui::add_pixels{ a = find_place{ stack, place }, b = turned } } else { ui::add_pixels{ a = stack.y, b = turned } }
         if turned != 0 or not stack.moved {
-            y = hold_y{ stack, y, bar_h = 0 }
+            y = hold_y{ stack, y }
             place = note_place{ stack, y }
         }
         stack.moved = false
@@ -657,31 +667,19 @@ namespace diffview {
         stack.y = y
         let mut asked = StackAsk::none
         if focused { asked = take_stack_keys{ &ui, &stack, files = shown, &y } }
-        if stack.y != y { y = settle_stack{ &ui, &stack, files = shown, with, y, place = note_place{ stack, y = hold_y{ stack, y, bar_h = 0 } } } }
+        if stack.y != y { y = settle_stack{ &ui, &stack, files = shown, with, y, place = note_place{ stack, y = hold_y{ stack, y } } } }
         find_in_stack{ &ui, &stack, files = shown }
         y = go_in_stack{ &ui, &stack, files = shown, with, y }
 
-        // Sideways: as far as the widest line of any goes past the room its file has for code.
-        let mut over: i32 = 0
-        if not held.shape.wrap {
-            for f in list::items{ list = stack.files } {
-                let doc = f.doc ifnull { continue }
-                if f.folded or f.look.bare or doc.view.layouts == 0 or doc.lines.len == 0 { continue }
-                over = @max(over, doc.view.widest + ui::to_pixels{ ui, length = 24.0 } - get_file_laying{ &ui, doc = doc.*, with, titled = f.look.titled }.columns.sides[0].code_w)
-            }
-        }
-        let widest = ui::add_pixels{ a = card, b = over }
-        let shift = if held.shape.wrap { 0 } else { ui::text_lines::take_shift{ &ui, own = body_id, keys = view_id, widest, width = card } }
-        let bar_h = if over > 0 { ui::scroll::get_thickness{ ui } } else { 0 }
-        y = hold_y{ stack, y, bar_h }
+        y = hold_y{ stack, y }
         ui::set_scroll{ &ui, id = view_id, x = 0, y }
         stack.y = y
         stack.place = note_place{ stack, y }
 
-        let body = ui::begin_element{ &ui, id = body_id, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::fix_pixels{ size = @max(ui::add_pixels{ a = stack.total, b = bar_h }, 1) }, .. } }
+        let body = ui::begin_element{ &ui, id = ui::make_id{ ui, name = "body" }, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::fix_pixels{ size = @max(stack.total, 1) }, .. } }
         // A little more than shows is recorded, so that a turn of the wheel meets files that are there.
         let from = if stack.files.len == 0 { 0 } else { find_file_at{ stack, y = ui::sub_pixels{ a = y, b = stack.view_h / 2 } } }
-        return StackFrame{ files = shown, opts = held, with, frame, named, region, body, view_id, body_id, card, y, shift, widest, bar_h, focused, at = from, part = if stack.head > 0 and y < stack.head { HEAD_PART } else { 0 }, ask = asked, file = ui::Scope{ .. }, open = ui::Scope{ .. }, header = ui::Scope{ .. }, .. }
+        return StackFrame{ files = shown, opts = held, with, frame, named, region, body, view_id, card, y, focused, keyed = if focused { find_used_file{ stack, room = 0 } } else { null }, at = from, part = if stack.head > 0 and y < stack.head { HEAD_PART } else { 0 }, ask = asked, file = ui::Scope{ .. }, open = ui::Scope{ .. }, header = ui::Scope{ .. }, .. }
     }
 
     // A press on a file marks it, wherever on it that is.
@@ -774,11 +772,6 @@ namespace diffview {
     fn end_file_stack { mut ui: ui::Ui, mut stack: FileStack, mut frame: StackFrame } -> StackAsk {
         // What the program left out.
         while next_stack_slot{ &ui, &stack, &frame } != null {}
-        if frame.bar_h > 0 {
-            let across = @max(stack.width, 1)
-            add_side_bar{ &ui, own = frame.body_id, laying = Laying{ shape = frame.with.shape, columns = Columns{ .. }, font = frame.with.font, size = frame.with.size }, widest = frame.widest, code_w = frame.card, shift = frame.shift, width = across,
-                bottom = @min(ui::add_pixels{ a = frame.y, b = stack.view_h }, ui::add_pixels{ a = stack.total, b = frame.bar_h }), bar_h = frame.bar_h }
-        }
         ui::end{ &ui, scope = frame.body }
         ui::end{ &ui, scope = frame.region }
         if frame.focused and ui::is_focus_visible{ ui } { ui::add_focus_ring{ &ui, radius = 0.0 } }
@@ -822,7 +815,7 @@ namespace diffview {
             frame.open = ui::begin_element{ &ui, id = ui::make_id{ ui, name = "other" }, axis = ui::Axis::column, box = place }
             return true
         }
-        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = place }
+        let el = ui::begin_element{ &ui, id = ui::make_id{ ui, name = "lines" }, axis = ui::Axis::column, box = place }
         if let doc = f.doc {
             if doc.lines.len > 0 { show_stack_diff{ &ui, &stack, &frame, doc, y } } else { add_stack_message{ &ui, text = tr::stack_no_changes{ lang = ui.lang } } }
         } else if f.asked_at > 0.0 {
@@ -842,17 +835,21 @@ namespace diffview {
 
     // The diff's rows in the element open now, whose top is at pixel `y` of the files.
     fn show_stack_diff { mut ui: ui::Ui, mut stack: FileStack, mut frame: StackFrame, doc: *mut DiffDoc, y: i32 } {
-        let f = list::items{ list = stack.files }[frame.at]
+        let f = list::at{ list = stack.files, i = frame.at }
         let laying = get_file_laying{ &ui, doc = doc.*, with = frame.with, titled = f.look.titled }
         doc.view.view_h = stack.view_h
         doc.view.y = ui::sub_pixels{ a = frame.y, b = y }
         let top = @max(ui::add_pixels{ a = doc.view.y, b = stack.measures.header }, 0)
-        let bottom = @min(ui::add_pixels{ a = doc.view.y, b = stack.view_h - frame.bar_h }, doc.view.total)
-        // A header is over the rows, as it is over the pointer.
-        let under = ui::is_pointer_over{ ui, id = frame.header_id }
+        let bottom = @min(ui::add_pixels{ a = doc.view.y, b = stack.view_h - get_bar_room{ stack, file = f.* } }, doc.view.total)
+        // Sideways: until the end of the widest line is a little clear of the edge.
+        let lines_id = ui::make_id{ ui, name = "lines" }
+        let widest = ui::add_pixels{ a = doc.view.widest, b = ui::to_pixels{ ui, length = 24.0 } }
+        f.shift = if f.bar { take_file_shift{ &ui, own = lines_id, header = frame.header_id, keys = if frame.keyed == @as(u32, frame.at) { frame.view_id } else { ui::NO_ID }, widest, width = laying.columns.sides[0].code_w, from = f.shift } } else { 0 }
+        // A header is over the rows, as it is over the pointer, and so is the bar.
+        let under = ui::is_pointer_over{ ui, id = frame.header_id } or (f.bar and ui::is_pointer_over{ ui, id = ui::scroll::get_part_id{ id = lines_id, part = "\x00across_track" } })
         let room = stack.view_h / 4
         let at = BodyPlace{ view_id = frame.view_id, laying, width = frame.card, lo = @clamp(ui::sub_pixels{ a = doc.view.y, b = room }, 0, doc.view.total), hi = @clamp(ui::add_pixels{ a = doc.view.y, b = stack.view_h + room }, 0, doc.view.total),
-            top, bottom, shift = frame.shift, over = not under, held = true }
+            top, bottom, shift = f.shift, over = not under, held = true }
         let select = doc.view.select
         let picks = doc.picks.count
         let mut opts = DiffOpts{ shape = laying.shape, can_open = frame.opts.can_open, menu = frame.opts.menu, titles = frame.titles, open_actions = frame.open_actions, done_actions = frame.done_actions, .. }
@@ -865,6 +862,7 @@ namespace diffview {
             fixed => {}
         }
         let ask = show_diff_body{ &ui, doc, at, opts }
+        if f.bar { show_file_bar{ &ui, stack, doc = doc.*, laying, own = lines_id, widest, shift = f.shift, card = frame.card } }
         match ask {
             action{ id, pick } => { frame.ask = StackAsk::action{ file = @as(u32, frame.at), id, pick } }
             menu{ id } => { frame.ask = StackAsk::menu{ file = @as(u32, frame.at), id } }
@@ -889,6 +887,36 @@ namespace diffview {
         if stack.used == f.key { frame.seen_used = true }
     }
 
+    // How far a file is scrolled sideways: `from`, and what this frame's wheel, keys and bar add. The place is the
+    // file's to keep: ui lets go of the state of what isn't drawn.
+    fn take_file_shift { mut ui: ui::Ui, own: ui::Id, header: ui::Id, keys: ui::Id, widest: i32, width: i32, from: i32 } -> i32 {
+        let state = ui::scroll::get_part_id{ id = own, part = "\x00across" }
+        let mut v = ui::load_state{ &ui, id = state }
+        v.i[0] = @as(i64, from)
+        // The wheel over the header is for its lines too.
+        let turned = ui::take_wheel_x{ &ui, id = header }
+        if turned != 0.0 {
+            let turn = ui::scroll::turn_wheel{ offset = from, notches = turned, rest = v.f[0], step = ui::to_pixels{ ui, length = ui::scroll::WHEEL_STEP }, max = @max(widest - width, 0) }
+            v.i[0] = @as(i64, turn.offset)
+            v.f[0] = turn.rest
+        }
+        ui::store_state{ &ui, id = state, values = v }
+        return ui::text_lines::take_shift{ &ui, own, keys, widest, width }
+    }
+
+    // The bar under a file's code, in the element of its rows, over those it is in front of. It comes up with the
+    // first of them, as the header goes with the last.
+    fn show_file_bar { mut ui: ui::Ui, stack: FileStack, doc: DiffDoc, laying: Laying, own: ui::Id, widest: i32, shift: i32, card: i32 } {
+        let room = stack.measures.bar
+        let line = get_line_width{ ui }
+        let y = @clamp(ui::add_pixels{ a = doc.view.y, b = stack.view_h - room }, 0, doc.view.total)
+        let left = laying.columns.sides[0].code_x
+        let width = @max(card - left - line, 1)
+        ui::paint_rect{ &ui, rect = ui::Rect{ x = left, y, w = width, h = room }, style = ui::RectStyle{ fill = ui.theme.field, .. } }
+        add_side_bar{ &ui, own, laying, widest, code_w = laying.columns.sides[0].code_w, shift, left, width, bottom = y + room - line, bar_h = room - line }
+        ui::describe{ &ui, id = ui::scroll::get_part_id{ id = own, part = "\x00across_thumb" }, role = ui::Role::scroll, label = "across", value = @as(f32, shift), flags = 0 }
+    }
+
     // The header up to where the program's buttons go, left open. It is the last of its file to be
     // recorded, so it is over the rows that go by under it.
     fn begin_stack_header { mut ui: ui::Ui, mut stack: FileStack, mut frame: StackFrame } {
@@ -909,7 +937,7 @@ namespace diffview {
         let base = if current { ui::mix_color{ a = t.surface, b = t.accent, amount = 0.14 } } else { plain }
         let fill = if it.hovered { ui::mix_color{ a = base, b = t.text, amount = 0.06 } } else { base }
         // The card's outline: its sides beside the rows, its foot under them, and all round the header.
-        let line = @max(ui::to_pixels{ ui, length = t.border_width }, 1)
+        let line = get_line_width{ ui }
         let left = m.margin + if boxed { m.inset } else { 0 }
         let wide = frame.card + if boxed { 0 } else { m.inset * 2 }
         if high > 0 {
@@ -1042,7 +1070,7 @@ namespace diffview {
             }
             if taken { ui::take_key_at{ &ui, index = i } } else { i = i + 1 }
         }
-        y = hold_y{ stack, y, bar_h = 0 }
+        y = hold_y{ stack, y }
         return ask
     }
 
@@ -1111,12 +1139,12 @@ namespace diffview {
             return go_to_stack_row{ &ui, &stack, files, with, at = i, row }
         }
         if go is file { stack.go = StackGo::nowhere }
-        let head = settle_stack{ &ui, &stack, files, with, y = hold_y{ stack, y = list::items{ list = stack.tops }[i], bar_h = 0 }, place = StackPlace{ key, offset = 0, .. } }
-        if go is file { return hold_y{ stack, y = head, bar_h = 0 } }
+        let head = settle_stack{ &ui, &stack, files, with, y = hold_y{ stack, y = list::items{ list = stack.tops }[i] }, place = StackPlace{ key, offset = 0, .. } }
+        if go is file { return hold_y{ stack, y = head } }
         if f.other != null { stack.go = StackGo::nowhere }
-        let doc = f.doc ifnull { return hold_y{ stack, y = head, bar_h = 0 } }
+        let doc = f.doc ifnull { return hold_y{ stack, y = head } }
         if go is found {
-            if not is_found{ doc = doc.* } { return hold_y{ stack, y = head, bar_h = 0 } }
+            if not is_found{ doc = doc.* } { return hold_y{ stack, y = head } }
             stack.go = StackGo::nowhere
             let at = (stack.find_now ifnull { return head }).at
             if at >= doc.find.found.len { return head }
@@ -1129,7 +1157,7 @@ namespace diffview {
         }
         stack.go = StackGo::nowhere
         let step = if go is change{ step } { step } else { 1 }
-        let row = find_change{ doc = doc.*, from = if step > 0 { @as(i64, -1) } else { @as(i64, doc.view.rows.len) }, step } ifnull { return hold_y{ stack, y = head, bar_h = 0 } }
+        let row = find_change{ doc = doc.*, from = if step > 0 { @as(i64, -1) } else { @as(i64, doc.view.rows.len) }, step } ifnull { return hold_y{ stack, y = head } }
         return go_to_stack_row{ &ui, &stack, files, with, at = i, row }
     }
 
@@ -1148,9 +1176,9 @@ namespace diffview {
             let doc = list::items{ list = stack.files }[at].doc ifnull { return y }
             if row >= doc.view.rows.len { return y }
             let there = list::items{ list = doc.view.rows }[row].y + get_lead{ stack, file = list::items{ list = stack.files }[at] } - (stack.view_h - stack.measures.header) / 4
-            y = hold_y{ stack, y = ui::add_pixels{ a = list::items{ list = stack.tops }[at], b = @max(there, 0) }, bar_h = 0 }
+            y = hold_y{ stack, y = ui::add_pixels{ a = list::items{ list = stack.tops }[at], b = @max(there, 0) } }
             let settled = settle_stack{ &ui, &stack, files, with, y, place = note_place{ stack, y } }
-            y = hold_y{ stack, y = settled, bar_h = 0 }
+            y = hold_y{ stack, y = settled }
         }
         stack.marked = key
         if let doc = list::items{ list = stack.files }[at].doc { stack.at_change = StackChange{ key, row, made = doc.view.made, y } }
@@ -1161,7 +1189,7 @@ namespace diffview {
     fn bring_header { mut ui: ui::Ui, mut stack: FileStack, files: []ChangeFile, with: StackLaying, at: u32, y: i32 } -> i32 {
         let top = list::items{ list = stack.tops }[at]
         let to = if top < y { top } else if top + stack.measures.header > y + stack.view_h { top + stack.measures.header - stack.view_h } else { y }
-        let held = hold_y{ stack, y = to, bar_h = 0 }
+        let held = hold_y{ stack, y = to }
         return settle_stack{ &ui, &stack, files, with, y = held, place = note_place{ stack, y = held } }
     }
 
