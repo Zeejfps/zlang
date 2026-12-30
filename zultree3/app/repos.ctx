@@ -762,6 +762,8 @@ namespace zultree3 {
             for command in [Command::copy_path, Command::reveal] { add_command_item{ &ui, &app, command, repo } }
             if ui::add_menu_item{ &ui, label = tr::files_open_terminal{ lang = ui.lang }, opts = ui::Opts{ id = "open terminal", icon = ui::lucide::square_terminal, enabled = can_use{ app, command = Command::new_terminal, repo }, .. } } { new_terminal{ &app, repo, folder = "" } }
         }
+        // The heading of one with worktrees has it too, for the repo's own folder.
+        add_new_here{ &ui, &app, repo, folder = found.path, enabled = can_use{ app, command = Command::new_terminal, repo } }
         if shared { add_command_item{ &ui, &app, command = Command::web, repo } }
         if part == RepoPart::nested { return }
         let facts = get_facts{ app, repo } ifnull { return }
@@ -809,6 +811,7 @@ namespace zultree3 {
         }
         if ui::add_menu_item{ &ui, label = tr::command_reveal{ lang }, opts = ui::Opts{ id = "open nested folder", icon = ui::lucide::folder_open, enabled = inside.state != InsideState::missing, .. } } { wish_for_path{ &app, kind = WishKind::reveal, repo = inside.under, path = inside.path, url = "" } }
         if ui::add_menu_item{ &ui, label = tr::files_open_terminal{ lang }, opts = ui::Opts{ id = "open nested terminal", icon = ui::lucide::square_terminal, enabled = inside.state != InsideState::missing, .. } } { new_terminal{ &app, repo = if repo != 0 { repo } else { inside.under }, folder = inside.path } }
+        add_new_here{ &ui, &app, repo = if repo != 0 { repo } else { inside.under }, folder = inside.path, enabled = inside.state != InsideState::missing }
         if ui::add_menu_item{ &ui, label = tr::command_web{ lang }, opts = ui::Opts{ id = "open nested page", icon = ui::lucide::globe, enabled = usable, .. } } { wish_for_path{ &app, kind = WishKind::web, repo = if repo != 0 { repo } else { inside.under }, path = inside.path, url = if repo == 0 { inside.url } else { "" } } }
         if inside.submodule {
             if ui::add_menu_item{ &ui, label = tr::module_update{ lang }, opts = ui::Opts{ id = "update submodule", icon = ui::lucide::arrow_down_to_line, .. } } { open_update_modules{ &app, repo = inside.under, path = inside.name } }

@@ -33,6 +33,7 @@ sync-push = { $count ->
 command-refresh = Refresh
 command-reveal = Open folder
 command-new-terminal = New Terminal
+command-new-agent = New Agent…
 command-terminal = Open System Terminal
 command-web = Open in browser
 command-copy-path = Copy Path
@@ -1220,6 +1221,8 @@ agent-resume = Click to resume
 agent-resume-item = Resume
 agent-forget = Remove from list
 agent-show-changes = Show its changes
+# In the menu of a repo or a worktree.
+agent-folder-changes = Show changes
 # The system's notification.
 # @arg name: []u8
 agent-alert = { $name } needs you

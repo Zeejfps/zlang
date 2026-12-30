@@ -18,7 +18,7 @@ namespace zultree3 {
         show_repos, show_branches, show_history, show_changes, show_files, show_agents, show_todos, find_file, back, forward, reset_layout,
         diff_split, diff_wrap, diff_blanks, diff_whole,
         move_files, discard_files, discard_all, stash, commit,
-        new_terminal, copy_text, paste_text, select_text, page_up, page_down, line_up, line_down, to_top, to_bottom, close_terminal, leave_terminal,
+        new_terminal, copy_text, paste_text, select_text, page_up, page_down, line_up, line_down, to_top, to_bottom, close_terminal, leave_terminal, new_agent,
     }
 
     enum Menu: u8 { none, file, repo, view }
@@ -37,7 +37,7 @@ namespace zultree3 {
     // The height of the title bar the app draws itself.
     const TITLE_HEIGHT: f32 = 36.0
 
-    const COMMAND_COUNT: usize = 49
+    const COMMAND_COUNT: usize = 50
 
     const COMMANDS: [COMMAND_COUNT]CommandInfo = [
         CommandInfo{ command = Command::add_repo, name = "file.open", icon = ui::lucide::folder_open, keys = ui::Shortcut{ key = ui::Key::o, mods = CTRL }, menu = Menu::file, .. },
@@ -53,6 +53,7 @@ namespace zultree3 {
         CommandInfo{ command = Command::new_branch, name = "repo.new-branch", icon = ui::lucide::git_branch_plus, .. },
         CommandInfo{ command = Command::refresh, name = "repo.refresh", icon = ui::lucide::refresh_cw, keys = ui::Shortcut{ key = ui::Key::f5, mods = 0 }, menu = Menu::repo, .. },
         CommandInfo{ command = Command::new_terminal, name = "repo.new-terminal", icon = ui::lucide::square_terminal, keys = ui::Shortcut{ key = ui::Key::t, mods = CTRL_SHIFT }, menu = Menu::repo, apart = true, over = true, .. },
+        CommandInfo{ command = Command::new_agent, name = "repo.new-agent", icon = ui::lucide::bot, keys = ui::Shortcut{ key = ui::Key::n, mods = CTRL_SHIFT }, menu = Menu::repo, over = true, .. },
         CommandInfo{ command = Command::reveal, name = "repo.open-folder", icon = ui::lucide::folder_open, keys = ui::Shortcut{ key = ui::Key::e, mods = CTRL_SHIFT }, menu = Menu::repo, .. },
         CommandInfo{ command = Command::terminal, name = "repo.open-terminal", icon = ui::lucide::terminal, menu = Menu::repo, .. },
         CommandInfo{ command = Command::web, name = "repo.open-browser", icon = ui::lucide::globe, menu = Menu::repo, .. },
@@ -125,7 +126,7 @@ namespace zultree3 {
             reset_layout => tr::command_reset_layout{ lang }, find_file => tr::command_find_file{ lang },
             diff_split => tr::settings_diff_split{ lang }, diff_wrap => tr::settings_wrap{ lang }, diff_blanks => tr::diff_blanks{ lang }, diff_whole => tr::settings_whole{ lang },
             move_files => tr::command_move_files{ lang }, discard_files => tr::command_discard_files{ lang }, discard_all => tr::changes_discard_all{ lang }, stash => tr::command_stash{ lang }, commit => tr::command_commit{ lang },
-            new_terminal => tr::command_new_terminal{ lang }, copy_text => tr::terminal_copy{ lang }, paste_text => tr::terminal_paste{ lang }, select_text => tr::terminal_select_all{ lang },
+            new_terminal => tr::command_new_terminal{ lang }, new_agent => tr::command_new_agent{ lang }, copy_text => tr::terminal_copy{ lang }, paste_text => tr::terminal_paste{ lang }, select_text => tr::terminal_select_all{ lang },
             page_up => tr::terminal_page_up{ lang }, page_down => tr::terminal_page_down{ lang }, line_up => tr::terminal_line_up{ lang }, line_down => tr::terminal_line_down{ lang },
             to_top => tr::terminal_top{ lang }, to_bottom => tr::terminal_bottom{ lang }, close_terminal => tr::terminal_close{ lang }, leave_terminal => tr::terminal_leave{ lang },
             else => get_panel_name{ lang, tab = get_panel{ command } ifnull 0 },
@@ -153,7 +154,7 @@ namespace zultree3 {
     fn find_hindrance { app: App, command: Command, repo: u64 } -> Hindrance {
         if command == Command::back or command == Command::forward { return if can_go{ app, by = if command == Command::back { -1 } else { 1 } } { Hindrance::none } else { Hindrance::no_way } }
         match command {
-            add_repo | clone_repo | new_repo | new_group | settings | quit | reset_layout | show_repos | show_branches | show_history | show_changes | show_files | show_agents | show_todos | diff_split | diff_wrap | diff_blanks | diff_whole => { return Hindrance::none }
+            add_repo | clone_repo | new_repo | new_group | settings | quit | new_agent | reset_layout | show_repos | show_branches | show_history | show_changes | show_files | show_agents | show_todos | diff_split | diff_wrap | diff_blanks | diff_whole => { return Hindrance::none }
             else => {}
         }
         // Of the terminal they are used in, which has them only where it can (terminal_view.ctx).
@@ -240,6 +241,7 @@ namespace zultree3 {
             refresh => { work::refresh{ work = &app.work, repo = to } }
             reveal => { wish_for{ &app, kind = WishKind::reveal, repo = to } }
             new_terminal => { new_terminal{ &app, repo = to, folder = "" } }
+            new_agent => { open_new_agent{ &app } }
             terminal => { wish_for{ &app, kind = WishKind::terminal, repo = to } }
             web => { wish_for{ &app, kind = WishKind::web, repo = to } }
             copy_path => {

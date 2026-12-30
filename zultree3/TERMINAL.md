@@ -56,6 +56,7 @@ All keys are the program's but these, which the commands table has (`zultree3/ap
 | Shift+Page Up, Page Down | scroll by a page |
 | Ctrl+Shift+Up, Down, Home, End | scroll by a line, to the top, to the bottom |
 | Ctrl+Shift+T, W | a new terminal, close this one |
+| Ctrl+Shift+N | a new agent |
 | Ctrl+Tab, Ctrl+Shift+Tab | the next and the previous tab (the dock's) |
 | Ctrl+` | out, to the strip of tabs |
 

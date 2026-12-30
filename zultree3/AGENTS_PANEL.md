@@ -12,6 +12,9 @@ Claude Code and Codex run in terminals. This panel lists them all: which works o
 - The same mark is at the end of the repo's row. The terminal's tab has a dot when its agent needs you, finished or failed. The status bar says how many need you.
 - While no window of the app is in use, an agent that comes to need you is a notification of the system. A click goes to it.
 - **New agent** asks which program, and in which repo or worktree of the list; then it opens a terminal there and types `claude` or `codex` in it. One started by hand is listed all the same.
+  Ctrl+Shift+N opens it from anywhere, a terminal too.
+- The heading of a repo or a worktree has a **+** while the pointer is on it: a menu of the programs, and the one picked starts there, without the
+  dialog. Its own menu has that, a terminal there, and its changes. The menus of Repos start one too.
 - An agent that ran when the app was closed is listed as not running. A click resumes its session.
 
 | State | |

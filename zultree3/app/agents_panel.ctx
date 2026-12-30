@@ -3,6 +3,8 @@
 //
 // A click on a row goes to its terminal, wherever that is in the dock, and makes the folder it works in the active repo; the rows stay where they are, whatever their agents do. Keys, while a
 // row has them: up and down go to the next, Enter does what a click does, the Menu key opens the row's menu.
+//
+// The heading of a repo or a worktree has a button that starts an agent there, while the pointer is on it, and a menu.
 
 use std::{heap, list}
 
@@ -183,7 +185,7 @@ namespace zultree3 {
         let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
         {
             let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 30.0 }, padding = ui::Insets{ left = 6.0, right = 4.0, .. }, gap = 4.0, align_y = ui::Align::center, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
-            if add_flat_button{ &ui, name = "new agent", icon = ui::lucide::plus, tip = tr::agent_new{ lang }, enabled = true } { open_new_agent{ &app } }
+            if add_flat_button{ &ui, name = "new agent", icon = ui::lucide::plus, tip = write_tip{ &ui, words = tr::agent_new{ lang }, keys = get_keys{ app, command = Command::new_agent } }, enabled = true } { open_new_agent{ &app } }
             if add_flat_toggle{ &ui, name = "only needing", icon = ui::lucide::diamond, tip = tr::agent_only_needing{ lang }, on = app.agents.only } {
                 app.agents.only = not app.agents.only
                 note_change{ &app }
@@ -210,8 +212,51 @@ namespace zultree3 {
     struct AgentAsk { go: ?u64 = null, resume: ?usize = null, menu: ui::Id = ui::NO_ID, focused: ?usize = null }
 
     // What the row's menu and its id go by: the terminal's tab, or, of one of before, its place among those from 1. Tabs begin far above
-    // those. 0 for a heading.
-    fn get_agent_key { row: AgentRow } -> u64 { return match row { agent{ t } => t.tab, left{ at } => @as(u64, at) + 1, else => 0 } }
+    // those. A heading's is above all tabs, made of what it is of.
+    fn get_agent_key { row: AgentRow } -> u64 {
+        return match row { agent{ t } => t.tab, left{ at } => @as(u64, at) + 1, repo{ id } => REPO_HEADING | id, tree{ tree } => TREE_HEADING | (@hash(tree.path) >> 2) }
+    }
+
+    const REPO_HEADING: u64 = 1 << 62
+    const TREE_HEADING: u64 = 1 << 63
+
+    // A repo's (`whole`), whose button and menu are for its own folder, or that of the checkout `tree`. It is as high with its button as
+    // without, so that nothing moves as the pointer goes over the panel.
+    fn show_agent_heading { mut ui: ui::Ui, mut app: App, row: AgentRow, tree: Tree, whole: bool, mut ask: AgentAsk } {
+        let t = ui.theme
+        let key = get_agent_key{ row }
+        let scope = ui::push_key{ &ui, key }
+        let id = ui::make_id{ ui, name = "heading" }
+        let head = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = if whole { 30.0 } else { t.control_height - 2.0 } }, padding = ui::Insets{ left = if whole { 10.0 } else { 12.0 }, right = 6.0, .. }, gap = 5.0, align_y = ui::Align::center, .. } }
+        let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 5.0, align_y = ui::Align::center, .. } }
+        if whole {
+            ui::add_text{ &ui, text = get_repo_name{ app, repo = tree.top }, style = ui::TextStyle{ font = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }, color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        } else {
+            ui::add_icon{ &ui, icon = get_checkout_icon{ app, repo = tree.repo, path = tree.path }, size = get_small{ theme = t }, color = t.text_muted }
+            add_checkout_name{ &ui, own = write_checkout{ &ui, app, repo = tree.repo, path = tree.path }, ink = t.text_muted, muted = t.text_disabled, size = get_small{ theme = t } }
+        }
+        ui::end{ &ui, scope = slot }
+        let context = ui::press{ &ui, id, opts = ui::PressOpts{ button = 1, focusable = false, .. } }
+        if context.pressed {
+            app.agents.menu = key
+            ask.menu = id
+        }
+        // Over the heading or the button in it, and while the button's menu is open.
+        let mut buf: [40]u8
+        let name = write_number{ word = "new here ", n = key, into = buf[..] }
+        if ui::is_pointer_over{ ui, id } or ui::is_popup_open{ ui, id = name } {
+            let anchor = ui::make_id{ ui, name = "new here" }
+            let pressed = add_flat_button{ &ui, name = "new here", icon = ui::lucide::plus, tip = tr::agent_new_here{ lang = ui.lang }, enabled = true }
+            let menu = ui::begin_button_menu{ &ui, id = name, anchor, open = pressed, opts = ui::Opts{ .. } }
+            if menu.open { add_maker_items{ &ui, &app, repo = get_tree_repo{ tree }, folder = tree.path } }
+            ui::end{ &ui, scope = menu }
+        }
+        ui::end{ &ui, scope = head }
+        ui::end{ &ui, scope }
+    }
+
+    // The repo a terminal in it is of: one that isn't in the list goes by the repo it is in.
+    fn get_tree_repo { tree: Tree } -> u64 { return if tree.repo != 0 { tree.repo } else { tree.top } }
 
     fn show_agent_rows { mut ui: ui::Ui, mut app: App, rows: []AgentRow } {
         let t = ui.theme
@@ -219,17 +264,8 @@ namespace zultree3 {
         let mut ask = AgentAsk{ .. }
         for row at i in rows {
             match row {
-                repo{ id } => {
-                    let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 10.0, right = 10.0, top = 8.0, bottom = 2.0 }, .. } }
-                    ui::add_text{ &ui, text = get_repo_name{ app, repo = id }, style = ui::TextStyle{ font = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }, color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
-                    ui::end{ &ui, scope = head }
-                }
-                tree{ tree } => {
-                    let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 12.0, right = 10.0, top = 4.0, bottom = 2.0 }, gap = 5.0, align_y = ui::Align::center, .. } }
-                    ui::add_icon{ &ui, icon = get_checkout_icon{ app, repo = tree.repo, path = tree.path }, size = get_small{ theme = t }, color = t.text_muted }
-                    add_checkout_name{ &ui, own = write_checkout{ &ui, app, repo = tree.repo, path = tree.path }, ink = t.text_muted, muted = t.text_disabled, size = get_small{ theme = t } }
-                    ui::end{ &ui, scope = head }
-                }
+                repo{ id } => { show_agent_heading{ &ui, &app, row, tree = find_tree{ app, repo = id, path = "" } ifnull { continue }, whole = true, &ask } }
+                tree{ tree } => { show_agent_heading{ &ui, &app, row, tree, whole = false, &ask } }
                 agent{ t = own, tree } => { show_agent_row{ &ui, &app, index = i, row, own, tree, &ask } }
                 left{ at } => { show_left_row{ &ui, &app, index = i, row, at, &ask } }
             }
@@ -258,7 +294,7 @@ namespace zultree3 {
             let mut to = at
             while if down { to + 1 < rows.len } else { to > 0 } {
                 to = if down { to + 1 } else { to - 1 }
-                if get_agent_key{ row = rows[to] } == 0 { continue }
+                if rows[to] is repo | tree { continue }
                 ui::set_focus{ &ui, id = make_agent_id{ ui, row = rows[to] } }
                 ui::set_focus_visible{ &ui, visible = true }
                 return
@@ -355,15 +391,16 @@ namespace zultree3 {
                         if ui::add_menu_item{ &ui, label = tr::agent_show_changes{ lang }, opts = ui::Opts{ id = "agent changes", icon = ui::lucide::file_pen_line, .. } } { show_changes_of{ &app, tree } }
                         ui::add_menu_separator{ &ui }
                         if ui::add_menu_item{ &ui, label = tr::terminal_rename{ lang }, opts = ui::Opts{ id = "agent rename", icon = ui::lucide::pencil_line, .. } } { open_rename_terminal{ &app, t } }
-                        add_new_here{ &ui, &app, tree }
+                        add_new_here{ &ui, &app, repo = get_tree_repo{ tree }, folder = tree.path, enabled = true }
                         ui::add_menu_separator{ &ui }
                         if ui::add_menu_item{ &ui, label = tr::terminal_close{ lang }, opts = ui::Opts{ id = "agent close", icon = ui::lucide::x, .. } } { app.terminals.leaving = t.tab }
                     }
                     left{ at, tree } => {
                         if ui::add_menu_item{ &ui, label = tr::agent_resume_item{ lang }, opts = ui::Opts{ id = "agent resume", icon = ui::lucide::play, .. } } { resume_left{ &app, at } } else if ui::add_menu_item{ &ui, label = tr::agent_forget{ lang }, opts = ui::Opts{ id = "agent forget", icon = ui::lucide::x, .. } } { forget_left{ &app, at } }
-                        add_new_here{ &ui, &app, tree }
+                        add_new_here{ &ui, &app, repo = get_tree_repo{ tree }, folder = tree.path, enabled = true }
                     }
-                    else => {}
+                    repo{ id } => { if let tree = find_tree{ app, repo = id, path = "" } { add_agent_heading_items{ &ui, &app, tree } } }
+                    tree{ tree } => { add_agent_heading_items{ &ui, &app, tree } }
                 }
                 break
             }
@@ -371,9 +408,18 @@ namespace zultree3 {
         ui::end{ &ui, scope = menu }
     }
 
-    fn add_new_here { mut ui: ui::Ui, mut app: App, tree: Tree } {
-        let sub = ui::begin_menu{ &ui, label = tr::agent_new_here{ lang = ui.lang }, opts = ui::Opts{ id = "agent new here", icon = ui::lucide::plus, .. } }
-        if sub.open { add_maker_items{ &ui, &app, repo = if tree.repo != 0 { tree.repo } else { tree.top }, folder = tree.path } }
+    fn add_agent_heading_items { mut ui: ui::Ui, mut app: App, tree: Tree } {
+        let lang = ui.lang
+        let repo = get_tree_repo{ tree }
+        add_new_here{ &ui, &app, repo, folder = tree.path, enabled = true }
+        if ui::add_menu_item{ &ui, label = tr::files_open_terminal{ lang }, opts = ui::Opts{ id = "heading terminal", icon = ui::lucide::square_terminal, .. } } { new_terminal{ &app, repo, folder = tree.path } }
+        if ui::add_menu_item{ &ui, label = tr::agent_folder_changes{ lang }, opts = ui::Opts{ id = "heading changes", icon = ui::lucide::file_pen_line, .. } } { show_changes_of{ &app, tree } }
+    }
+
+    // In the menus of Repos too.
+    fn add_new_here { mut ui: ui::Ui, mut app: App, repo: u64, folder: []u8, enabled: bool } {
+        let sub = ui::begin_menu{ &ui, label = tr::agent_new_here{ lang = ui.lang }, opts = ui::Opts{ id = "agent new here", icon = ui::lucide::bot, enabled, .. } }
+        if sub.open { add_maker_items{ &ui, &app, repo, folder } }
         ui::end{ &ui, scope = sub }
     }
 

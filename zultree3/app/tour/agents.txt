@@ -70,8 +70,11 @@ click "agent menu/agent changes"
 frames 4
 text "status repo" harbor
 expect "staged"
-# A new one is typed into a shell of its own.
-click "new agent"
+# A new one is typed into a shell of its own. Its keys work in a terminal too.
+click "agent 256"
+frames 4
+expect "terminal 1" focused
+key n ctrl shift
 frames 4
 # The active repo is picked, and the keys are the list's.
 value "agent program" 0
@@ -123,4 +126,62 @@ text "status repo" harbor
 click "agent 260"
 frames 6
 expect "terminal 5" focused
+text "status repo" quarry-docs
+# The heading of a repo has a button while the pointer is on it, here harbor's: the program that is picked starts there at once.
+move 80 531
+frames 2
+expect "new here"
+shot {shot}-heading.png
+click "new here"
+frames 3
+shot {shot}-here.png
+click "codex"
+frames 4
+await "terminal 6" "codex"
+text "status repo" quarry-docs
+# So does that of its folder.
+move 80 557
+frames 2
+click "new here"
+frames 3
+click "claude"
+frames 4
+await "terminal 7" "claude"
+# The heading's menu.
+move 80 531
+frames 2
+down 1
+frames 1
+up 1
+frames 3
+shot {shot}-heading-menu.png
+expect "agent menu/agent new here" enabled
+click "agent menu/heading terminal"
+frames 4
+await "terminal 8" "fake>"
+move 80 557
+frames 2
+down 1
+frames 1
+up 1
+frames 3
+click "agent menu/heading changes"
+frames 4
+text "status repo" harbor
+expect "staged"
+# In Repos the menu of a repo with worktrees starts one in its own folder.
+move 100 201
+frames 2
+down 1
+frames 1
+up 1
+frames 3
+click "repo menu/agent new here"
+frames 3
+shot {shot}-repo-menu.png
+click "codex"
+frames 4
+await "terminal 9" "codex"
+click "agent 260"
+frames 6
 text "status repo" quarry-docs
