@@ -140,6 +140,10 @@ namespace ui_sdl {
     // one field, so that `NativeX{ .. }` is written as it is for a platform whose part has some.
     struct NoNative { nothing: u8 = 0 }
 
+    // The GL context a platform's windows draw with (its layer's NATIVE_GL).
+    struct GlWish { major: i32, minor: i32, profile: i32, flags: i32 }
+    const DESKTOP_GL: GlWish = GlWish{ major = 4, minor = 1, profile = GL_CONTEXT_PROFILE_CORE, flags = GL_CONTEXT_FORWARD_COMPATIBLE_FLAG }
+
     // What the host keeps to follow the system's theme: the platform's part (its layer's
     // NativeWatch, which its other calls use too), and `dark`, the last answer, which a change is
     // told against.
@@ -180,10 +184,10 @@ namespace ui_sdl {
         let folders_cell = try alloc::make(Folders, S){ realloc, &heap, count = 1 }
         folders_cell[0] = Folders{ .. }
         SDL_GL_ResetAttributes{ &sdl }
-        try set_gl{ &sdl, attr = GlAttr::context_major_version, value = 4 }
-        try set_gl{ &sdl, attr = GlAttr::context_minor_version, value = 1 }
-        try set_gl{ &sdl, attr = GlAttr::context_profile_mask, value = GL_CONTEXT_PROFILE_CORE }
-        try set_gl{ &sdl, attr = GlAttr::context_flags, value = GL_CONTEXT_FORWARD_COMPATIBLE_FLAG }
+        try set_gl{ &sdl, attr = GlAttr::context_major_version, value = NATIVE_GL.major }
+        try set_gl{ &sdl, attr = GlAttr::context_minor_version, value = NATIVE_GL.minor }
+        try set_gl{ &sdl, attr = GlAttr::context_profile_mask, value = NATIVE_GL.profile }
+        try set_gl{ &sdl, attr = GlAttr::context_flags, value = NATIVE_GL.flags }
         try set_gl{ &sdl, attr = GlAttr::red_size, value = 8 }
         try set_gl{ &sdl, attr = GlAttr::green_size, value = 8 }
         try set_gl{ &sdl, attr = GlAttr::blue_size, value = 8 }

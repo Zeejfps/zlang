@@ -305,6 +305,27 @@ kotor/tools/ctxc run kotor/tools/uispike -- --headless --font C:/Windows/Fonts/s
 ui/tools/check                                         # everything: the shader check, the icon names, `ctxc test` on every package, the three tours, uicompat
 ```
 
+In a browser, by WebAssembly and WebGL 2 (Emscripten's SDK; a browser with 64-bit WebAssembly memory):
+
+```
+python ui/tools/build_web.py --out out/web                # ui/samples/demo_gl as a page; --quick builds it far sooner, --names keeps names in stack traces
+python -m http.server -d out/web 8000                     # then http://localhost:8000/?arg=--page&arg=Text
+node ui/tools/drive_web.mjs out/web click=66,174 shot=out/web.png     # in headless Chrome, with real input
+python ui/tools/build_web.py ui/web/tests/threads --out out/threads && node ui/tools/drive_web.mjs out/threads end     # its last lines: 0 failed, ended with 0
+```
+
+`ui/sdl/web` is the page's layer of `ui_sdl` and `ui/web/web.c` what SDL lacks there; `ui/gl_es` is
+`ui/shaders` made GLSL ES 3.00 by `build_shaders`. A program's own shaders run in both as they are
+when they begin with `"#version 410\n"` as a literal of its own and give what passes between their
+stages no location (`ui_gl::compile_shader`). A script (`--headless --script`) uses none of the
+browser's events: test a change to waiting or input with `drive_web.mjs`'s steps. Threads take turns on
+the page's one (`ui/web/threads.c`): a task that computes for long holds the page up. A package with a
+folder for each system may have a `web` one, else a page has its `linux` and `posix`. A page is one
+window: `ui_sdl::HAS_MANY_WINDOWS` is false, and docks open none. Nor does its user see folders
+(`HAS_FOLDERS`): `ask_file` gives a copy of what was picked, `give_file` downloads one, and a page asks
+before it closes with work that isn't saved (`note_unsaved`). With `build_web.py --keep NAME` the files
+of the program's home stay in the browser, for one page at a time.
+
 demo_gl's options: `--font PATH` (default the platform's, `C:/Windows/Fonts/segoeui.ttf` on
 Windows), `--icons PATH` (the icon font; default Lucide's, `ui/icons/lucide/lucide.ttf` from the
 repository's root; without one the marks are lines), `--theme dark|light|system` (system: the OS's choice, followed as it changes; the title

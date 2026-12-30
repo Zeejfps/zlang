@@ -19,7 +19,7 @@
 // skipped and counted (`stats.dropped`). GL errors are reported with glGetError's code and where
 // (`gl_failed`), a shader that does not compile or link with the driver's log.
 
-use std::alloc
+use std::{alloc, c, slice}
 
 namespace ui_gl {
     error compile_failed{ shader: cstr, log_len: usize }   // the driver's log is log[..log_len] of open's `log`
@@ -112,6 +112,7 @@ namespace ui_gl {
 
     struct Device {
         gl: Gl,
+        is_es: bool,                                // OpenGL ES (a browser's WebGL 2), whose shaders are ui/gl_es's
         base_instance: ?BaseInstance,
         // Draw with the base instance when the driver has it. A program may turn it off to draw the
         // way a 4.1 driver must; the pictures are the same.
@@ -132,6 +133,7 @@ namespace ui_gl {
     // driver's log in `log`.
     fn open(S) { get_proc: &fn{ name: cstr } -> ?extern fn{}, realloc: alloc::Fn(S), mut heap: S, options: Options, log: []mut u8 } -> !Device {
         let mut gl = try load{ get_proc }
+        let is_es = is_gl_es{ &gl }
         let base_instance = load_base_instance{ get_proc, &gl }
         let clip_rows = try alloc::make(f32, S){ realloc, &heap, count = CLIP_ROW_FLOATS * 3 }
         let room = if options.images < 1 { 1 } else if options.images > 65535 { 65535 } else { options.images }
@@ -179,7 +181,7 @@ namespace ui_gl {
         gl.bind_texture{ target = TEXTURE_2D, texture = 0 }
 
         let mut dev = Device{
-            gl, base_instance, use_base_instance = true, programs,
+            gl, is_es, base_instance, use_base_instance = true, programs,
             quad, canvas_ubo, clip_ubo,
             atlas, atlas_width = 0, atlas_height = 0, atlas_version = 0, has_atlas = false,
             clip_rows, images,
@@ -230,9 +232,23 @@ namespace ui_gl {
 
     // ---- programs and vertex arrays
 
+    // What a shader begins with on the desktop, and in place of it on ES, which has no default for
+    // these precisions.
+    const DESKTOP_START: cstr = "#version 410\n"
+    const ES_START: cstr = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n"
+
+    // A program's own shader is written once, for the desktop, and begins with DESKTOP_START as a
+    // literal of its own. For ES to take it too, what passes between its stages has no location: ES
+    // matches that by name alone.
     fn compile_shader { mut gl: Gl, stage: u32, source: []cstr, name: cstr, log: []mut u8 } -> !u32 {
         let shader = gl.create_shader{ kind = stage }
-        gl.shader_source{ shader, count = @as(i32, source.len), strings = source.ptr, lengths = null }
+        let mut es: [512]cstr = [ES_START; 512]
+        let mut strings = source.ptr
+        if is_gl_es{ &gl } and source.len > 0 and source.len <= es.len and slice::eq_bytes{ a = c::bytes{ s = source[0] }, b = c::bytes{ s = DESKTOP_START } } {
+            for i in 1..source.len { es[i] = source[i] }
+            strings = &es[0]
+        }
+        gl.shader_source{ shader, count = @as(i32, source.len), strings, lengths = null }
         gl.compile_shader{ shader }
         let mut ok: i32 = 0
         gl.get_shaderiv{ shader, pname = COMPILE_STATUS, params = &ok }
@@ -673,7 +689,8 @@ namespace ui_gl {
         dev.gl.disable{ cap = SCISSOR_TEST }
         dev.gl.disable{ cap = CULL_FACE }
         dev.gl.disable{ cap = STENCIL_TEST }
-        dev.gl.disable{ cap = FRAMEBUFFER_SRGB }
+        // ES has no such switch: a framebuffer's format says it.
+        if not dev.is_es { dev.gl.disable{ cap = FRAMEBUFFER_SRGB } }
         dev.gl.enable{ cap = BLEND }
         dev.gl.blend_equation{ mode = FUNC_ADD }
         dev.gl.active_texture{ texture = TEXTURE0 }

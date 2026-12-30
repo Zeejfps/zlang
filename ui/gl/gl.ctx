@@ -16,7 +16,7 @@
 use std::{c, slice}
 
 namespace ui_gl {
-    error too_old{ major: i32, minor: i32 }     // the context's version, older than 4.1
+    error too_old{ major: i32, minor: i32 }     // the context's version, older than 4.1, or than ES 3.0
     error missing{ name: cstr }            // a 4.1 function the context did not give
 
     // ---- constants
@@ -168,16 +168,20 @@ namespace ui_gl {
         draw_arrays_instanced_base_instance: extern fn{ mode: u32, first: i32, count: i32, instance_count: i32, base_instance: u32 },
     }
 
-    // Loads every function of `Gl` from `get_proc`. Fails with `too_old` for a context before 4.1
-    // and `missing` when one is not there.
+    // Loads every function of `Gl` from `get_proc`. Fails with `too_old` for a context before 4.1, or
+    // before 3.0 of OpenGL ES (a browser's WebGL 2), which has every one of them too, and `missing`
+    // when one is not there.
     fn load { get_proc: &fn{ name: cstr } -> ?extern fn{} } -> !Gl {
-        // The version first, through glGetIntegerv alone: on an old context the rest need not exist.
+        // The version first, through glGetIntegerv and glGetString alone: on an old context the rest need not exist.
         let get_integerv = @cast(extern fn{ pname: u32, data: *mut i32 }, try find_proc{ get_proc, name = "glGetIntegerv" })
         let mut major: i32 = 0
         let mut minor: i32 = 0
         get_integerv{ pname = MAJOR_VERSION, data = &major }     // GL_INVALID_ENUM before 3.0: stays 0
         get_integerv{ pname = MINOR_VERSION, data = &minor }
-        if major < 4 or (major == 4 and minor < 1) { return too_old{ major, minor } }
+        let get_string = @cast(extern fn{ name: u32 } -> ?cstr, try find_proc{ get_proc, name = "glGetString" })
+        let is_es = if let text = get_string{ name = VERSION } { is_es_version{ text = c::bytes{ s = text } } } else { false }
+        let is_new = if is_es { major >= 3 } else { major > 4 or (major == 4 and minor >= 1) }
+        if not is_new { return too_old{ major, minor } }
         return Gl{
             get_error = @cast(_, try find_proc{ get_proc, name = "glGetError" }),
             get_string = @cast(_, try find_proc{ get_proc, name = "glGetString" }),
@@ -285,6 +289,14 @@ namespace ui_gl {
     fn get_gl_string { mut gl: Gl, name: u32 } -> []u8 {
         let s = gl.get_string{ name } ifnull { return "" }
         return c::bytes{ s }
+    }
+
+    // Whether the context is OpenGL ES, which its version's text starts with.
+    fn is_gl_es { mut gl: Gl } -> bool { return is_es_version{ text = get_gl_string{ &gl, name = VERSION } } }
+
+    fn is_es_version { text: []u8 } -> bool {
+        let start: []u8 = "OpenGL ES"
+        return text.len >= start.len and slice::eq_bytes{ a = text[..start.len], b = start }
     }
 
     // glGetError's code by name.

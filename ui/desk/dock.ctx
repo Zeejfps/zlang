@@ -49,9 +49,10 @@ namespace ui_desk {
     // The desk's docking: a preview window (hidden until a drag needs it) at `opacity`, floating
     // windows at `zoom` titled `title` (the program's words).
     fn open_docks { mut desk: Desk, mut sdl: ui_sdl::Sdl, zoom: f32, opacity: f32, title: []u8 } -> !Docks {
-        let preview = try open_preview{ &desk, &sdl, width = 200.0, height = 150.0, zoom, opacity }
+        // Where there is one window, tabs stay in it and no drag asks for the preview: its handle names none.
+        let preview = if ui_sdl::HAS_MANY_WINDOWS { try open_preview{ &desk, &sdl, width = 200.0, height = 150.0, zoom, opacity } } else { ui_sdl::Window{ slot = 255, .. } }
         let mut docks = Docks{
-            windows = ui::DockWindows{ .. }, roots = [null; 8], put = [ui::Placement{ .. }; 8],
+            windows = ui::DockWindows{ can_open = ui_sdl::HAS_MANY_WINDOWS, .. }, roots = [null; 8], put = [ui::Placement{ .. }; 8],
             preview, preview_shown = false, zoom, title = [0; 256], title_len = 0, over = null, dragged = null,
         }
         docks.roots[0] = ui_sdl::MAIN_WINDOW

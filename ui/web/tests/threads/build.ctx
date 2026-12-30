@@ -1,0 +1,4 @@
+use build::Build
+
+// Threads as ui/web/threads.c has them, in a browser: main.ctx says how it is run.
+fn build { mut b: Build } { _ = build::exe{ &b, name = "web_threads", root = "." } }

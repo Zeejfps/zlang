@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Validates the shaders in ui/shaders and embeds them in ui/gl/glsl/shaders_glsl.ctx (plan section 2.6).
+# Validates the shaders in ui/shaders and embeds them in ui/gl/glsl/shaders_glsl.ctx (plan section 2.6), and
+# made GLSL ES 3.00 in ui/gl_es/shaders_glsl.ctx, for a browser (ui/tools/build_web.py).
 #
 #   ui/tools/build_shaders            validate, then write ui/gl/glsl/shaders_glsl.ctx
 #   ui/tools/build_shaders --check    validate, then fail if ui/gl/glsl/shaders_glsl.ctx is not what the
@@ -73,14 +74,17 @@ else
     exit 1
 fi
 
-"$PYTHON" "$HERE/embed_shaders.py" "$SHADERS" "$TMP/shaders_glsl.ctx"
-if [ "$CHECK" -eq 1 ]; then
-    if ! cmp -s "$TMP/shaders_glsl.ctx" "$OUT"; then
-        echo "FAILED: $OUT does not match $SHADERS; run ui/tools/build_shaders" >&2
-        exit 1
+for es in "" --es; do
+    if [ -n "$es" ]; then OUT="ui/gl_es/shaders_glsl.ctx"; fi
+    "$PYTHON" "$HERE/embed_shaders.py" $es "$SHADERS" "$TMP/shaders_glsl.ctx"
+    if [ "$CHECK" -eq 1 ]; then
+        if ! cmp -s "$TMP/shaders_glsl.ctx" "$OUT"; then
+            echo "FAILED: $OUT does not match $SHADERS; run ui/tools/build_shaders" >&2
+            exit 1
+        fi
+        echo "ui/tools/build_shaders: $OUT matches $SHADERS"
+    else
+        cp "$TMP/shaders_glsl.ctx" "$OUT"
+        echo "ui/tools/build_shaders: wrote $OUT"
     fi
-    echo "ui/tools/build_shaders: $OUT matches $SHADERS"
-else
-    cp "$TMP/shaders_glsl.ctx" "$OUT"
-    echo "ui/tools/build_shaders: wrote $OUT"
-fi
+done

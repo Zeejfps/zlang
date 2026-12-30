@@ -47,6 +47,7 @@ struct DockScene {
     tab_most: f32,                  // the dock's DockOpts.tab_most
     said: u64 = 0, says: []u8 = "", // a tab whose label is `says` (0: none)
     iconed: u64 = 0,                // a tab with an icon (0: none)
+    group_menu: bool = true,        // the dock's DockOpts.group_menu
 }
 
 // A label of 300 characters, far wider than a tab may be (ui::DOCK_TAB_MOST).
@@ -68,7 +69,7 @@ fn get_tab_label { id: u64 } -> []u8 {
 
 fn show_dock_scene { mut ui: ui::Ui, mut s: DockScene } {
     let t = ui.theme
-    let mut dock = ui::begin_dock{ &ui, id = s.name, layout = &s.layout, root = 0, opts = ui::DockOpts{ box = s.box, tab_most = s.tab_most, .. } }
+    let mut dock = ui::begin_dock{ &ui, id = s.name, layout = &s.layout, root = 0, opts = ui::DockOpts{ box = s.box, tab_most = s.tab_most, group_menu = s.group_menu, .. } }
     if s.focus != 0 {
         _ = ui::focus_dock_tab{ &ui, &dock, tab = s.focus }
         s.focus = 0

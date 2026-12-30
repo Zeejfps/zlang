@@ -162,6 +162,7 @@ namespace ui_sdl {
         context_release_behavior, context_reset_notification, context_no_error, floatbuffers,
     }
     const GL_CONTEXT_PROFILE_CORE: i32 = 0x1
+    const GL_CONTEXT_PROFILE_ES: i32 = 0x4
     const GL_CONTEXT_FORWARD_COMPATIBLE_FLAG: i32 = 0x2
 
     extern fn SDL_GL_SetAttribute { mut sdl: Sdl, attr: GlAttr, value: i32 } -> i32

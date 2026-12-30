@@ -6,6 +6,11 @@
 namespace ui_sdl {
     // ---- what the host keeps of the platform
 
+    const NATIVE_GL: GlWish = DESKTOP_GL
+    const HAS_MANY_WINDOWS: bool = true
+    const HAS_FOLDERS: bool = true
+    // The most to ask of mem::reserve for an arena: address space, which costs nothing here.
+    const ROOM_FOR_ARENA: usize = 4294967296
     type NativeWatch = WindowsWatch                // the system's theme, and DWM's calls (theme.ctx)
     type NativeClipboard = WindowsClipboard        // the clipboard's pictures (clipboard.ctx)
     type NativeOwners = WindowsOwnerCalls          // owned and modal windows (owner.ctx)
@@ -141,6 +146,11 @@ namespace ui_sdl {
     fn take_native_box { box: *mut u8, mut picker: Picker } -> bool {
         return take_windows_box{ box, &picker }
     }
+
+    // ---- a file handed over, and work that isn't saved (common/folder.ctx): a page's needs
+
+    fn give_native_file { mut sdl: Sdl, path: []u8 } -> bool { return false }
+    fn note_native_unsaved { mut sdl: Sdl, is_unsaved: bool } {}
 
     // ---- notifications (common/notify.ctx)
 
