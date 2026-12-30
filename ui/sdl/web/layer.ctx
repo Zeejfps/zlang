@@ -1,0 +1,102 @@
+// ui_sdl's layer in a browser: what common/ calls of the platform, by the names every platform's
+// layer.ctx declares (linux/layer.ctx). The page is one canvas, SDL's only window: it has no title
+// bar, owners, folder picker or console, and no notifications here. What it asks of the page is
+// ui/web/web.c's, which also waits for events and frames in SDL's place. ui/tools/build_web.py
+// builds a program with it; std's layer beneath is Linux's, over Emscripten's C library.
+namespace ui_sdl {
+    // ---- what the host keeps of the platform
+
+    // WebGL 2 is OpenGL ES 3.0.
+    const NATIVE_GL: GlWish = GlWish{ major = 3, minor = 0, profile = GL_CONTEXT_PROFILE_ES, flags = 0 }
+
+    type NativeWatch = NoNative
+    type NativeClipboard = NoNative
+    type NativeOwners = NoNative
+    type NativeFolders = NoNative
+    type NativeNotices = NoNative
+    type NativePicker = NoNative
+    type NativeNoticeSlot = NoNative
+    type TitleWatch = NoNative
+
+    // Nothing is watched beside SDL's queue (`is_native_watching`), so it is never waited for.
+    const NATIVE_WATCH_MS: i32 = 1000
+
+    // ---- the page (ui/web/web.c)
+
+    extern fn ui_web_get_offset { mut sdl: Sdl, unix_ms: f64 } -> i32
+    extern fn ui_web_is_dark { mut sdl: Sdl } -> i32
+    extern fn ui_web_take_theme_change { mut sdl: Sdl } -> i32
+
+    // ---- the local time (common/clock.ctx)
+
+    fn read_native_offset { mut sdl: Sdl, unix_ms: u64 } -> i32 {
+        return ui_web_get_offset{ &sdl, unix_ms = @as(f64, unix_ms) }
+    }
+
+    // ---- the system's theme (common/host.ctx)
+
+    fn start_native_watch { mut sdl: Sdl, cell: *mut u32, folders: *mut Folders } -> NativeWatch { return NativeWatch{ .. } }
+    fn stop_native_watch { mut sdl: Sdl, mut watch: NativeWatch } {}
+    fn read_native_dark { mut sdl: Sdl, watch: NativeWatch } -> bool { return ui_web_is_dark{ &sdl } != 0 }
+    fn set_native_title_bar { mut sdl: Sdl, watch: NativeWatch, info: WmInfo, dark: bool } {}
+    fn cloak_native { mut sdl: Sdl, watch: NativeWatch, info: WmInfo, cloak: bool } -> bool { return false }
+    fn is_native_theme_event { watch: NativeWatch, raw: RawEvent } -> bool { return false }
+
+    // The page is told of a change outside SDL's queue.
+    fn take_native_change { mut sdl: Sdl, mut host: Host } -> bool { return ui_web_take_theme_change{ &sdl } != 0 }
+    fn is_native_watching { host: Host } -> bool { return false }
+
+    // ---- the terminal (common/console.ctx): what is printed goes to the browser's console
+
+    fn attach_native_console { mut sdl: Sdl } -> bool { return false }
+    fn leave_native_console { mut sdl: Sdl } {}
+
+    // ---- what the host does as it polls (common/host.ctx)
+
+    fn reap_native_children { mut sdl: Sdl, mut host: Host } {}
+    fn follow_native_folders { mut sdl: Sdl, mut folders: Folders } {}
+
+    // ---- the clipboard's pictures (common/host.ctx)
+
+    fn open_native_clipboard { mut sdl: Sdl } -> NativeClipboard { return NativeClipboard{ .. } }
+    fn read_native_image { mut sdl: Sdl, mut host: Host } -> bool { return false }
+    fn close_native_clipboard { mut sdl: Sdl, mut clip: NativeClipboard } {}
+
+    // ---- owned windows (common/windows.ctx)
+
+    fn close_native_owners { mut sdl: Sdl, mut calls: NativeOwners } {}
+    fn put_native_owner { mut sdl: Sdl, mut host: Host, window: Window, info: WmInfo, boss: ?WmInfo } {}
+    fn begin_native_modal { mut sdl: Sdl, host: Host, child: WmInfo, parent: WmInfo } -> bool { return false }
+    fn end_native_modal { mut sdl: Sdl, host: Host, owner: *mut u8 } {}
+
+    // ---- the folder picker (common/folder.ctx): a page is not shown the user's folders
+
+    fn ask_native_folder { mut sdl: Sdl, host: Host, mut folders: Folders, at: usize, title: []u8, start: []u8 } -> bool { return false }
+    fn stop_native_folders { mut sdl: Sdl, watch: NativeWatch, mut folders: Folders } {}
+    fn drop_native_box { box: *mut u8 } {}
+    fn end_native_picker { mut sdl: Sdl, watch: NativeWatch, mut folders: Folders, at: usize, quitting: bool } {}
+    fn take_native_box { box: *mut u8, mut picker: Picker } -> bool { return false }
+
+    // ---- notifications (common/notify.ctx)
+
+    fn name_native_app { mut sdl: Sdl, id: []u8 } {}
+    fn start_native_notices { mut sdl: Sdl, mut host: Host, mut notices: Notices } {}
+    fn show_native_notice { mut sdl: Sdl, mut host: Host, mut notices: Notices, pick: NoticePick, notice: Notice } -> bool { return false }
+    fn take_back_native_notice { mut sdl: Sdl, mut host: Host, mut notices: Notices, slot: usize, tag: []u8 } {}
+    fn stop_native_notices { mut sdl: Sdl, mut host: Host, mut notices: Notices } {}
+    fn take_native_click { mut sdl: Sdl, host: Host, code: i32, data: ?*mut u8, into: []mut u8 } -> ?usize { return null }
+
+    // ---- the title bar (common/title.ctx, windows/frame.ctx): there is none
+
+    fn watch_native_title_bar { mut sdl: Sdl, mut host: Host, window: Window } {}
+    fn unwatch_native_title_bar { mut sdl: Sdl, mut host: Host, window: Window } {}
+    fn detach_native_title { mut sdl: Sdl, watch: *mut TitleWatch } {}
+    fn close_native_title { mut sdl: Sdl, watch: *mut TitleWatch } {}
+    fn take_native_title_press { watch: *mut TitleWatch } -> ?TitlePress { return null }
+    fn show_native_move_cursor { mut sdl: Sdl, watch: *mut TitleWatch } {}
+    fn release_native_title { mut sdl: Sdl, watch: *mut TitleWatch } {}
+    fn get_title_bar { mut sdl: Sdl, host: Host } -> ui::TitleBar { return ui::TitleBar{ .. } }
+    fn set_title_region { host: Host, ui: ui::Ui, title: ui::TitleBar } {}
+    fn extend_title_bar { mut sdl: Sdl, mut host: Host, color: ui::Color } -> bool { return false }
+    fn find_subclass_library { mut sdl: Sdl, host: Host } -> ?*mut u8 { return null }
+}

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Writes ui/gl/glsl/shaders_glsl.ctx: the GLSL files of ui/shaders as ctxlang string constants.
 
-    embed_shaders.py SHADER_DIR OUT_FILE      (ui/tools/build_shaders runs it; OUT_FILE - is stdout)
+    embed_shaders.py [--es] SHADER_DIR OUT_FILE      (ui/tools/build_shaders runs it; OUT_FILE - is stdout)
+
+With --es they are made GLSL ES 3.00 (make_es), for ui/gl_es.
 
 It copies bytes and reads no ctxlang. Each shader becomes a `[_]cstr`, one literal a line
 (GL joins the elements as they are), with every byte kept: `\\`, `"`, a tab and a character that
@@ -10,6 +12,7 @@ as it is, as a ctxlang literal holds it (spec §11, Literals, rules 8 and 10); a
 no UTF-8 is escaped too.
 """
 import pathlib
+import re
 import sys
 import unicodedata
 
@@ -80,15 +83,32 @@ def make_constant(name: str, data: bytes) -> str:
     return "\n".join(out) + "\n"
 
 
+def make_es(name: str, text: bytes) -> bytes:
+    """The shader in GLSL ES 3.00: its version, the precisions ES has no default for, and no location on
+    what passes between the stages, which ES 3.00 matches by name alone."""
+    text = text.replace(b"\r\n", b"\n")
+    version = b"#version 410\n"
+    if not text.startswith(version):
+        raise SystemExit(f"{name}: its first line is not `#version 410`")
+    passed = b"out" if ".vert." in name else b"in"
+    body = re.sub(rb"(?m)^layout\(location = \d+\) ((?:flat )?" + passed + rb" )", rb"\1", text[len(version):])
+    return b"#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n" + body
+
+
 def main() -> None:
+    es = sys.argv[1:2] == ["--es"]
+    if es:
+        del sys.argv[1]
     if len(sys.argv) != 3:
-        raise SystemExit("usage: embed_shaders.py SHADER_DIR OUT_FILE")
+        raise SystemExit("usage: embed_shaders.py [--es] SHADER_DIR OUT_FILE")
     src = pathlib.Path(sys.argv[1])
-    parts = [HEADER]
+    header = HEADER.replace("Each shader is its file's bytes,", "Each shader is its file made GLSL ES 3.00 (make_es),") if es else HEADER
+    parts = [header]
     for i, name in enumerate(FILES):
         if i > 0:
             parts.append("\n")
-        parts.append(make_constant(name, (src / name).read_bytes()))
+        raw = (src / name).read_bytes()
+        parts.append(make_constant(name, make_es(name, raw) if es else raw))
     parts.append("}\n")
     text = "".join(parts).encode("utf-8")
     if sys.argv[2] == "-":

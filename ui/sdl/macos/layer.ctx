@@ -6,6 +6,7 @@
 namespace ui_sdl {
     // ---- what the host keeps of the platform
 
+    const NATIVE_GL: GlWish = DESKTOP_GL
     type NativeWatch = MacosWatch                  // the system's theme, and the Objective-C runtime (theme.ctx)
     type NativeFolders = MacosFolders              // the folder picker's sheet (folder.ctx)
     type NativeNotices = MacosNotices              // UNUserNotificationCenter, or osascript (notify.ctx)

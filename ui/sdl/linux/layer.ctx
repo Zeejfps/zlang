@@ -6,6 +6,7 @@
 namespace ui_sdl {
     // ---- what the host keeps of the platform
 
+    const NATIVE_GL: GlWish = DESKTOP_GL
     type NativeWatch = LinuxWatch                  // the system's theme, and the bus's connection (theme.ctx)
     type NativeClipboard = X11Clipboard            // the clipboard's pictures (clipboard.ctx)
     type NativeOwners = X11OwnerCalls              // owned windows (owner.ctx)

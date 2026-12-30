@@ -1,0 +1,126 @@
+// Runs a page of ui/tools/build_web.py's in headless Chrome, with real input, and takes pictures of it:
+//
+//   node ui/tools/drive_web.mjs DIR [--size WxH] [--scale S] [--arg ARG]... [--put FROM,TO]... [STEP]...
+//
+// DIR is build_web.py's OUT, and each ARG one of the program's; a file FROM is there as TO before the
+// program starts (TO alone, ending in /: an empty folder). The steps, in order: `shot=PATH` a picture;
+// `move=X,Y`, `click=X,Y`, `down=X,Y`, `up=X,Y`, `wheel=X,Y,DY` in the page's own pixels; `type=TEXT`;
+// `key=NAME` (Enter, ArrowDown, Control+a); `size=WxH`; `wait=MS`; `dark` and `light` the system's theme;
+// `file=FROM,TO` a file of the program's file system copied out; `frames=MS` how many frames it drew
+// meanwhile; `end` waits for the program to end. It prints the page's console and exits 1 on an error in it. $CHROME names Chrome.
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { extname, join, normalize } from "node:path";
+
+const args = process.argv.slice(2);
+const dir = args.shift();
+let [width, height, scale] = [1040, 720, 1];
+const programArgs = [], puts = [], steps = [];
+while (args.length) {
+  const a = args.shift();
+  if (a === "--size") [width, height] = args.shift().split("x").map(Number);
+  else if (a === "--scale") scale = Number(args.shift());
+  else if (a === "--arg") programArgs.push(args.shift());
+  else if (a === "--put") puts.push(args.shift());
+  else steps.push(a);
+}
+const KINDS = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm" };
+const server = createServer((ask, answer) => {
+  const path = join(dir, normalize(decodeURIComponent(ask.url.split("?")[0])).replace(/[\\/]$/, "/index.html"));
+  if (!existsSync(path)) return answer.writeHead(404).end();
+  answer.writeHead(200, { "content-type": KINDS[extname(path)] ?? "application/octet-stream" }).end(readFileSync(path));
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+
+const chrome = process.env.CHROME ?? ["C:/Program Files/Google/Chrome/Application/chrome.exe", "/usr/bin/google-chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"].find(existsSync);
+const profile = mkdtempSync(join(tmpdir(), "drive-web-"));
+const browser = spawn(chrome, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--hide-scrollbars", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+const base = await new Promise((r) => { let s = ""; browser.stderr.on("data", (d) => { s += d; const m = /ws:\/\/([^/]+)\//.exec(s); if (m) r(m[1]); }); });
+const target = (await (await fetch(`http://${base}/json/list`)).json()).find((t) => t.type === "page");
+const ws = new WebSocket(target.webSocketDebuggerUrl);
+await new Promise((r) => { ws.onopen = r; });
+let next = 0, bad = false;
+const waiting = new Map();
+ws.onmessage = ({ data }) => {
+  const m = JSON.parse(data);
+  if (m.id) { waiting.get(m.id)(m); waiting.delete(m.id); }
+  else if (m.method === "Runtime.consoleAPICalled") {
+    if (m.params.type === "error") bad = true;
+    console.log(`[${m.params.type}]`, ...m.params.args.map((a) => a.value ?? a.description));
+  } else if (m.method === "Runtime.exceptionThrown") { bad = true; console.log("[exception]", m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text); }
+  else if (m.method === "Log.entryAdded" && !m.params.entry.url?.endsWith("favicon.ico")) { if (m.params.entry.level === "error") bad = true; console.log(`[log ${m.params.entry.level}]`, m.params.entry.text); }
+};
+const call = (method, params = {}) => new Promise((resolve, reject) => {
+  waiting.set(++next, (m) => (m.error ? reject(new Error(`${method}: ${m.error.message}`)) : resolve(m.result)));
+  ws.send(JSON.stringify({ id: next, method, params }));
+});
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const ask = async (expression) => {
+  const r = await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+  return r.result.value;
+};
+const until = async (expression, ms, what) => { for (const end = Date.now() + ms; !(await ask(expression)); await sleep(50)) if (Date.now() > end) throw new Error(`${what} took over ${ms} ms`); };
+const resize = () => call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile: false });
+const mouse = (type, x, y, more = {}) => call("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" || type === "mouseWheel" ? "none" : "left", clickCount: 1, ...more });
+const CODES = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35, PageUp: 33, PageDown: 34 };
+const press = async (name) => {
+  const parts = name.split("+"), key = parts.pop();
+  const modifiers = parts.reduce((n, p) => n | { Alt: 1, Control: 2, Shift: 8 }[p], 0);
+  const letter = /^[a-z]$/.test(key);
+  const e = { key, code: letter ? `Key${key.toUpperCase()}` : key, windowsVirtualKeyCode: letter ? key.toUpperCase().charCodeAt(0) : CODES[key], modifiers };
+  // SDL follows the modifiers' own keys, so they are pressed too.
+  const held = parts.map((p) => ({ key: p, code: `${p}Left`, windowsVirtualKeyCode: { Alt: 18, Control: 17, Shift: 16 }[p] }));
+  for (const k of held) await call("Input.dispatchKeyEvent", { type: "rawKeyDown", modifiers, ...k });
+  await call("Input.dispatchKeyEvent", { type: "rawKeyDown", ...e });
+  await call("Input.dispatchKeyEvent", { type: "keyUp", ...e });
+  for (const k of held.reverse()) await call("Input.dispatchKeyEvent", { type: "keyUp", ...k });
+};
+
+try {
+  await Promise.all([call("Runtime.enable"), call("Log.enable"), call("Page.enable"), resize()]);
+  await call("Browser.grantPermissions", { permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] }).catch(() => {});
+  const files = puts.map((p) => p.endsWith("/") ? { to: p } : { to: p.split(",")[1], data: readFileSync(p.split(",")[0]).toString("base64") });
+  await call("Page.addScriptToEvaluateOnNewDocument", { source: `window.uiWebPreRun = [() => {
+    for (const f of ${JSON.stringify(files)}) {
+      Module.FS.mkdirTree(f.to.slice(0, f.to.lastIndexOf("/")) || "/");
+      if (f.data !== undefined) Module.FS.writeFile(f.to, Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0)));
+    }
+  }];` });
+  const query = programArgs.map((a) => `arg=${encodeURIComponent(a)}`).join("&");
+  const began = Date.now();
+  await call("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?${query}` });
+  await until("typeof Module !== 'undefined' && (Module.calledRun || Module.exited !== undefined)", 30000, "loading");
+  console.log(`drive_web: loaded in ${Date.now() - began} ms`);
+  await sleep(500);
+  for (const step of steps) {
+    const at = step.indexOf("="), name = at < 0 ? step : step.slice(0, at), value = at < 0 ? "" : step.slice(at + 1);
+    const [x, y, z] = value.split(",").map(Number);
+    if (name === "shot") writeFileSync(value, Buffer.from((await call("Page.captureScreenshot", { format: "png" })).data, "base64"));
+    else if (name === "move") await mouse("mouseMoved", x, y);
+    else if (name === "down") { await mouse("mouseMoved", x, y); await mouse("mousePressed", x, y); }
+    else if (name === "up") { await mouse("mouseMoved", x, y); await mouse("mouseReleased", x, y); }
+    else if (name === "click") { await mouse("mouseMoved", x, y); await sleep(50); await mouse("mousePressed", x, y); await sleep(50); await mouse("mouseReleased", x, y); }
+    else if (name === "wheel") { await mouse("mouseMoved", x, y); await sleep(50); await mouse("mouseWheel", x, y, { deltaX: 0, deltaY: z }); }
+    else if (name === "type") for (const text of value) { await call("Input.dispatchKeyEvent", { type: "keyDown", text, key: text }); await call("Input.dispatchKeyEvent", { type: "keyUp", key: text }); }
+    else if (name === "key") await press(value);
+    else if (name === "size") { [width, height] = value.split("x").map(Number); await resize(); }
+    else if (name === "wait") { await sleep(Number(value)); continue; }
+    else if (name === "dark" || name === "light") await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: name }] });
+    else if (name === "file") { const [from, to] = value.split(","); writeFileSync(to, Buffer.from(await ask(`btoa(Array.from(Module.FS.readFile(${JSON.stringify(from)}), (b) => String.fromCharCode(b)).join(""))`), "base64")); }
+    else if (name === "frames") {
+      await ask("if (!window.drawn) { window.drawn = { n: 0 }; const p = WebGL2RenderingContext.prototype, clear = p.clear; p.clear = function (m) { drawn.n++; return clear.call(this, m); }; } drawn.n = 0");
+      await sleep(Number(value));
+      console.log(`drive_web: ${await ask("drawn.n")} frames in ${value} ms`);
+    } else if (name === "end") { await until("Module.exited !== undefined", 30000, "the program's end"); console.log(`drive_web: it ended with ${await ask("Module.exited")}`); }
+    else throw new Error(`no step ${step}`);
+    await sleep(150);
+  }
+} catch (e) { bad = true; console.log("drive_web:", e.message); }
+await call("Browser.close").catch(() => {});
+await new Promise((r) => (browser.exitCode === null ? browser.once("exit", r) : r()));
+server.close();
+rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+process.exit(bad ? 1 : 0);

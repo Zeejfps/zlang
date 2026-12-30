@@ -6,6 +6,7 @@
 namespace ui_sdl {
     // ---- what the host keeps of the platform
 
+    const NATIVE_GL: GlWish = DESKTOP_GL
     type NativeWatch = WindowsWatch                // the system's theme, and DWM's calls (theme.ctx)
     type NativeClipboard = WindowsClipboard        // the clipboard's pictures (clipboard.ctx)
     type NativeOwners = WindowsOwnerCalls          // owned and modal windows (owner.ctx)

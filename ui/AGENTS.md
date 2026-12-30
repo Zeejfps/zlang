@@ -305,6 +305,18 @@ kotor/tools/ctxc run kotor/tools/uispike -- --headless --font C:/Windows/Fonts/s
 ui/tools/check                                         # everything: the shader check, the icon names, `ctxc test` on every package, the three tours, uicompat
 ```
 
+In a browser, by WebAssembly and WebGL 2 (Emscripten's SDK; a browser with 64-bit WebAssembly memory):
+
+```
+python ui/tools/build_web.py --out out/web                # ui/samples/demo_gl as a page; --quick builds it far sooner, --names keeps names in stack traces
+python -m http.server -d out/web 8000                     # then http://localhost:8000/?arg=--page&arg=Text
+node ui/tools/drive_web.mjs out/web click=66,174 shot=out/web.png     # in headless Chrome, with real input
+```
+
+`ui/sdl/web` is the page's layer of `ui_sdl` and `ui/web/web.c` what SDL lacks there; `ui/gl_es` is
+`ui/shaders` made GLSL ES 3.00 by `build_shaders`. A script (`--headless --script`) uses none of the
+browser's events: test a change to waiting or input with `drive_web.mjs`'s steps.
+
 demo_gl's options: `--font PATH` (default the platform's, `C:/Windows/Fonts/segoeui.ttf` on
 Windows), `--icons PATH` (the icon font; default Lucide's, `ui/icons/lucide/lucide.ttf` from the
 repository's root; without one the marks are lines), `--theme dark|light|system` (system: the OS's choice, followed as it changes; the title

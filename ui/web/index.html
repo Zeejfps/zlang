@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TITLE</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #16181d; color: #d8dbe2; font: 14px system-ui, sans-serif; }
+  canvas { display: block; width: 100vw; height: 100vh; outline: none; }
+  #say { position: fixed; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; white-space: pre-wrap; }
+  #say:empty { display: none; }
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="0"></canvas>
+<div id="say" role="status">Loading…</div>
+<script>
+  // The program's arguments are the address's: ?arg=--page&arg=Text
+  const say = (text) => { document.getElementById("say").textContent = text; };
+  const canvas = document.getElementById("canvas");
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+  var Module = {
+    canvas,
+    preRun: window.uiWebPreRun ?? [],               // files a test puts there first (ui/tools/drive_web.mjs)
+    arguments: new URLSearchParams(location.search).getAll("arg"),
+    onRuntimeInitialized() { say(""); canvas.focus(); },
+    onExit(code) { Module.exited = code; say(code === 0 ? "The program has ended. Reload the page to start it again." : `The program ended with an error (${code}). The browser's console says why.`); },
+    onAbort(what) { Module.exited = -1; say(`The program stopped: ${what}`); },
+  };
+  // A program that was suspended ends with an exception of Emscripten's own, which is no error.
+  for (const name of ["unhandledrejection", "error"])
+    addEventListener(name, (e) => { if ((e.reason ?? e.error)?.name === "ExitStatus") e.preventDefault(); });
+  // 64-bit memory: a module with one, eight bytes long.
+  const has64 = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 5, 3, 1, 4, 1]));
+  if (!has64) say("This browser can't run the program: it lacks 64-bit WebAssembly memory. A current Chrome, Edge or Firefox has it.");
+  else if (!canvas.getContext || !window.WebGL2RenderingContext) say("This browser can't run the program: it lacks WebGL 2.");
+  else {
+    const script = document.createElement("script");
+    script.src = "PROGRAM.js";
+    script.onerror = () => say("The program couldn't be loaded.");
+    document.body.append(script);
+  }
+</script>
+</body>
+</html>
