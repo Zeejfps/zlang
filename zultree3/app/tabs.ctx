@@ -31,7 +31,8 @@ namespace zultree3 {
     // Not 5 or 6, which old layouts have.
     const TAB_FILES: u64 = 7
     const TAB_AGENTS: u64 = 8
-    const PANELS: [6]u64 = [TAB_REPOS, TAB_BRANCHES, TAB_HISTORY, TAB_CHANGES, TAB_FILES, TAB_AGENTS]
+    const TAB_TODOS: u64 = 9
+    const PANELS: [7]u64 = [TAB_REPOS, TAB_BRANCHES, TAB_HISTORY, TAB_CHANGES, TAB_FILES, TAB_AGENTS, TAB_TODOS]
     // The first opened tab. Their numbers go up, and one is never used again.
     const TAB_OPENED: u64 = 256
 
@@ -105,13 +106,14 @@ namespace zultree3 {
         if tab == TAB_HISTORY { return ui::lucide::scroll_text }
         if tab == TAB_FILES { return ui::lucide::folder_tree }
         if tab == TAB_AGENTS { return ui::lucide::bot }
+        if tab == TAB_TODOS { return ui::lucide::list_todo }
         return ui::lucide::file_pen_line
     }
 
     // ---- the default layout
 
-    //   Repos  | Branches, Files | History, Changes
-    //   Agents |                 |
+    //   Repos  | Branches, Files, Todo | History, Changes
+    //   Agents |                       |
     fn make_default_layout {} -> ui::DockLayout {
         let mut layout = ui::make_dock_layout{}
         _ = ui::add_dock_tab{ &layout, tab = TAB_HISTORY, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 0.0 } }
@@ -119,6 +121,7 @@ namespace zultree3 {
         _ = ui::show_dock_tab{ &layout, tab = TAB_HISTORY }
         _ = ui::add_dock_tab{ &layout, tab = TAB_BRANCHES, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = BRANCHES_WIDTH } }
         put_beside{ &layout, tab = TAB_FILES, with = TAB_BRANCHES }
+        put_beside{ &layout, tab = TAB_TODOS, with = TAB_BRANCHES }
         _ = ui::show_dock_tab{ &layout, tab = TAB_BRANCHES }
         _ = ui::add_dock_tab{ &layout, tab = TAB_REPOS, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = REPOS_WIDTH } }
         _ = put_agents_under{ &layout }
@@ -347,7 +350,7 @@ namespace zultree3 {
         _ = ui::keep_dock_tabs{ &layout, keep = is_known{ tabs = &tabs, _ } }
         for p in PANELS {
             if ui::find_dock_tab_at{ layout, tab = p } != null { continue }
-            if p == TAB_FILES and put_files_behind{ &layout } { continue }
+            if (p == TAB_FILES or p == TAB_TODOS) and put_behind{ &layout, tab = p } { continue }
             if p == TAB_AGENTS and put_agents_under{ &layout } { continue }
             if not ui::add_dock_tab{ &layout, tab = p, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::right, size = REPOS_WIDTH } } { return tabs }
         }
@@ -358,15 +361,15 @@ namespace zultree3 {
     }
 
     // Behind Branches, or, where that is closed, closed too at the left edge.
-    fn put_files_behind { mut layout: ui::DockLayout } -> bool {
+    fn put_behind { mut layout: ui::DockLayout, tab: u64 } -> bool {
         if let group = ui::find_dock_group{ layout, tab = TAB_BRANCHES } {
             let front = layout.nodes[group].shown
-            put_beside{ &layout, tab = TAB_FILES, with = TAB_BRANCHES }
+            put_beside{ &layout, tab, with = TAB_BRANCHES }
             _ = ui::show_dock_tab{ &layout, tab = front }
-            return ui::find_dock_tab_at{ layout, tab = TAB_FILES } != null
+            return ui::find_dock_tab_at{ layout, tab } != null
         }
-        if not ui::add_dock_tab{ &layout, tab = TAB_FILES, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = BRANCHES_WIDTH } } { return false }
-        return ui::hide_dock_tab{ &layout, tab = TAB_FILES }
+        if not ui::add_dock_tab{ &layout, tab, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = BRANCHES_WIDTH } } { return false }
+        return ui::hide_dock_tab{ &layout, tab }
     }
 
     // Under Repos, or, where that is closed, at the left edge.

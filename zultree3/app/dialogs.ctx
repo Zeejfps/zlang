@@ -256,7 +256,8 @@ namespace zultree3 {
         let words = ui::take_text{ &ui }
         add_words{ &ui, text = words }
         add_path{ &ui, text = found.path }
-        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_remove{ lang }, danger = true, status = if has_live{ app, repo } { Status::ask{ text = tr::remove_terminal{ lang } } } else { Status::hint{ text = tr::remove_note{ lang } } }, .. } }
+        let loss = get_loss_status{ &ui, app, repo, shell = if has_live{ app, repo } { tr::remove_terminal{ lang } } else { "" } }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_remove{ lang }, danger = true, status = if loss is nothing { Status::hint{ text = tr::remove_note{ lang } } } else { loss }, .. } }
         if pressed == Pressed::go {
             close_dialog{ &app }
             forget_repo{ &app, repo }

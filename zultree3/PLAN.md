@@ -16,7 +16,7 @@ doesn't have goes in a menu, or is asked of the owner first.
 ├───────────────────────────────────────────────────────────────────┤
 │ Repos    │ Branches │ History | Changes | (opened)                 │
 │          │ | Files  │                                              │
-│          │          │                                              │
+│          │ | Todo   │                                              │
 │          │          │                                              │
 ├ status bar: repo, branch, operation, identity ─────────────────────┤
 ```
@@ -40,6 +40,7 @@ Each panel exists once, hides when closed, and comes back from the View menu or 
 | History | the commit graph, refs, subject, author, hash, date; search; and beside it, or in a narrow or tall tab under it, the commit picked |
 | Files | its toolbar: find a file, show ignored and hidden files; the working tree as it is on disk, a folder at a time |
 | Agents | its toolbar: New agent, Show only agents that need you; Claude Code and Codex in the terminals, under the repo and the worktree each works in: how it is, its task, and what it does (AGENTS_PANEL.md) |
+| Todo | a field and a button that add one; what is to be done in the repo, checked off by its box, changed in its place and dragged to order; those that are done under a heading that folds, with Clear done |
 | Changes | its toolbar: Stash, Discard all; submodules that need something; the files' tree and beside it the files with their diffs; and the commit box, or in its place the operation in progress |
 
 ### The files of a change
@@ -120,6 +121,9 @@ in it shows with the next change elsewhere, or by Refresh.
 **Worktrees and submodules**: list, add, remove, prune, unlock; add, update, deinit; a submodule's
 changed commit in a diff.
 
+**Todos**: a list for each repo, which its worktrees share and a submodule has its own of; kept in the app's store, so nothing of it is
+in the repository. Alt+7 goes to the field for a new one.
+
 **Identity profiles**: named profiles (name, email, SSH key, GitHub account), matched by the remote's
 host and owner or pinned to a repo; the status bar shows the one in use. Several GitHub accounts are
 signed in at once, through Git Credential Manager, which keeps the tokens; a profile has a name alone.
@@ -135,7 +139,7 @@ generated commit messages, the assistant and agent chat, pairing. The agents tha
 ## A base to extend
 
 This is a plain Git client that new panels are added to. A new panel is a tab, its own file and its
-commands; nothing else changes. The terminal and the Agents panel came so.
+commands; nothing else changes. The terminal, the Agents panel and Todo came so.
 
 ## Rules
 

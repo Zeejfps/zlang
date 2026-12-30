@@ -234,6 +234,63 @@ namespace store_tests {
         @expect(&t, heap::count_live{ mem } == before)
     }
 
+    // The repo's todos in order, a `+` before one that is done.
+    fn show_todos { store: store::Store, repo: u64, heap: *mut heap::Heap } -> ![]u8 {
+        let mut out = git::make_text{ heap }
+        for h in list::items{ list = store.todos } {
+            if h.todo.repo != repo { continue }
+            try git::push_fmt{ into = &out, text = @fmt("{}{}{}", if out.len > 0 { " " } else { "" }, if h.todo.done { "+" } else { "" }, h.todo.text) }
+        }
+        return try list::take{ list = &out }
+    }
+
+    #test
+    fn keeps_todos { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let place = try start{ &proc, &fs, heap = &h, name = "todos" }
+        defer end{ &fs, place }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir = place.dir, ungrouped = name_first{ _ } }
+        let a = try store::add_repo{ store = &s, name = "a", path = "C:/a", group = 0, under = 0, windows = true }
+        let b = try store::add_repo{ store = &s, name = "b", path = "C:/b", group = 0, under = 0, windows = true }
+        let sub = try store::add_repo{ store = &s, name = "sub", path = "C:/a/sub", group = 0, under = a, windows = true }
+        let one = try store::add_todo{ store = &s, repo = a, text = " one\n" }
+        let other = try store::add_todo{ store = &s, repo = b, text = "other" }
+        let two = try store::add_todo{ store = &s, repo = a, text = "two" }
+        let three = try store::add_todo{ store = &s, repo = a, text = "three" }
+        _ = try store::add_todo{ store = &s, repo = sub, text = "deep" }
+        @expect(&t, store::add_todo{ store = &s, repo = a, text = " \n" } is store::empty_text)
+        @expect(&t, store::add_todo{ store = &s, repo = 99, text = "x" } is store::no_repo)
+        @expect(&t, try show_todos{ store = s, repo = a, heap = &h } == "one two three")
+        // Each way, and to where it is.
+        try store::move_todo{ store = &s, todo = three, before = one }
+        @expect(&t, try show_todos{ store = s, repo = a, heap = &h } == "three one two")
+        try store::move_todo{ store = &s, todo = three, before = two }
+        @expect(&t, try show_todos{ store = s, repo = a, heap = &h } == "one three two")
+        try store::move_todo{ store = &s, todo = one, before = 0 }
+        try store::move_todo{ store = &s, todo = one, before = one }
+        @expect(&t, try show_todos{ store = s, repo = a, heap = &h } == "three two one")
+        @expect(&t, try show_todos{ store = s, repo = b, heap = &h } == "other")
+        // Done, it keeps its place.
+        try store::set_todo_done{ store = &s, todo = two, done = true }
+        try store::set_todo_text{ store = &s, todo = three, text = "\"3\"\nlines" }
+        @expect(&t, store::set_todo_text{ store = &s, todo = three, text = "" } is store::empty_text)
+        @expect(&t, store::count_open{ store = s, repo = a } == 3 and store::count_open{ store = s, repo = sub } == 1)
+        try store::write{ &fs, store = &s }
+        store::free{ store = &s }
+
+        let mut r = try store::load{ &fs, &mem, heap = &h, dir = place.dir, ungrouped = name_first{ _ } }
+        @expect(&t, r.condition == store::Condition::good{ left_out = 0 })
+        @expect(&t, try show_todos{ store = r, repo = a, heap = &h } == "\"3\"\nlines +two one")
+        store::clear_done{ store = &r, repo = a }
+        @expect(&t, store::find_todo{ store = r, todo = two } == null and store::find_todo{ store = r, todo = one } != null)
+        try store::remove_todo{ store = &r, todo = one }
+        @expect(&t, store::remove_todo{ store = &r, todo = one } is store::no_todo)
+        // They go with their repo, those of one under it too.
+        try store::remove_repo{ store = &r, repo = a }
+        @expect(&t, r.todos.len == 1 and store::find_todo{ store = r, todo = other } != null)
+        store::free{ store = &r }
+    }
+
     #test
     fn matches_profiles { mut t: Test } {
         let all: [_]store::Profile = [
@@ -265,6 +322,10 @@ namespace store_tests {
             try store::rename_repo{ store = &s, repo = a, name = "longer" }
             try store::set_note{ store = &s, repo = a, key = "k", value = "v" }
             try store::set_note{ store = &s, repo = a, key = "k", value = "w" }
+            let todo = try store::add_todo{ store = &s, repo = a, text = "t" }
+            try store::set_todo_text{ store = &s, todo, text = "longer" }
+            try store::remove_todo{ store = &s, todo }
+            _ = try store::add_todo{ store = &s, repo = a, text = "u" }
             try store::set_shortcut{ store = &s, name = "n", keys = "k" }
             try store::set_shortcut{ store = &s, name = "n", keys = null }
             try store::set_settings{ store = &s, settings = store::Settings{ language = "en", .. } }

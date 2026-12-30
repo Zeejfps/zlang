@@ -1,0 +1,9 @@
+# What the first run left is there, and the panel where it was.
+await "status branch" main
+wait 1
+text "new todo" "half a"
+expect "todo 4" unchecked
+click "todo 4"
+key f2
+frames 3
+shot {shot}-light.png

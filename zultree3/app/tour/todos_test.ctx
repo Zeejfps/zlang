@@ -1,0 +1,21 @@
+// The Todo tab in the app: adding, changing, moving and checking off by the keys and the pointer, and whose list a worktree and a
+// submodule show. In a script a row is `todo ID`, by the store's own count.
+
+use std::{Clock, Fs, Mem, Proc, Test, heap}
+
+namespace tour_tests {
+    #test
+    fn todos_are_kept_by_repo { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut b = try make_nest{ &t, &proc, &fs, &clock, heap = &h, name = "todos" } ifnull { return }
+        try do_git{ &proc, &fs, &b, args = ["worktree", "add", "-q", "-b", "old", "../old"] }
+        try finish{ &t, &proc, &fs, d = &b.d, run = try start{ &t, &proc, &fs, d = b.d, app = b.app, tour = Tour{ name = "todos", script = "todos.txt", data = "", repo = REPO, more = ["--theme", "dark"], .. } } }
+        // Again over what the first left, in the other look.
+        try finish{ &t, &proc, &fs, d = &b.d, run = try start{ &t, &proc, &fs, d = b.d, app = b.app, tour = Tour{ name = "todos", script = "todos_again.txt", data = "kept", more = ["--theme", "light", "--scale", "1.5", "--size", "1100x760"], .. } } }
+        // As kept: the one that was done and the one deleted are gone.
+        let kept = try read_store{ &fs, b, name = "todos" }
+        @expect(&t, git::find_text{ text = kept, part = "Ask the harbour master" } != null and git::find_text{ text = kept, part = "Of the submodule" } != null)
+        @expect(&t, git::find_text{ text = kept, part = "Water the plants" } == null and git::find_text{ text = kept, part = "Paint the door" } == null)
+        clear_bench{ &fs, b }
+    }
+}

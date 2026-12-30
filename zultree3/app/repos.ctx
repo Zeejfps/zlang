@@ -588,10 +588,17 @@ namespace zultree3 {
             ui::paint_rect{ &ui, rect = ui::Rect{ x = 0, y = 0, w = rect.w, h = height }, style = ui::RectStyle{ border = ui::stroke{ width = two }, border_color = ui::color_sides{ color = t.focus_ring }, radius = ui::round{ radius = ui::to_pixels_f32{ ui, length = t.radius } }, .. } }
             return
         }
-        let y = if l.below { height - two } else { 0 }
+        mark_edge{ &ui, width = rect.w, height, below = l.below, indent }
+    }
+
+    // The line, over the element that is open, which is `width` by `height` pixels.
+    fn mark_edge { mut ui: ui::Ui, width: i32, height: i32, below: bool, indent: f32 } {
+        let t = ui.theme
+        let two = ui::to_pixels{ ui, length = 2.0 }
+        let y = if below { height - two } else { 0 }
         let x = ui::to_pixels{ ui, length = indent }
-        ui::paint_rect{ &ui, rect = ui::Rect{ x, y, w = rect.w - x, h = two }, style = ui::RectStyle{ fill = t.focus_ring, .. } }
-        ui::paint_rect{ &ui, rect = ui::Rect{ x, y = if l.below { height - 3 * two } else { 0 }, w = 3 * two, h = 3 * two }, style = ui::RectStyle{ fill = t.focus_ring, radius = ui::round{ radius = @as(f32, 3 * two) * 0.5 }, .. } }
+        ui::paint_rect{ &ui, rect = ui::Rect{ x, y, w = width - x, h = two }, style = ui::RectStyle{ fill = t.focus_ring, .. } }
+        ui::paint_rect{ &ui, rect = ui::Rect{ x, y = if below { height - 3 * two } else { 0 }, w = 3 * two, h = 3 * two }, style = ui::RectStyle{ fill = t.focus_ring, radius = ui::round{ radius = @as(f32, 3 * two) * 0.5 }, .. } }
     }
 
     // ---- renaming in place

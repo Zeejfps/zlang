@@ -60,6 +60,7 @@ tab-history = History
 tab-changes = Changes
 tab-files = Files
 tab-agents = Agents
+tab-todos = Todo
 dock-empty = Every tab is closed
 dock-empty-hint = Bring them back from the View menu.
 
@@ -347,6 +348,12 @@ remove-title = Remove from the list
 remove-body = Take “{ $name }” off the list?
 remove-note = Its files stay on disk.
 remove-terminal = A shell is still running here. Removing the repository ends it.
+# Said after the above, or alone; of a submodule that is removed too.
+# @arg count: i64
+remove-todos = { $count ->
+    [one] A todo that isn't done goes with it.
+   *[other] { $count } todos that aren't done go with it.
+}
 init-title = Not a repository
 init-body = This folder is no Git repository. Make one here?
 init-note = The files in it stay as they are.
@@ -1222,6 +1229,21 @@ agent-count-needing = { $count ->
     [one] 1 agent needs you
    *[other] { $count } agents need you
 }
+
+## The Todo tab: what is to be done in a repo.
+todo-new = Add a todo
+todo-add = Add
+todo-none = Nothing to do
+todo-none-hint = Write one above and press Enter.
+todo-done = Mark as done
+todo-not-done = Mark as not done
+todo-edit = Edit
+todo-up = Move up
+todo-down = Move down
+todo-delete = Delete
+todo-clear = Clear done
+# @arg count: i64
+todo-done-count = Done ({ $count })
 
 ## The Files tab: the working tree as it is on disk, its menu and its dialogs.
 disk-show-ignored = Show ignored and hidden files

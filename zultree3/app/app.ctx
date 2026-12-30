@@ -39,6 +39,7 @@
 //                     over term/view; terminal_dialogs.ctx what is asked of them
 //   agents.ctx        the agents in the terminals, over ../agents; agents_panel.ctx the Agents tab,
 //                     agent_dialog.ctx where a new one is to start
+//   todos.ctx         the Todo tab
 //   status_bar.ctx, notices.ctx, welcome.ctx, theme.ctx, keys.ctx
 
 use std::{Fs, fs, heap, list}
@@ -70,6 +71,7 @@ namespace zultree3 {
         views: Views,
         terminals: Terminals,
         agents: AgentsPanel,            // agents.ctx
+        todos: TodosPanel,              // todos.ctx
         keys: [COMMAND_COUNT]ui::Shortcut,
         wish: Wish = Wish{ .. },
         wish_text: git::Text,
@@ -88,7 +90,7 @@ namespace zultree3 {
 
     fn make_app { heap: *mut heap::Heap, store: store::Store, work: work::Work, terminals: Terminals, known: agents::Agents, windows: bool, lang: l10n::Lang } -> App {
         let mut app = App{
-            heap, store, work, terminals, agents = make_agents_panel{ heap, known }, tabs = make_tabs{ heap }, repos = make_repos_panel{ heap }, notices = make_notices{ heap }, dialog = make_dialog{ heap }, under = make_dialog{ heap }, leaving = git::make_text{ heap }, details = make_details{ heap }, views = make_views{ heap }, icons = make_icons{ heap }, sweep = make_sweep{ heap },
+            heap, store, work, terminals, agents = make_agents_panel{ heap, known }, todos = make_todos_panel{ heap }, tabs = make_tabs{ heap }, repos = make_repos_panel{ heap }, notices = make_notices{ heap }, dialog = make_dialog{ heap }, under = make_dialog{ heap }, leaving = git::make_text{ heap }, details = make_details{ heap }, views = make_views{ heap }, icons = make_icons{ heap }, sweep = make_sweep{ heap },
             keys = [ui::Shortcut{ .. }; COMMAND_COUNT], wish_text = git::make_text{ heap }, outside = Outside{ said = git::make_text{ heap }, .. }, dropped = git::make_text{ heap }, windows, lang, ..
         }
         read_shortcuts{ store = app.store, into = app.keys[..] }
@@ -434,6 +436,8 @@ namespace zultree3 {
                         show_disk{ &ui, &app }
                     } else if id == TAB_AGENTS {
                         show_agents{ &ui, &app }
+                    } else if id == TAB_TODOS {
+                        show_todos{ &ui, &app }
                     } else {
                         show_opened{ &ui, &app, tab = id, seat = Seat{ strip = ui::make_dock_id{ dock, part = "strip", node = dock.group }, keyed = dock.focused == dock.group } }
                     }

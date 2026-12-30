@@ -1,0 +1,371 @@
+// The Todo tab: what the user means to do in the active repo. A field that adds one by Enter or its button; under it those to be done, and under a
+// heading that folds those that are. A repo's worktrees have one list, the repo's own, and a submodule has its own (find_todo_home).
+// The store keeps them (../store/todos.ctx).
+//
+// A click on the box says it is done, or not after all. A double click changes a todo in its place, and a drag moves it. Keys, while a
+// row has them: up and down go to the next, Alt with them moves it, Space says it is done, Enter and F2 change it, Delete takes it off
+// the list, and the Menu key opens the row's menu. What is written in the field and not yet added is kept, for each list its own.
+
+use std::{heap, list}
+
+namespace zultree3 {
+    const TODO_MENU: []u8 = "todo menu"
+    const TODO_DRAG: []u8 = "todo"
+    // The store's notes of a list: what the field has, and that the ones that are done are shown.
+    const TODO_DRAFT: []u8 = "todo draft"
+    const DONE_SHOWN: []u8 = "todos done shown"
+
+    // `editing`: the todo that is changed in its place, 0 for none, by the text in `edit`; `fresh` until its field has the keyboard,
+    // `held` while it has. `focus`: the field for a new one is to have it; `typing`: it has. `reveal`: frames until the end of the
+    // list is shown, as a todo was added there.
+    struct TodosPanel {
+        draft: ui::TextEdit, draft_of: u64 = 0,
+        edit: ui::TextEdit, editing: u64 = 0, fresh: bool = false, held: bool = false,
+        focus: bool = false, typing: bool = false,
+        reveal: u32 = 0,
+        menu: u64 = 0,
+    }
+
+    fn make_todos_panel { heap: *mut heap::Heap } -> TodosPanel { return TodosPanel{ draft = ui::make_text_edit{ heap }, edit = ui::make_text_edit{ heap }, .. } }
+
+    // The repo whose list `repo` has. Null while git hasn't told yet whether it is a worktree or a submodule. Goes by what
+    // collect_insides found last.
+    fn find_todo_home { app: App, repo: u64 } -> ?u64 {
+        let mut at = repo
+        for _ in 0..DEEPEST {
+            let r = store::find_repo{ store = app.store, repo = at } ifnull { return null }
+            if r.under == 0 { return at }
+            let insides = list::items{ list = app.repos.insides }
+            if find_inside{ insides, windows = app.windows, repo = r } == null and not is_told{ app, repo = r.under } { return null }
+            if is_module{ store = app.store, insides, windows = app.windows, repo = r } { return at }
+            at = r.under
+        }
+        return at
+    }
+
+    // Whether git has said what is inside the repo, or can't.
+    fn is_told { app: App, repo: u64 } -> bool {
+        let state = work::get_state{ work = app.work, repo } ifnull { return true }
+        if state.place is missing | not_repository | failed { return true }
+        if work::get_submodules{ work = app.work, repo } is never { return false }
+        let r = store::find_repo{ store = app.store, repo } ifnull { return true }
+        return r.under != 0 or not (work::get_worktrees{ work = app.work, repo } is never)
+    }
+
+    // Shows the panel with the keyboard in the field for a new one.
+    fn begin_todo { mut app: App } {
+        show_panel{ tabs = &app.tabs, tab = TAB_TODOS }
+        app.tabs.want = 0
+        app.todos.focus = true
+        note_change{ &app }
+    }
+
+    // What was asked of the list, done after it is drawn.
+    union TodoAct { none, tick{ todo: u64, done: bool }, edit{ todo: u64 }, keep{ todo: u64 }, move{ todo: u64, before: u64 }, remove{ todo: u64 }, clear }
+
+    // `next` has the keyboard after it, 0 for nobody.
+    struct TodoAsk { act: TodoAct = TodoAct::none, next: u64 = 0, menu: ui::Id = ui::NO_ID, focused: ?usize = null }
+
+    fn show_todos { mut ui: ui::Ui, mut app: App } {
+        let lang = ui.lang
+        if app.store.active == 0 {
+            app.todos.focus = false
+            show_note{ &ui, icon = ui::lucide::folder_git_2, title = tr::note_no_repo{ lang }, hint = tr::note_no_repo_hint{ lang } }
+            return
+        }
+        collect_insides{ &app } iferr {}
+        let found = find_todo_home{ app, repo = app.store.active }
+        let slow = is_slow{ &ui, name = "todos wait", waiting = found == null }
+        let home = found ifnull {
+            show_wait{ &ui, slow }
+            return
+        }
+        let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
+        // Each list in fields and rows of its own, so that undo and the place it is scrolled to stay with it.
+        let scope = ui::push_key{ &ui, key = home }
+        show_new_todo{ &ui, &app, home }
+        // Those to be done, and after them the others.
+        let mut open = list::new(store::Todo){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &open }
+        let mut done = list::new(store::Todo){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &done }
+        for h in list::items{ list = app.store.todos } { if h.todo.repo == home { list::push{ list = if h.todo.done { &done } else { &open }, item = h.todo } iferr {} } }
+        if open.len == 0 and done.len == 0 {
+            show_note{ &ui, icon = ui::lucide::list_todo, title = tr::todo_none{ lang }, hint = tr::todo_none_hint{ lang } }
+        } else { show_todo_rows{ &ui, &app, home, open = list::items{ list = open }, done = list::items{ list = done } } }
+        ui::end{ &ui, scope }
+        ui::end{ &ui, scope = panel }
+    }
+
+    fn show_new_todo { mut ui: ui::Ui, mut app: App, home: u64 } {
+        let t = ui.theme
+        let own = &app.todos
+        if own.draft_of != home {
+            own.draft_of = home
+            ui::set_edit_text{ edit = &own.draft, text = store::get_note{ store = app.store, repo = home, key = TODO_DRAFT } ifnull "" } iferr {}
+            ui::clear_edit_history{ edit = &own.draft }
+        }
+        if own.focus {
+            own.focus = false
+            ui::set_focus{ &ui, id = ui::make_id{ ui, name = "new todo" } }
+        }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 6.0 }, gap = 6.0, align_y = ui::Align::end, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
+        let said = ui::add_text_editor{ &ui, label = "new todo", edit = &own.draft, rules = ui::EditorRules{ hint = tr::todo_new{ lang = ui.lang }, min_lines = 1, max_lines = 6, enter = ui::EnterKey::submit, tab = ui::TabKey::focus, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+        let some = git::trim{ text = ui::get_edit_text{ edit = own.draft } }.len > 0
+        // As high as the field is with one line, and at its last where it has more.
+        let line = @as(f32, ui::measure_line{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size } }.height) / ui::get_scale{ ui }
+        let height = ui::fix{ size = line + @max(t.control_height - t.font_size, 4.0) }
+        let added = ui::add_primary_button{ &ui, label = tr::todo_add{ lang = ui.lang }, opts = ui::Opts{ id = "add todo", enabled = some, box = ui::Box{ height, .. }, .. } }
+        ui::end{ &ui, scope = row }
+        own.typing = said.focused
+        // The next one can be written at once.
+        if added { own.focus = true }
+        if said.submitted or added {
+            // Of nothing but spaces none is made.
+            _ = store::add_todo{ store = &app.store, repo = home, text = ui::get_edit_text{ edit = own.draft } } iferr err{ error } { if not (error is store::empty_text) {
+                note_trouble{ &app, error }
+                return
+            } }
+            ui::set_edit_text{ edit = &own.draft, text = "" } iferr {}
+            ui::clear_edit_history{ edit = &own.draft }
+            own.reveal = 2
+            note_change{ &app }
+        }
+        store::set_note{ store = &app.store, repo = home, key = TODO_DRAFT, value = ui::get_edit_text{ edit = own.draft } } iferr {}
+    }
+
+    fn show_todo_rows { mut ui: ui::Ui, mut app: App, home: u64, open: []store::Todo, done: []store::Todo } {
+        let region = ui::make_id{ ui, name = "todos" }
+        let shown = store::get_note{ store = app.store, repo = home, key = DONE_SHOWN } != null
+        let mut ask = TodoAsk{ .. }
+        let scroll = ui::begin_scroll{ &ui, id = "todos", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::Insets{ top = 4.0, bottom = 8.0, .. }, .. }, .. } }
+        for todo at i in open { show_todo_row{ &ui, &app, todo, index = i, after = if i + 1 < open.len { open[i + 1].id } else { 0 }, &ask } }
+        if done.len > 0 {
+            if show_done_head{ &ui, count = done.len, shown, &ask } {
+                store::set_note{ store = &app.store, repo = home, key = DONE_SHOWN, value = if shown { "" } else { "1" } } iferr {}
+                note_change{ &app }
+            }
+            if shown { for todo at i in done { show_todo_row{ &ui, &app, todo, index = open.len + i, after = 0, &ask } } }
+        }
+        let count = open.len + (if shown { done.len } else { 0 })
+        if let at = ask.focused { take_todo_keys{ &ui, open, done, count, at, &ask } }
+        show_todo_menu{ &ui, &app, open, done, &ask }
+        if ask.next != 0 {
+            let mut buf: [40]u8
+            ui::set_focus{ &ui, id = ui::make_id{ ui, name = write_todo_name{ todo = ask.next, into = buf[..] } } }
+        }
+        ui::end{ &ui, scope = scroll }
+        do_todo_act{ &app, home, act = ask.act }
+        if app.todos.reveal > 0 {
+            app.todos.reveal = app.todos.reveal - 1
+            // Its row is in the scroll's height a frame after it was drawn.
+            if app.todos.reveal > 0 { ui::set_animating{ &ui } } else if let view = ui::get_scroll{ ui, id = region } { ui::set_scroll{ &ui, id = region, x = 0, y = view.max_y } }
+        }
+    }
+
+    // Its row's name, `todo 12`, for its id and for scripts.
+    fn write_todo_name { todo: u64, into: []mut u8 } -> []u8 { return write_number{ word = "todo ", n = todo, into } }
+
+    fn get_todo { open: []store::Todo, done: []store::Todo, at: usize } -> store::Todo { return if at < open.len { open[at] } else { done[at - open.len] } }
+
+    // Who has the keyboard once the row at `at` is gone from its place: the one after it, else the one before.
+    fn find_todo_beside { open: []store::Todo, done: []store::Todo, at: usize } -> u64 {
+        let rows = if at < open.len { open } else { done }
+        let own = if at < open.len { at } else { at - open.len }
+        if own + 1 < rows.len { return rows[own + 1].id }
+        return if own > 0 { rows[own - 1].id } else { 0 }
+    }
+
+    // `after`: the todo under it that is to be done too, 0 for none.
+    fn show_todo_row { mut ui: ui::Ui, mut app: App, todo: store::Todo, index: usize, after: u64, mut ask: TodoAsk } {
+        let t = ui.theme
+        let lang = ui.lang
+        let mut buf: [40]u8
+        let name = write_todo_name{ todo = todo.id, into = buf[..] }
+        let id = ui::make_id{ ui, name }
+        let editing = app.todos.editing == todo.id
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ enabled = not editing, .. } }
+        let landing = if todo.done { null } else { follow_todo_drag{ &ui, id, todo = todo.id, after, &ask } }
+        let fill = if it.hovered and not editing { ui::get_control_hovered{ theme = t } } else { ui::Color{ a = 0, .. } }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 10.0, right = 8.0, top = 1.0, bottom = 1.0 }, gap = 8.0, fill, .. } }
+        let inner = ui::push_id{ &ui, name }
+        let mut done = todo.done
+        if ui::add_checkbox{ &ui, label = "", value = &done, opts = ui::Opts{ id = "done", tab_stop = false, tip = if done { tr::todo_not_done{ lang } } else { tr::todo_done{ lang } }, .. } } { ask.act = TodoAct::tick{ todo = todo.id, done } }
+        if editing { show_todo_edit{ &ui, &app, todo = todo.id, &ask } } else {
+            // Its first line is beside the box, which is as high as a control.
+            let line = @as(f32, ui::measure_line{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size } }.height) / ui::get_scale{ ui }
+            let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ top = @max((t.control_height - line) * 0.5, 0.0), bottom = 5.0, .. }, .. } }
+            ui::add_text{ &ui, text = todo.text, style = ui::TextStyle{ color = if todo.done { t.text_muted } else { t.text }, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::end{ &ui, scope = slot }
+        }
+        ui::end{ &ui, scope = inner }
+        if let below = landing { if let rect = ui::get_rect{ ui, id } { mark_edge{ &ui, width = rect.w, height = rect.h, below, indent = 8.0 } } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = el }
+        ui::describe_text{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = (if todo.done { ui::NODE_CHECKED } else { 0 }) | (if it.focused { ui::NODE_FOCUSED } else { 0 }), text = todo.text }
+        if editing { return }
+
+        if it.focused { ask.focused = index }
+        let context = ui::press{ &ui, id, opts = ui::PressOpts{ button = 1, focusable = false, .. } }
+        if context.pressed {
+            app.todos.menu = todo.id
+            ask.menu = id
+        }
+        if it.focused and ui::take_key{ &ui, key = ui::Key::menu, mods = 0 } {
+            app.todos.menu = todo.id
+            ui::open_popup_on{ &ui, id = TODO_MENU, anchor = id, side = ui::PopupSide::below }
+        }
+        let dragged = ui::has_dragged{ &ui, id }
+        if not todo.done {
+            let ghost = ui::begin_drag{ &ui, it, payload = ui::Payload{ kind = TODO_DRAG, value = @as(i64, todo.id) } }
+            if ghost.open {
+                let room = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::Size{ kind = ui::SizeKind::fit, max = 220.0, .. }, .. } }
+                ui::add_text{ &ui, text = git::get_first_line{ text = todo.text }, style = ui::TextStyle{ color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+                ui::end{ &ui, scope = room }
+            }
+            ui::end{ &ui, scope = ghost }
+        }
+        if it.clicked and it.clicks == 2 and not dragged { ask.act = TodoAct::edit{ todo = todo.id } }
+    }
+
+    // Whether a todo dragged over this one would land below it, or above; null while none is. Lands it when it is let go.
+    fn follow_todo_drag { mut ui: ui::Ui, id: ui::Id, todo: u64, after: u64, mut ask: TodoAsk } -> ?bool {
+        let drop = ui::accept_drop{ &ui, target = id, kind = TODO_DRAG }
+        if not drop.over and not drop.dropped { return null }
+        let rect = ui::get_rect{ ui, id } ifnull { return null }
+        let below = ui::get_pointer{ ui }.y - rect.y >= rect.h / 2
+        let dragged = @as(u64, drop.value)
+        if not drop.dropped { return if dragged == todo { null } else { below } }
+        if dragged != todo { ask.act = TodoAct::move{ todo = dragged, before = if below { after } else { todo } } }
+        return null
+    }
+
+    // The field in place of the text. Enter and a click elsewhere keep what it says, Escape doesn't.
+    fn show_todo_edit { mut ui: ui::Ui, mut app: App, todo: u64, mut ask: TodoAsk } {
+        let own = &app.todos
+        let id = ui::make_id{ ui, name = "edit" }
+        if own.fresh {
+            own.fresh = false
+            ui::set_focus{ &ui, id }
+        }
+        let focused = ui::is_focused{ ui, id }
+        let given_up = focused and ui::take_key{ &ui, key = ui::Key::escape, mods = 0 }
+        let said = ui::add_text_editor{ &ui, label = "edit", edit = &own.edit, rules = ui::EditorRules{ min_lines = 1, max_lines = 12, enter = ui::EnterKey::submit, tab = ui::TabKey::focus, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+        let left = own.held and not focused
+        own.held = focused
+        if not given_up and not said.submitted and not left { return }
+        if given_up { end_todo_edit{ &app } } else if ask.act is none { ask.act = TodoAct::keep{ todo } } else { keep_todo_edit{ &app } }
+        if not left { ask.next = todo }
+        note_change{ &app }
+    }
+
+    fn end_todo_edit { mut app: App } {
+        app.todos.editing = 0
+        app.todos.held = false
+        app.todos.fresh = false
+    }
+
+    // An empty text changes nothing.
+    fn keep_todo_edit { mut app: App } {
+        if app.todos.editing == 0 { return }
+        store::set_todo_text{ store = &app.store, todo = app.todos.editing, text = ui::get_edit_text{ edit = app.todos.edit } } iferr {}
+        end_todo_edit{ &app }
+    }
+
+    // The heading over those that are done: whether it was asked to fold or unfold.
+    fn show_done_head { mut ui: ui::Ui, count: usize, shown: bool, mut ask: TodoAsk } -> bool {
+        let t = ui.theme
+        let lang = ui.lang
+        let id = ui::make_id{ ui, name = "done todos" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let fill = if it.hovered { ui::get_control_hovered{ theme = t } } else { ui::Color{ a = 0, .. } }
+        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height + 2.0 }, padding = ui::Insets{ left = 10.0, right = 4.0, .. }, gap = 8.0, align_y = ui::Align::center, fill, .. } }
+        ui::add_icon{ &ui, icon = if shown { ui::lucide::chevron_down } else { ui::lucide::chevron_right }, size = t.font_size + 1.0, color = t.text_muted }
+        ui::write_fmt{ &ui, text = tr::todo_done_count{ lang, count = @as(i64, count), _ } }
+        let words = ui::take_text{ &ui }
+        ui::add_text{ &ui, text = words, style = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        ui::add_spacer{ &ui }
+        if add_flat_button{ &ui, name = "clear done", icon = ui::lucide::trash, tip = tr::todo_clear{ lang }, enabled = true } { ask.act = TodoAct::clear }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = row }
+        ui::describe_text{ &ui, id, role = ui::Role::button, label = "done todos", value = @as(f32, count), flags = if shown { ui::NODE_OPEN } else { 0 }, text = words }
+        return it.clicked or (it.focused and ui::take_activation{ &ui, it })
+    }
+
+    // The keys of the row at `at`, of the `count` that are shown.
+    fn take_todo_keys { mut ui: ui::Ui, open: []store::Todo, done: []store::Todo, count: usize, at: usize, mut ask: TodoAsk } {
+        let own = get_todo{ open, done, at }
+        if not own.done {
+            if at > 0 and ui::take_key{ &ui, key = ui::Key::up, mods = ui::MOD_ALT } { ask.act = TodoAct::move{ todo = own.id, before = open[at - 1].id } }
+            if at + 1 < open.len and ui::take_key{ &ui, key = ui::Key::down, mods = ui::MOD_ALT } { ask.act = move_todo_down{ open, at } }
+        }
+        if at > 0 and ui::take_key{ &ui, key = ui::Key::up, mods = 0 } { ask.next = get_todo{ open, done, at = at - 1 }.id }
+        if at + 1 < count and ui::take_key{ &ui, key = ui::Key::down, mods = 0 } { ask.next = get_todo{ open, done, at = at + 1 }.id }
+        if ask.next != 0 { ui::set_focus_visible{ &ui, visible = true } }
+        if ui::take_key{ &ui, key = ui::Key::space, mods = 0 } {
+            ask.act = TodoAct::tick{ todo = own.id, done = not own.done }
+            ask.next = find_todo_beside{ open, done, at }
+        }
+        if ui::take_key{ &ui, key = ui::Key::delete, mods = 0 } {
+            ask.act = TodoAct::remove{ todo = own.id }
+            ask.next = find_todo_beside{ open, done, at }
+        }
+        if ui::take_key{ &ui, key = ui::Key::enter, mods = 0 } or ui::take_key{ &ui, key = ui::Key::f2, mods = 0 } { ask.act = TodoAct::edit{ todo = own.id } }
+    }
+
+    fn move_todo_down { open: []store::Todo, at: usize } -> TodoAct { return TodoAct::move{ todo = open[at].id, before = if at + 2 < open.len { open[at + 2].id } else { 0 } } }
+
+    fn show_todo_menu { mut ui: ui::Ui, mut app: App, open: []store::Todo, done: []store::Todo, mut ask: TodoAsk } {
+        let lang = ui.lang
+        let menu = ui::begin_context_menu{ &ui, id = TODO_MENU, target = ask.menu, opts = ui::Opts{ .. } }
+        if menu.open {
+            for at in 0..open.len + done.len {
+                let own = get_todo{ open, done, at }
+                if own.id != app.todos.menu { continue }
+                if ui::add_menu_item{ &ui, label = if own.done { tr::todo_not_done{ lang } } else { tr::todo_done{ lang } }, opts = ui::Opts{ id = "todo tick", icon = if own.done { ui::lucide::circle } else { ui::lucide::check }, shortcut = ui::Shortcut{ key = ui::Key::space, mods = 0 }, .. } } { ask.act = TodoAct::tick{ todo = own.id, done = not own.done } }
+                if ui::add_menu_item{ &ui, label = tr::todo_edit{ lang }, opts = ui::Opts{ id = "todo edit", icon = ui::lucide::pencil_line, shortcut = ui::Shortcut{ key = ui::Key::f2, mods = 0 }, .. } } { ask.act = TodoAct::edit{ todo = own.id } }
+                if not own.done {
+                    ui::add_menu_separator{ &ui }
+                    if ui::add_menu_item{ &ui, label = tr::todo_up{ lang }, opts = ui::Opts{ id = "todo up", icon = ui::lucide::arrow_up, enabled = at > 0, shortcut = ui::Shortcut{ key = ui::Key::up, mods = ui::MOD_ALT }, .. } } { ask.act = TodoAct::move{ todo = own.id, before = open[at - 1].id } }
+                    if ui::add_menu_item{ &ui, label = tr::todo_down{ lang }, opts = ui::Opts{ id = "todo down", icon = ui::lucide::arrow_down, enabled = at + 1 < open.len, shortcut = ui::Shortcut{ key = ui::Key::down, mods = ui::MOD_ALT }, .. } } { ask.act = move_todo_down{ open, at } }
+                }
+                ui::add_menu_separator{ &ui }
+                if ui::add_menu_item{ &ui, label = tr::todo_delete{ lang }, opts = ui::Opts{ id = "todo delete", icon = ui::lucide::trash, shortcut = ui::Shortcut{ key = ui::Key::delete, mods = 0 }, .. } } { ask.act = TodoAct::remove{ todo = own.id } }
+                break
+            }
+        }
+        ui::end{ &ui, scope = menu }
+    }
+
+    fn do_todo_act { mut app: App, home: u64, act: TodoAct } {
+        if act is none { return }
+        // What is written in another row's field is kept first.
+        if not (act is remove{ todo == app.todos.editing }) { keep_todo_edit{ &app } } else { end_todo_edit{ &app } }
+        match act {
+            none | keep => {}
+            tick{ todo, done } => { store::set_todo_done{ store = &app.store, todo, done } iferr {} }
+            edit{ todo } => {
+                let own = store::find_todo{ store = app.store, todo } ifnull { return }
+                ui::set_edit_text{ edit = &app.todos.edit, text = own.text } iferr { return }
+                ui::clear_edit_history{ edit = &app.todos.edit }
+                ui::select_edit_text{ edit = &app.todos.edit, anchor = own.text.len, caret = own.text.len }
+                app.todos.editing = todo
+                app.todos.fresh = true
+            }
+            move{ todo, before } => { store::move_todo{ store = &app.store, todo, before } iferr {} }
+            remove{ todo } => { store::remove_todo{ store = &app.store, todo } iferr {} }
+            clear => { store::clear_done{ store = &app.store, repo = home } }
+        }
+        note_change{ &app }
+    }
+
+    // What the dialog that takes a repo off the list says would go: `shell` while one runs in it, and the todos that aren't done.
+    fn get_loss_status { mut ui: ui::Ui, app: App, repo: u64, shell: []u8 } -> Status {
+        let lang = ui.lang
+        let count = store::count_open{ store = app.store, repo }
+        if count == 0 { return if shell.len > 0 { Status::ask{ text = shell } } else { Status::nothing } }
+        if shell.len > 0 { ui::write_fmt{ &ui, text = @fmt("{} ", shell) } }
+        ui::write_fmt{ &ui, text = tr::remove_todos{ lang, count = @as(i64, count), _ } }
+        return Status::ask{ text = ui::take_text{ &ui } }
+    }
+}

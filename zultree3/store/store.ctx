@@ -4,6 +4,7 @@
 //   load, free            the store of a folder
 //   check_dirty, write    whether something isn't written yet, and since when; writing it
 //   repos.ctx             the repos and groups, their order, what is kept of each
+//   todos.ctx             the todos of each repo
 //   profiles.ctx          the profiles, and which one a remote's URL is
 //   settings.ctx          the settings, changed shortcuts
 //   names.ctx             what zultree3 calls its own on disk
@@ -25,7 +26,7 @@
 // Every repo is in a group, but for one under another, and there is always a group: a new store has one,
 // whose name the caller gives, and a file with repos in none (as older ones had) has one more, for them.
 //
-// Repos, groups and profiles have ids from one count, which only goes up: an id is never used again,
+// Repos, groups, profiles and todos have ids from one count, which only goes up: an id is never used again,
 // and 0 is none. Texts the store gives last until its next change.
 
 use std::{Fs, Mem, arena, heap, json, list, mem}
@@ -52,6 +53,7 @@ namespace store {
         groups: list::List(HeldGroup, heap::Heap),      // the same
         profiles: list::List(HeldProfile, heap::Heap),
         notes: list::List(HeldNote, heap::Heap),
+        todos: list::List(HeldTodo, heap::Heap),        // of every repo, each's in the order shown
         settings: Settings,
         language: []mut u8,                             // Settings.language's bytes
         shell: []mut u8,                                // Settings.terminal.shell's
@@ -68,6 +70,7 @@ namespace store {
             groups = list::new(HeldGroup){ realloc = heap::alloc, heap },
             profiles = list::new(HeldProfile){ realloc = heap::alloc, heap },
             notes = list::new(HeldNote){ realloc = heap::alloc, heap },
+            todos = list::new(HeldTodo){ realloc = heap::alloc, heap },
             settings = Settings{ .. }, language = no_text{}, shell = no_text{},
             shortcuts = list::new(HeldShortcut){ realloc = heap::alloc, heap },
             dirty = false, since = null, keep_old = false, ..
@@ -104,6 +107,7 @@ namespace store {
         list::free{ list = &store.groups }
         list::free{ list = &store.profiles }
         list::free{ list = &store.notes }
+        list::free{ list = &store.todos }
         list::free{ list = &store.shortcuts }
         free_text{ heap = store.heap, text = store.dir }
         store.dir = no_text{}
@@ -115,6 +119,7 @@ namespace store {
         for g in list::items{ list = store.groups } { free_text{ heap = store.heap, text = g.block } }
         for p in list::items{ list = store.profiles } { free_profile{ heap = store.heap, held = p } }
         for n in list::items{ list = store.notes } { free_text{ heap = store.heap, text = n.block } }
+        for t in list::items{ list = store.todos } { free_text{ heap = store.heap, text = t.block } }
         for s in list::items{ list = store.shortcuts } { free_text{ heap = store.heap, text = s.block } }
         free_text{ heap = store.heap, text = store.language }
         free_text{ heap = store.heap, text = store.shell }
@@ -122,6 +127,7 @@ namespace store {
         list::clear{ list = &store.groups }
         list::clear{ list = &store.profiles }
         list::clear{ list = &store.notes }
+        list::clear{ list = &store.todos }
         list::clear{ list = &store.shortcuts }
         store.settings = Settings{ .. }
         store.language = no_text{}
@@ -176,7 +182,7 @@ namespace store {
     #json_gen::codec
     struct ReadFile {
         version: u32, next_id: u64 = 1, active: u64 = 0,
-        repos: []json::Raw = [], groups: []json::Raw = [], profiles: []json::Raw = [], notes: []json::Raw = [],
+        repos: []json::Raw = [], groups: []json::Raw = [], profiles: []json::Raw = [], notes: []json::Raw = [], todos: []json::Raw = [],
         settings: ?json::Raw = null, shortcuts: []json::Raw = [],
     }
 
@@ -187,7 +193,7 @@ namespace store {
     #json_gen::codec
     struct WrittenFile {
         version: u32, next_id: u64, active: u64,
-        groups: []SavedGroup, repos: []Repo, profiles: []Profile, notes: []Note,
+        groups: []SavedGroup, repos: []Repo, profiles: []Profile, notes: []Note, todos: []Todo,
         settings: Settings, shortcuts: []Shortcut,
     }
 
@@ -219,6 +225,7 @@ namespace store {
         for raw in file.profiles { left_out = left_out + count_error{ done = read_profile_entry{ &store, &scratch, raw } } }
         for raw in file.repos { left_out = left_out + count_error{ done = read_repo_entry{ &store, &scratch, raw } } }
         for raw in file.notes { left_out = left_out + count_error{ done = read_note_entry{ &store, &scratch, raw } } }
+        for raw in file.todos { left_out = left_out + count_error{ done = read_todo_entry{ &store, &scratch, raw } } }
         for raw in file.shortcuts { left_out = left_out + count_error{ done = read_shortcut_entry{ &store, &scratch, raw } } }
         if let raw = file.settings { left_out = left_out + count_error{ done = read_settings_entry{ &store, &scratch, raw } } }
         if find_repo_at{ store, repo = file.active } != null { store.active = file.active }
@@ -236,6 +243,7 @@ namespace store {
         for r in list::items{ list = store.repos } { if r.repo.id == id { return bad_id } }
         for g in list::items{ list = store.groups } { if g.group.id == id { return bad_id } }
         for p in list::items{ list = store.profiles } { if p.profile.id == id { return bad_id } }
+        for t in list::items{ list = store.todos } { if t.todo.id == id { return bad_id } }
         if id >= store.next_id { store.next_id = id + 1 }
     }
 
@@ -253,12 +261,15 @@ namespace store {
         let mut notes = list::new(Note){ realloc = heap::alloc, heap }
         defer list::free{ list = &notes }
         for n in list::items{ list = store.notes } { try list::push{ list = &notes, item = n.note } }
+        let mut todos = list::new(Todo){ realloc = heap::alloc, heap }
+        defer list::free{ list = &todos }
+        for t in list::items{ list = store.todos } { try list::push{ list = &todos, item = t.todo } }
         let mut shortcuts = list::new(Shortcut){ realloc = heap::alloc, heap }
         defer list::free{ list = &shortcuts }
         for s in list::items{ list = store.shortcuts } { try list::push{ list = &shortcuts, item = s.shortcut } }
         try write_written_file{ &writer, value = WrittenFile{
             version = VERSION, next_id = store.next_id, active = store.active,
-            groups = list::items{ list = groups }, repos = list::items{ list = repos }, profiles = list::items{ list = profiles }, notes = list::items{ list = notes },
+            groups = list::items{ list = groups }, repos = list::items{ list = repos }, profiles = list::items{ list = profiles }, notes = list::items{ list = notes }, todos = list::items{ list = todos },
             settings = store.settings, shortcuts = list::items{ list = shortcuts },
         } }
     }
