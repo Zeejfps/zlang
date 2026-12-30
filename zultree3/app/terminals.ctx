@@ -32,6 +32,11 @@ namespace zultree3 {
         again: bool = false,                        // a new shell is to take the ended one's place
         closing: bool = false,                      // asked about (terminal_dialogs.ctx)
         dark: bool = true,                          // the theme it was drawn in last
+        agent: ?Agent = null,                       // agents.ctx
+        alerted: bool = false,                      // that it needs the user was told to the system
+        process: u32 = 0,                           // the Claude Code that runs in it, 0 for none
+        typed: git::Text,                           // for its shell once it is started, and then Enter
+        resumed: ?Left = null,                      // the agent that is to go on in it, until it runs
     }
 
     struct Terminals {
@@ -99,7 +104,7 @@ namespace zultree3 {
         }) ifnull { return }
         let mut own = make_text_of{ heap = app.heap, text = if folder.len > 0 { folder } else { found.path } }
         if app.windows { for &c in list::items{ list = own } { if c == '/' { c = '\\' } } }
-        let made = std::alloc::new(Terminal, heap::Heap){ realloc = heap::alloc, heap = app.heap, value = Terminal{ tab, repo, state = term::State::starting, number = app.terminals.next, folder = own, given = git::make_text{ heap = app.heap }, .. } } iferr { return }
+        let made = std::alloc::new(Terminal, heap::Heap){ realloc = heap::alloc, heap = app.heap, value = Terminal{ tab, repo, state = term::State::starting, number = app.terminals.next, folder = own, given = git::make_text{ heap = app.heap }, typed = git::make_text{ heap = app.heap }, .. } } iferr { return }
         list::push{ list = &app.terminals.all, item = made } iferr { return }
         app.terminals.next = app.terminals.next + 1
         note_change{ &app }
@@ -119,6 +124,9 @@ namespace zultree3 {
         if let s = t.session { term::close{ terminals = &app.terminals.crew, session = s } }
         list::free{ list = &t.folder }
         list::free{ list = &t.given }
+        list::free{ list = &t.typed }
+        drop_resumed{ t }
+        _ = drop_agent{ t }
         std::alloc::free(Terminal, heap::Heap){ realloc = heap::alloc, heap = app.heap, p = t }
     }
 
@@ -136,6 +144,8 @@ namespace zultree3 {
             let t = list::items{ list = app.terminals.all }[i]
             if find_opened{ tabs = app.tabs, tab = t.tab } == null {
                 let_go{ &app, at = i }
+                keep_agents{ &app }
+                changed = true
                 continue
             }
             i = i + 1
@@ -156,6 +166,7 @@ namespace zultree3 {
                 }
             }
             let s = t.session ifnull { continue }
+            type_first{ t, s }
             if take_told{ &app, t, s } { changed = true }
             // A title may be set many times a second, and to what it was.
             let named = @hash(get_own_name{ app, t })
@@ -177,6 +188,7 @@ namespace zultree3 {
                 redraw{ root }
             }
         }
+        if follow_agents{ &proc, &app } { changed = true }
         if follow_removal{ &app } { changed = true }
         return changed
     }
@@ -274,9 +286,10 @@ namespace zultree3 {
 
     // ---- its name
 
-    // What the user named it, else what the program calls itself, else the program's name, else what every one is called.
+    // What the user named it, else what the agent in it works on, else what the program calls itself, else the program's name, else what every one is called.
     fn get_own_name { app: App, t: *Terminal } -> []u8 {
         if t.given.len > 0 { return list::items{ list = t.given } }
+        if t.agent != null { return get_agent_name{ t } }
         let s = t.session ifnull { return tr::terminal_name{ lang = app.lang } }
         let title = trim_title{ title = term::get_title{ session = s } }
         if title.len > 0 { return title }

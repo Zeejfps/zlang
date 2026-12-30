@@ -1,0 +1,369 @@
+// Where a session works, by what it did last. An agent started in one worktree may well work in another, by whole paths or with
+// a `cd` at the start of its commands, and tells nobody. But each thing it does is a line of its session's file, with the paths in it.
+//
+//   weigh_line    what a line counts for: a change to a file more than a command, and what only reads nothing
+//   find_root     the root whose path the line has most often
+//   Votes         the last VOTES_MOST that named one; the place is the root with the most weight of them
+//
+// So one look elsewhere moves nothing, and an agent that goes over to another worktree is there after a few steps.
+
+use std::{Clock, Fs, Threads, clock, fs, heap, list, sync, task, watch}
+
+namespace agents {
+    const VOTES_MOST: usize = 12
+    // How much of a line is looked at: the paths come before what is written to them.
+    const LINE_MOST: usize = 65536
+    // Of a file first seen, only so much of its end is read.
+    const TAIL_MOST: u64 = 262144
+    // How long after a change the next is waited for, so that a storm of them is one.
+    const REST: u64 = 400000000
+
+    struct Vote { root: Text, weight: u32 }
+
+    // A session's file, or one of an agent it started, which counts as the session.
+    struct Follow { path: Text, id: Text, read: u64 }
+
+    struct Voting { id: Text, votes: list::List(Vote, heap::Heap) }
+
+    // ---- a line
+
+    fn has { text: []u8, part: []u8 } -> bool { return find{ text, part, from = 0 } != null }
+
+    fn find { text: []u8, part: []u8, from: usize } -> ?usize {
+        let mut at = from
+        while at + part.len <= text.len {
+            if text[at] == part[0] and text[at..at + part.len] == part { return at }
+            at = at + 1
+        }
+        return null
+    }
+
+    // 0 for a line that isn't something done. A quote within a text is written `\"`, so these are the line's own keys.
+    fn weigh_line { line: []u8, maker: Maker } -> u32 {
+        match maker {
+            claude => {
+                let at = find{ text = line, part = "\"type\":\"tool_use\"", from = 0 } ifnull { return 0 }
+                let key: []u8 = "\"name\":\""
+                let from = (find{ text = line, part = key, from = at } ifnull { return 0 }) + key.len
+                let end = find{ text = line, part = "\"", from } ifnull { return 0 }
+                let tool = line[from..end]
+                for name in ["Edit", "Write", "MultiEdit", "NotebookEdit"] { if tool == name { return 3 } }
+                for name in ["Bash", "PowerShell"] { if tool == name { return 1 } }
+                return 0
+            }
+            codex => {
+                if not (has{ text = line, part = "\"type\":\"function_call\"" } or has{ text = line, part = "\"type\":\"custom_tool_call\"" } or has{ text = line, part = "\"type\":\"local_shell_call\"" }) { return 0 }
+                return if has{ text = line, part = "*** Begin Patch" } { 3 } else { 1 }
+            }
+        }
+    }
+
+    // `text` with every run of `/` and `\` as one `/`, and on Windows its ASCII letters small: how paths are compared, however often
+    // they were quoted.
+    fn write_plain { text: []u8, windows: bool, mut into: Text } {
+        list::clear{ list = &into }
+        let mut slash = false
+        for c in text {
+            let is_slash = c == '/' or c == '\\'
+            if is_slash and slash { continue }
+            slash = is_slash
+            let own = if is_slash { '/' } else if windows and c >= 'A' and c <= 'Z' { c + 32 } else { c }
+            list::push{ list = &into, item = own } iferr { return }
+        }
+    }
+
+    fn ends_name { text: []u8, at: usize } -> bool {
+        if at >= text.len { return true }
+        let c = text[at]
+        return not ((c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '-' or c == '_' or c == '.' or c >= 0x80)
+    }
+
+    // How long the root is that begins at `at`, both plain; 0 for none. `g:/a` is also Git Bash's `/g/a`.
+    fn measure_root { text: []u8, at: usize, root: []u8, windows: bool } -> usize {
+        if root.len > 0 and text.len - at >= root.len and text[at..at + root.len] == root and ends_name{ text, at = at + root.len } { return root.len }
+        if not windows or root.len < 3 or root[1] != ':' or text[at] != '/' or text.len - at < root.len { return 0 }
+        if text[at + 1] == root[0] and text[at + 2..at + root.len] == root[2..] and ends_name{ text, at = at + root.len } { return root.len }
+        return 0
+    }
+
+    // The place in `roots` (plain ones) of that which `text` (plain) names most often, of as many the one named first. In a
+    // worktree within a repo's folder it is the worktree.
+    fn find_root { text: []u8, roots: []Text, windows: bool } -> ?usize {
+        let mut best: ?usize = null
+        let mut most: u32 = 0
+        let mut first: usize = 0
+        for i in 0..roots.len {
+            let mut count: u32 = 0
+            let mut began: usize = 0
+            let mut at: usize = 0
+            while at < text.len {
+                let len = measure_root{ text, at, root = view{ text = roots[i] }, windows }
+                if len == 0 {
+                    at = at + 1
+                    continue
+                }
+                let mut within = false
+                for r at k in roots { if k != i and measure_root{ text, at, root = view{ text = r }, windows } > len { within = true } }
+                if not within {
+                    if count == 0 { began = at }
+                    count = count + 1
+                }
+                at = at + len
+            }
+            if count > most or (count == most and count > 0 and began < first) {
+                best = i
+                most = count
+                first = began
+            }
+        }
+        return best
+    }
+
+    // ---- the votes
+
+    fn add_vote { heap: *mut heap::Heap, mut votes: list::List(Vote, heap::Heap), root: []u8, weight: u32 } {
+        if votes.len == VOTES_MOST {
+            let mut oldest = list::items{ list = votes }[0]
+            list::free{ list = &oldest.root }
+            for i in 1..votes.len { list::at{ list = votes, i = i - 1 }.* = list::items{ list = votes }[i] }
+            _ = list::pop{ list = &votes }
+        }
+        let mut own = Vote{ root = make_text{ heap, bytes = root }, weight }
+        list::push{ list = &votes, item = own } iferr { list::free{ list = &own.root } }
+    }
+
+    // Of as much weight the one named last.
+    fn count_votes { votes: list::List(Vote, heap::Heap) } -> []u8 {
+        let all = list::items{ list = votes }
+        let mut best: []u8 = ""
+        let mut most: u32 = 0
+        for k in 0..all.len {
+            let root = view{ text = all[all.len - 1 - k].root }
+            let mut weight: u32 = 0
+            for v in all { if view{ text = v.root } == root { weight = weight + v.weight } }
+            if weight > most {
+                best = root
+                most = weight
+            }
+        }
+        return best
+    }
+
+    // ---- the files
+
+    // The session a file is of: the last 36 letters of its name, or of a folder it is in, where they are an id. For
+    // `x/ID.jsonl`, `x/ID/subagents/agent-1.jsonl` and `2026/12/30/rollout-2026-12-30T10-12-31-ID.jsonl`.
+    fn find_file_id { path: []u8 } -> []u8 {
+        if path.len < 6 or path[path.len - 6..] != ".jsonl" { return "" }
+        let text = path[..path.len - 6]
+        let mut end = text.len
+        while end > 0 {
+            let mut from = end
+            while from > 0 and text[from - 1] != '/' { from = from - 1 }
+            let name = text[from..end]
+            if name.len >= 36 and is_uuid{ text = name[name.len - 36..] } { return name[name.len - 36..] }
+            end = if from > 0 { from - 1 } else { 0 }
+        }
+        return ""
+    }
+
+    fn is_uuid { text: []u8 } -> bool {
+        if text.len != 36 or not is_id{ text } { return false }
+        for i in [8, 13, 18, 23] { if text[i] != '-' { return false } }
+        return true
+    }
+
+    fn watch_work { mut fs: Fs, mut threads: Threads, mut clock: Clock, board: sync::Guarded(Board), heap: Shared, wake: &thread fn{}, dir: []u8, below: []u8, maker: Maker } -> ! {
+        let heap = sync::take{ owned = heap }
+        let mut root = join{ heap, parts = [dir, "/", below] }
+        defer list::free{ list = &root }
+        if not is_folder{ &fs, path = view{ text = root } } {
+            let above = try watch::open{ &fs, path = dir, options = watch::Options{ .. } }
+            defer watch::close{ &fs, watch = above }
+            while not is_folder{ &fs, path = view{ text = root } } { _ = try watch::read{ &fs, watch = above } }
+        }
+        let opened = try watch::open{ &fs, path = view{ text = root }, options = watch::Options{ below = true, .. } }
+        defer watch::close{ &fs, watch = opened }
+        let mut follows = list::new(Follow){ realloc = heap::alloc, heap }
+        let mut votings = list::new(Voting){ realloc = heap::alloc, heap }
+        defer free_follows{ follows = &follows, votings = &votings }
+        while true {
+            let mut touched = list::new(usize){ realloc = heap::alloc, heap }
+            defer list::free{ list = &touched }
+            note_changes{ heap, follows = &follows, touched = &touched, told = try watch::read{ &fs, watch = opened } }
+            let until = clock::read_monotonic{ &clock } + REST
+            while touched.len > 0 {
+                let now = clock::read_monotonic{ &clock }
+                if now >= until { break }
+                let told = task::run_within{ cancel = &fs, nanoseconds = until - now, run = watch::read{ &fs, watch = opened, _ } } iferr err{ error } {
+                    if error is task::deadline_passed { break }
+                    return error
+                }
+                note_changes{ heap, follows = &follows, touched = &touched, told }
+            }
+            let mut changed = false
+            for i in list::items{ list = touched } { if read_more{ &fs, board, heap, root = view{ text = root }, follow = list::at{ list = follows, i }, votings = &votings, maker } { changed = true } }
+            if changed { wake{} }
+        }
+        _ = threads
+    }
+
+    fn free_follows { mut follows: list::List(Follow, heap::Heap), mut votings: list::List(Voting, heap::Heap) } {
+        for f in list::items{ list = follows } {
+            let mut own = f
+            list::free{ list = &own.path }
+            list::free{ list = &own.id }
+        }
+        for v in list::items{ list = votings } {
+            let mut own = v
+            for vote in list::items{ list = own.votes } {
+                let mut text = vote.root
+                list::free{ list = &text }
+            }
+            list::free{ list = &own.votes }
+            list::free{ list = &own.id }
+        }
+        list::free{ list = &follows }
+        list::free{ list = &votings }
+    }
+
+    // Which files grew, each once. What was lost shows with the next line of each.
+    fn note_changes { heap: *mut heap::Heap, mut follows: list::List(Follow, heap::Heap), mut touched: list::List(usize, heap::Heap), told: []watch::Change } {
+        for change in told {
+            let path = match change { made{ path } => path, changed{ path } => path, else => { continue } }
+            let id = find_file_id{ path }
+            if id.len == 0 { continue }
+            let mut at: ?usize = null
+            for f at i in list::items{ list = follows } { if view{ text = f.path } == path { at = i } }
+            if at == null {
+                let mut own = Follow{ path = make_text{ heap, bytes = path }, id = make_text{ heap, bytes = id }, read = 0 }
+                list::push{ list = &follows, item = own } iferr {
+                    list::free{ list = &own.path }
+                    list::free{ list = &own.id }
+                    continue
+                }
+                at = follows.len - 1
+            }
+            let own = at ifnull { continue }
+            let mut known = false
+            for i in list::items{ list = touched } { if i == own { known = true } }
+            if not known { list::push{ list = &touched, item = own } iferr {} }
+        }
+    }
+
+    // The lines a file has more. Whether its session is somewhere else now.
+    fn read_more { mut fs: Fs, board: sync::Guarded(Board), heap: *mut heap::Heap, root: []u8, follow: *mut Follow, mut votings: list::List(Voting, heap::Heap), maker: Maker } -> bool {
+        let mut path = join{ heap, parts = [root, "/", view{ text = follow.path }] }
+        defer list::free{ list = &path }
+        let size = fs::size{ &fs, path = view{ text = path } } iferr { return false }
+        if size < follow.read { follow.read = 0 }
+        let mut from = follow.read
+        let cut = size - from > TAIL_MOST
+        if cut { from = size - TAIL_MOST }
+        if size == from { return false }
+        let mut h = heap.*
+        let buf = std::alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, size - from) } iferr { return false }
+        defer free_bytes{ heap, bytes = buf }
+        let n = read_part{ &fs, path = view{ text = path }, from, into = buf } iferr { return false }
+        let text: []u8 = buf[..n]
+        // The last line may not be whole yet, and the first where some was left out isn't.
+        let mut end = n
+        while end > 0 and text[end - 1] != '\n' { end = end - 1 }
+        if end == 0 {
+            // A line longer than all that is read: what it names is not known.
+            if cut { follow.read = size }
+            return false
+        }
+        follow.read = from + @as(u64, end)
+        let mut at: usize = 0
+        if cut { while at < end and text[at] != '\n' { at = at + 1 } }
+
+        let mut voting: ?*mut Voting = null
+        for i in 0..votings.len { if view{ text = list::items{ list = votings }[i].id } == view{ text = follow.id } { voting = list::at{ list = votings, i } } }
+        if voting == null {
+            let mut own = Voting{ id = make_text{ heap, bytes = view{ text = follow.id } }, votes = list::new(Vote){ realloc = heap::alloc, heap } }
+            list::push{ list = &votings, item = own } iferr {
+                list::free{ list = &own.id }
+                return false
+            }
+            voting = list::at{ list = votings, i = votings.len - 1 }
+        }
+        let own = voting ifnull { return false }
+        let mut roots = make_roots{ board, heap }
+        defer free_roots{ &roots }
+        read_lines{ heap, text = text[at..end], maker, roots, votes = &own.votes }
+        return sync::with{ guarded = board, run = put_place{ id = view{ text = follow.id }, place = count_votes{ votes = own.votes }, _ } }
+    }
+
+    // The roots as they are, and plain.
+    struct Roots { whole: list::List(Text, heap::Heap), plain: list::List(Text, heap::Heap), windows: bool }
+
+    fn make_roots { board: sync::Guarded(Board), heap: *mut heap::Heap } -> Roots {
+        let mut roots = Roots{ whole = list::new(Text){ realloc = heap::alloc, heap }, plain = list::new(Text){ realloc = heap::alloc, heap }, windows = false }
+        sync::with{ guarded = board, run = copy_roots{ into = &roots, _ } }
+        return roots
+    }
+
+    fn copy_roots { mut value: Board, mut into: Roots } {
+        into.windows = value.windows
+        for r in list::items{ list = value.roots } { add_root{ roots = &into, heap = value.heap, root = view{ text = r } } }
+    }
+
+    fn add_root { mut roots: Roots, heap: *mut heap::Heap, root: []u8 } {
+        let mut whole = make_text{ heap, bytes = root }
+        let mut plain = make_text{ heap, bytes = "" }
+        write_plain{ text = root, windows = roots.windows, into = &plain }
+        list::reserve{ list = &roots.plain, extra = 1 } iferr {}
+        list::push{ list = &roots.whole, item = whole } iferr {
+            list::free{ list = &whole }
+            list::free{ list = &plain }
+            return
+        }
+        try! list::push{ list = &roots.plain, item = plain }
+    }
+
+    fn free_roots { mut roots: Roots } {
+        for all in [&roots.whole, &roots.plain] {
+            for r in list::items{ list = all.* } {
+                let mut own = r
+                list::free{ list = &own }
+            }
+            list::free{ list = all }
+        }
+    }
+
+    fn read_lines { heap: *mut heap::Heap, text: []u8, maker: Maker, roots: Roots, mut votes: list::List(Vote, heap::Heap) } {
+        let mut plain = make_text{ heap, bytes = "" }
+        defer list::free{ list = &plain }
+        let mut at: usize = 0
+        while at < text.len {
+            let mut end = at
+            while end < text.len and text[end] != '\n' { end = end + 1 }
+            let line = text[at..@min(end, at + LINE_MOST)]
+            at = end + 1
+            let weight = weigh_line{ line, maker }
+            if weight == 0 { continue }
+            // From the call on: a line begins with where the session was started, which says nothing of this.
+            let from = find{ text = line, part = if maker == Maker::claude { "\"input\":" } else { "\"payload\":" }, from = 0 } ifnull 0
+            let mut stop = line.len
+            if maker == Maker::claude { if let cwd = find{ text = line, part = "\"cwd\":\"", from } { stop = cwd } }
+            write_plain{ text = line[from..stop], windows = roots.windows, into = &plain }
+            if let i = find_root{ text = view{ text = plain }, roots = list::items{ list = roots.plain }, windows = roots.windows } { add_vote{ heap, &votes, root = view{ text = list::items{ list = roots.whole }[i] }, weight } }
+        }
+    }
+
+    fn put_place { mut value: Board, id: []u8, place: []u8 } -> bool {
+        for i in 0..value.known.works.len {
+            let w = list::at{ list = value.known.works, i }
+            if view{ text = w.id } != id { continue }
+            if view{ text = w.place } == place { return false }
+            set_text{ text = &w.place, bytes = place }
+            value.count = value.count + 1
+            return true
+        }
+        if place.len == 0 { return false }
+        add_work{ known = &value.known, heap = value.heap, id, place }
+        value.count = value.count + 1
+        return true
+    }
+}

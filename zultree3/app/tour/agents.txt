@@ -1,0 +1,77 @@
+# An agent is a program in a terminal that says how it is; this one is the fake shell, told what to say.
+frames 4
+key t ctrl shift
+await "terminal 1" "fake>"
+# Codex, with its task in its title.
+type "say=\e]0;Fix the tides | harbor\a\e]7501;state=working:app=codex:msg=RWRpdGluZyB0aWRlcy50eHQ=\a"
+key enter
+await "agent 256" "Working: Fix the tides, Editing tides.txt"
+frames 2
+expect "agent 256" selected
+shot {shot}-working.png
+# It finishes while another tab is in front, which the user is told of until it was looked at.
+type "sleep=2500"
+key enter
+type "say=\e]7501;state=done:app=codex:msg=VGlkZXMgYXJlIGZpeGVk\a"
+key enter
+key t ctrl shift
+await "terminal 2" "fake>"
+type "say=\e]0;Claude Code\a\e]7501;state=blocked:app=claude-code:kind=permission:msg=UnVuIHRlc3RzPw==\a"
+key enter
+await "agent 257" "Needs you: Claude Code, Run tests?"
+await "agent 256" "Finished: Fix the tides, Tides are fixed"
+frames 3
+text "status agents" "1 agent needs you"
+# In another repo a third, which goes under its own heading.
+click "repos/#2"
+frames 4
+key t ctrl shift
+await "terminal 3" "fake>"
+type "say=\e]7501;state=idle:app=claude-code\a"
+key enter
+await "agent 258" "Idle: Claude Code, Waiting for a prompt"
+frames 3
+shot {shot}.png
+# Only those that need the user.
+click "status agents"
+frames 4
+expect "agent 257"
+shot {shot}-only.png
+click "only needing"
+frames 4
+# A click goes to the terminal, and then it is no longer news.
+click "agent 256"
+frames 6
+expect "terminal 1" focused
+await "agent 256" "Idle: Fix the tides"
+# By the keys.
+click "agent 257"
+frames 4
+expect "terminal 2" focused
+# It no longer waits, and what takes its report back is no agent.
+type "say=\e]7501;state=clear\a"
+key enter
+frames 10
+click "agent 256"
+frames 6
+expect "terminal 1" focused
+# The row's menu.
+move 100 590
+frames 2
+down 1
+frames 1
+up 1
+frames 3
+shot {shot}-menu.png
+expect "agent menu/agent go" enabled
+click "agent menu/agent changes"
+frames 4
+text "status repo" harbor
+expect "staged"
+# A new one is typed into a shell of its own.
+click "new agent"
+frames 3
+expect "new agent menu/new codex"
+click "new agent menu/new claude"
+frames 4
+await "terminal 4" "claude"

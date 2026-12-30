@@ -3,6 +3,7 @@ frames 4
 key digit_1 alt
 frames 2
 key digit_2 alt
+key digit_6 alt
 frames 2
 key digit_3 alt
 frames 2

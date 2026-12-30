@@ -6,7 +6,7 @@ await "terminal 1" "fake>"
 frames 3
 # without Ctrl it selects
 hold
-move 501 76
+move 551 76
 frames 1
 shot {shot}-over.png
 down
@@ -21,14 +21,14 @@ up
 frames 3
 text "outside" "open https://example.com/a?b=1&c=%20d"
 shot {shot}.png
-move 541 76
+move 591 76
 frames 1
 down
 frames 1
 up
 frames 3
 await "outside" "/repos"
-move 597 76
+move 647 76
 frames 1
 down
 frames 1
@@ -36,17 +36,17 @@ up
 frames 3
 await "outside" "b.txt"
 # pressed on one and let go elsewhere: nothing
-move 501 76
+move 551 76
 frames 1
 down
 frames 1
-move 541 76
+move 591 76
 frames 1
 up
 frames 3
 await "outside" "b.txt"
 # one that would run goes to an editor
-move 637 76
+move 687 76
 frames 1
 down
 frames 1
@@ -55,7 +55,7 @@ frames 3
 await "outside" "run.bat"
 await "outside" "start "
 # one that isn't there, one of another sort, and plain text open nothing
-move 669 76
+move 719 76
 frames 1
 down
 frames 1
@@ -63,14 +63,14 @@ up
 frames 3
 await "outside" "run.bat"
 expect "failed"
-move 709 76
+move 759 76
 frames 1
 down
 frames 1
 up
 frames 3
 await "outside" "run.bat"
-move 773 76
+move 823 76
 frames 1
 down
 frames 1

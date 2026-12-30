@@ -18,6 +18,17 @@ namespace zultree3 {
         return into[..base.len + tail.len]
     }
 
+    // Where Claude Code or Codex keeps its own, into `into`: what `variable` names, else `tail` in the user's folder. Empty where
+    // that can't be told.
+    fn find_agent_folder { mut proc: Proc, variable: []u8, tail: []u8, into: []mut u8 } -> []u8 {
+        if let own = proc::env{ &proc, name = variable } { if own.len > 0 { return own } }
+        let home = proc::env{ &proc, name = if proc::os{ &proc } == std::Os::windows { "USERPROFILE" } else { "HOME" } } ifnull { return "" }
+        if home.len + tail.len > into.len { return "" }
+        slice::copy(u8){ dst = into[..home.len], src = home }
+        slice::copy(u8){ dst = into[home.len..home.len + tail.len], src = tail }
+        return into[..home.len + tail.len]
+    }
+
     // The user's `.ssh`, into `into`; empty where it can't be told.
     fn find_key_folder { mut proc: Proc, into: []mut u8 } -> []u8 {
         let home = proc::env{ &proc, name = if proc::os{ &proc } == std::Os::windows { "USERPROFILE" } else { "HOME" } } ifnull { return "" }

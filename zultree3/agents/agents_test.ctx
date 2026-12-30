@@ -1,0 +1,191 @@
+// The files of Claude Code and Codex, as they write them, in a folder of the test's own; never the user's.
+
+use std::{Clock, Fs, Mem, Test, Threads, fs, heap, list, sync, task, Proc, proc}
+
+namespace agents_tests {
+    const SECOND: u64 = 1000000000
+    const A: []u8 = "8316a77b-4bbc-4c73-9362-79a63d37fd49"
+    const B: []u8 = "01a2c7b9-7c83-7042-aab4-85e1dd2a0795"
+
+    #test
+    fn reads_a_session { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let heap = &h
+        let s = agents::read_session{ heap, text = "{\"pid\":46168,\"sessionId\":\"8316a77b-4bbc-4c73-9362-79a63d37fd49\",\"cwd\":\"G:\\\\Dev\",\"peerFeatures\":[1,{}],\"kind\":\"interactive\",\"name\":\"Create probe.txt file\",\"nameSource\":\"auto\",\"status\":\"waiting\",\"waitingFor\":\"permission prompt\"}" }
+        @require(&t, s != null)
+        @expect(&t, s.process == 46168 and s.state == agents::State::waiting and s.named)
+        @expect(&t, agents::view{ text = s.id } == A and agents::view{ text = s.name } == "Create probe.txt file" and agents::view{ text = s.wants } == "permission prompt")
+        // A made-up name, and a word of a later version.
+        let other = agents::read_session{ heap, text = "{\"pid\":1,\"sessionId\":\"8316a77b-4bbc-4c73-9362-79a63d37fd49\",\"kind\":\"interactive\",\"name\":\"desktop-clever-cook\",\"nameSource\":\"derived\",\"status\":\"dreaming\"}" }
+        @require(&t, other != null)
+        @expect(&t, not other.named and other.state == agents::State::unknown)
+        for bad in ["", "{", "[]", "{\"pid\":1}", "{\"pid\":1,\"sessionId\":\"8316a77b-4bbc\",\"kind\":\"background\"}", "{\"pid\":1,\"sessionId\":\"a; rm -rf ~\",\"kind\":\"interactive\"}"] {
+            @expect(&t, agents::read_session{ heap, text = bad } == null)
+        }
+    }
+
+    #test
+    fn weighs_what_was_done { mut t: Test } {
+        let edit = "{\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"x\",\"name\":\"Edit\",\"input\":{}}]}}"
+        @expect(&t, agents::weigh_line{ line = edit, maker = agents::Maker::claude } == 3)
+        @expect(&t, agents::weigh_line{ line = "{\"type\":\"tool_use\",\"id\":\"x\",\"name\":\"Bash\"", maker = agents::Maker::claude } == 1)
+        @expect(&t, agents::weigh_line{ line = "{\"type\":\"tool_use\",\"id\":\"x\",\"name\":\"Read\"", maker = agents::Maker::claude } == 0)
+        // Somebody who writes of it.
+        @expect(&t, agents::weigh_line{ line = "{\"text\":\"a \\\"type\\\":\\\"tool_use\\\" b\"}", maker = agents::Maker::claude } == 0)
+        @expect(&t, agents::weigh_line{ line = "{\"payload\":{\"type\":\"custom_tool_call\",\"input\":\"*** Begin Patch\"}}", maker = agents::Maker::codex } == 3)
+        @expect(&t, agents::weigh_line{ line = "{\"payload\":{\"type\":\"function_call_output\"}}", maker = agents::Maker::codex } == 0)
+    }
+
+    fn find_in { heap: *mut heap::Heap, text: []u8, windows: bool, roots: [][]u8 } -> []u8 {
+        let mut own = agents::Roots{ whole = list::new(agents::Text){ realloc = heap::alloc, heap }, plain = list::new(agents::Text){ realloc = heap::alloc, heap }, windows }
+        for r in roots { agents::add_root{ roots = &own, heap, root = r } }
+        let mut plain = agents::make_text{ heap, bytes = "" }
+        agents::write_plain{ text, windows, into = &plain }
+        let i = agents::find_root{ text = agents::view{ text = plain }, roots = list::items{ list = own.plain }, windows } ifnull { return "" }
+        return roots[i]
+    }
+
+    #test
+    fn finds_the_worktree_that_is_named { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let heap = &h
+        let roots = ["G:/Dev/zlang", "G:/Dev/zlang-z3", "G:/Dev/zlang/.claude/worktrees/x", "G:/Dev/C#/GitBench"]
+        for case in [
+            ["cd /g/Dev/zlang-z3 && ls", "G:/Dev/zlang-z3"],
+            ["{\"file_path\":\"G:\\\\Dev\\\\zlang-z3\\\\a.ctx\"}", "G:/Dev/zlang-z3"],
+            ["cd g:/dev/zlang; git log", "G:/Dev/zlang"],
+            ["cat G:/Dev/zlang/.claude/worktrees/x/a", "G:/Dev/zlang/.claude/worktrees/x"],
+            ["cp G:/Dev/zlang/a G:/Dev/zlang-z3/a; cd G:/Dev/zlang-z3", "G:/Dev/zlang-z3"],
+            ["ls G:/Dev/zlang-other", ""],
+            ["ls \"G:\\\\\\\\Dev\\\\\\\\C#\\\\\\\\GitBench\"", "G:/Dev/C#/GitBench"],
+            ["make test", ""],
+            ["", ""],
+        ] { @expect(&t, find_in{ heap, text = case[0], windows = true, roots = roots[..] } == case[1]) }
+        @expect(&t, find_in{ heap, text = "cd /home/a/B && ls", windows = false, roots = ["/home/a/b", "/home/a/B"] } == "/home/a/B")
+    }
+
+    #test
+    fn the_place_follows_the_work { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let heap = &h
+        let mut votes = list::new(agents::Vote){ realloc = heap::alloc, heap }
+        @expect(&t, agents::count_votes{ votes } == "")
+        for _ in 0..20 { agents::add_vote{ heap, &votes, root = "a", weight = 1 } }
+        agents::add_vote{ heap, &votes, root = "b", weight = 1 }
+        @expect(&t, agents::count_votes{ votes } == "a" and votes.len == agents::VOTES_MOST)
+        for _ in 0..3 { agents::add_vote{ heap, &votes, root = "b", weight = 3 } }
+        @expect(&t, agents::count_votes{ votes } == "b")
+    }
+
+    #test
+    fn tells_whose_file_it_is { mut t: Test } {
+        @expect(&t, agents::find_file_id{ path = "G--Dev-zlang/8316a77b-4bbc-4c73-9362-79a63d37fd49.jsonl" } == A)
+        @expect(&t, agents::find_file_id{ path = "G--Dev/8316a77b-4bbc-4c73-9362-79a63d37fd49/subagents/agent-a1.jsonl" } == A)
+        @expect(&t, agents::find_file_id{ path = "2026/12/30/rollout-2026-12-30T10-12-31-01a2c7b9-7c83-7042-aab4-85e1dd2a0795.jsonl" } == B)
+        for path in ["a.jsonl", "8316a77b-4bbc-4c73-9362-79a63d37fd49.json", "", ".jsonl"] { @expect(&t, agents::find_file_id{ path } == "") }
+    }
+
+    // ---- the watches
+
+    type Bell = sync::Guarded(u64)
+    fn ring { bell: Bell } { sync::with{ guarded = bell, run = count_ring{ _ } } }
+    fn count_ring { mut value: u64 } { value = value + 1 }
+    fn is_past { seen: u64, value: u64 } -> bool { return value > seen }
+    fn get_value { mut value: u64 } -> !u64 { return value }
+    fn await_ring { mut threads: Threads, bell: Bell, seen: u64 } -> !u64 { return try sync::when{ &threads, guarded = bell, ready = is_past{ seen, _ }, run = get_value{ _ } } }
+
+    error too_late
+    fn wait_until { mut threads: Threads, bell: Bell, mut a: agents::Agents, ready: &fn{ a: agents::Agents } -> bool } -> ! {
+        while true {
+            let seen = sync::get(u64){ guarded = bell }
+            _ = agents::take{ agents = &a }
+            if ready{ a } { return }
+            _ = task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = await_ring{ &threads, bell, seen, _ } } iferr { return too_late }
+        }
+    }
+
+    fn has_state { state: agents::State, a: agents::Agents } -> bool { return a.seen.sessions.len == 1 and list::items{ list = a.seen.sessions }[0].state == state }
+    fn has_none { a: agents::Agents } -> bool { return a.seen.sessions.len == 0 }
+    fn is_at { id: []u8, place: []u8, a: agents::Agents } -> bool { return agents::find_place{ agents = a, id } == place }
+    fn is_named { name: []u8, id: []u8, a: agents::Agents } -> bool { return agents::find_named{ agents = a, name } == id }
+
+    fn write { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, name: []u8, text: []u8 } -> ! {
+        let path = agents::join{ heap, parts = [dir, "/", name] }
+        _ = try fs::write_all{ &fs, path = agents::view{ text = path }, bytes = text }
+    }
+
+    // What the test itself made, by the names it has.
+    fn remove_tree { mut fs: Fs, heap: *mut heap::Heap, dir: []u8 } {
+        let mut h = heap.*
+        let entries = fs::list_entries{ &fs, heap = &h, realloc = heap::alloc, path = dir } iferr { return }
+        for e in entries {
+            let path = agents::join{ heap, parts = [dir, "/", e.name] }
+            if e.kind == fs::Kind::directory { remove_tree{ &fs, heap, dir = agents::view{ text = path } } } else { fs::remove{ &fs, path = agents::view{ text = path } } iferr {} }
+        }
+        fs::remove_dir{ &fs, path = dir } iferr {}
+    }
+
+    fn add_folder { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, name: []u8 } -> ![]u8 {
+        let path = agents::join{ heap, parts = [dir, "/", name] }
+        try fs::make_dir{ &fs, path = agents::view{ text = path } }
+        return agents::view{ text = path }
+    }
+
+    // A folder that has none of what is watched yet, as before the first session.
+    #test
+    fn follows_sessions_as_they_go { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let heap = &h
+        let temp: []u8 = proc::env{ &proc, name = if proc::os{ &proc } == std::Os::windows { "TEMP" } else { "TMPDIR" } } ifnull "/tmp"
+        let base_text = agents::join{ heap, parts = [temp, "/zultree3-agents-test"] }
+        let base = agents::view{ text = base_text }
+        remove_tree{ &fs, heap, dir = base }
+        try fs::make_dir{ &fs, path = base }
+        defer remove_tree{ &fs, heap, dir = base }
+        let claude = try add_folder{ &fs, heap, dir = base, name = "claude" }
+        let codex = try add_folder{ &fs, heap, dir = base, name = "codex" }
+        let bell = try sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ failures = task::Failures::keep, .. }
+        let mut a = try agents::make{ &threads, heap, windows = true }
+        defer agents::quit{ agents = &a, &threads, group = &crew }
+        agents::set_roots{ agents = a, roots = ["G:/Dev/a", "G:/Dev/a-two"] }
+        try agents::start{ &fs, &threads, &clock, agents = a, group = &crew, claude, codex, wake = ring{ bell, _ } }
+
+        let sessions = try add_folder{ &fs, heap, dir = claude, name = "sessions" }
+        try write{ &fs, heap, dir = sessions, name = "7.json", text = "{\"pid\":7,\"sessionId\":\"8316a77b-4bbc-4c73-9362-79a63d37fd49\",\"kind\":\"interactive\",\"status\":\"busy\"}" }
+        try wait_until{ &threads, bell, &a, ready = has_state{ state = agents::State::busy, _ } }
+        try write{ &fs, heap, dir = sessions, name = "7.json", text = "{\"pid\":7,\"sessionId\":\"8316a77b-4bbc-4c73-9362-79a63d37fd49\",\"kind\":\"interactive\",\"status\":\"waiting\"}" }
+        try wait_until{ &threads, bell, &a, ready = has_state{ state = agents::State::waiting, _ } }
+
+        // Where it works; the half of a line that comes last is read once it is whole.
+        let projects = try add_folder{ &fs, heap, dir = claude, name = "projects" }
+        let own = try add_folder{ &fs, heap, dir = projects, name = "G--Dev-a" }
+        let first = "{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"cd G:/Dev/a\"},\"cwd\":\"G:/Dev/a-two\"}\n"
+        let half = "{\"type\":\"tool_use\",\"name\":\"Edit\",\"input\":{\"file_path\":\"G:\\\\Dev\\\\a-two\\\\x\"}"
+        let name = "8316a77b-4bbc-4c73-9362-79a63d37fd49.jsonl"
+        // The folder may be older than the watch of what is in it: each write is a change that is seen in the end.
+        try write{ &fs, heap, dir = own, name, text = agents::view{ text = agents::join{ heap, parts = [first, first] } } }
+        try write_until{ &fs, &threads, heap, bell, &a, dir = own, name, text = agents::view{ text = agents::join{ heap, parts = [first, first, half] } }, id = A, place = "G:/Dev/a" }
+        try write_until{ &fs, &threads, heap, bell, &a, dir = own, name, text = agents::view{ text = agents::join{ heap, parts = [first, first, half, "}\n"] } }, id = A, place = "G:/Dev/a-two" }
+
+        try write{ &fs, heap, dir = codex, name = "session_index.jsonl", text = "{\"id\":\"01a2c7b9-7c83-7042-aab4-000000000000\",\"thread_name\":\"Reply hi\"}\nnot a line\n{\"id\":\"01a2c7b9-7c83-7042-aab4-85e1dd2a0795\",\"thread_name\":\"Reply hi\",\"updated_at\":\"x\"}\n" }
+        try wait_until{ &threads, bell, &a, ready = is_named{ name = "Reply hi", id = B, _ } }
+
+        let path = agents::join{ heap, parts = [sessions, "/7.json"] }
+        try fs::remove{ &fs, path = agents::view{ text = path } }
+        try wait_until{ &threads, bell, &a, ready = has_none{ _ } }
+        @expect(&t, agents::find_place{ agents = a, id = A } == "G:/Dev/a-two" and agents::find_named{ agents = a, name = "Reply" } == "")
+    }
+
+    // Writes it again where the first write was before the watch, which nobody can wait for.
+    fn write_until { mut fs: Fs, mut threads: Threads, heap: *mut heap::Heap, bell: Bell, mut a: agents::Agents, dir: []u8, name: []u8, text: []u8, id: []u8, place: []u8 } -> ! {
+        for _ in 0..20 {
+            let seen = sync::get(u64){ guarded = bell }
+            _ = agents::take{ agents = &a }
+            if is_at{ id, place, a } { return }
+            try write{ &fs, heap, dir, name, text }
+            _ = task::run_within{ cancel = &threads, nanoseconds = 2 * SECOND, run = await_ring{ &threads, bell, seen, _ } } iferr { continue }
+        }
+        return too_late
+    }
+}

@@ -1,0 +1,229 @@
+// What Claude Code and Codex leave on disk of their sessions, for what they don't say in their terminal. No UI, and
+// nothing here writes: these are their own files, of a form they don't promise, so what can't be read is as if it weren't there.
+//
+//   Claude Code   sessions/PID.json          a file a running session: its id, its name, whether it works or waits (sessions.ctx)
+//                 projects/*/ID.jsonl        what was said and done in each, a JSON value a line
+//   Codex         session_index.jsonl        the names given to its sessions
+//                 sessions/**/rollout-*-ID.jsonl     what was said and done
+//
+//   make, start, quit   the watches of those folders, a task each; the window is woken when something changed
+//   set_roots           the folders of the repos and worktrees there are, for `find_place`
+//   take                the window's own copy of what is known, if it is another
+//   find_place          the root that a session's work of late is in, which needn't be the one it was started in
+//   find_named          the Codex session of a name
+//
+// The folders are ~/.claude (or CLAUDE_CONFIG_DIR) and ~/.codex (or CODEX_HOME). One that isn't there when the app starts
+// is not watched: that program was never run.
+
+use std::{Clock, Fs, Threads, fs, heap, list, sync, task}
+
+namespace agents {
+    type Text = list::List(u8, heap::Heap)
+
+    // The heap is for any task at once, and there until `quit` returns, by which the tasks have ended.
+    type Shared = sync::Owned(*mut heap::Heap)
+
+    enum Maker: u8 { claude, codex }
+
+    // `unknown`: a word that no version known has.
+    enum State: u8 { unknown, idle, busy, waiting }
+
+    // A running Claude Code session with a window. `named`: its name says what it is about; else it is made up.
+    // `wants`: what it waits for, in its own words.
+    struct Session { id: Text, process: u32, name: Text, named: bool, state: State, wants: Text }
+
+    // Of any session whose file grew: the root its work was in of late, "" for none.
+    struct Work { id: Text, place: Text }
+
+    // A name a Codex session was given.
+    struct Named { id: Text, name: Text }
+
+    struct Known { sessions: list::List(Session, heap::Heap), works: list::List(Work, heap::Heap), named: list::List(Named, heap::Heap) }
+
+    // Between the tasks and the window.
+    struct Board { heap: *mut heap::Heap, known: Known, roots: list::List(Text, heap::Heap), windows: bool, count: u64 = 0 }
+
+    // `seen`: the window's.
+    struct Agents { heap: *mut heap::Heap, board: sync::Guarded(Board), seen: Known, count: u64 = 0 }
+
+    fn make_text { heap: *mut heap::Heap, bytes: []u8 } -> Text {
+        let mut text = list::new(u8){ realloc = heap::alloc, heap }
+        set_text{ &text, bytes }
+        return text
+    }
+
+    // Empty if there is no memory for it.
+    fn set_text { mut text: Text, bytes: []u8 } {
+        list::clear{ list = &text }
+        list::reserve{ list = &text, extra = bytes.len } iferr { return }
+        for c in bytes { try! list::push{ list = &text, item = c } }
+    }
+
+    fn view { text: Text } -> []u8 { return list::items{ list = text } }
+
+    fn make_known { heap: *mut heap::Heap } -> Known {
+        return Known{ sessions = list::new(Session){ realloc = heap::alloc, heap }, works = list::new(Work){ realloc = heap::alloc, heap }, named = list::new(Named){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_known { mut known: Known } {
+        clear_sessions{ &known }
+        clear_named{ &known }
+        for w in list::items{ list = known.works } {
+            let mut own = w
+            list::free{ list = &own.id }
+            list::free{ list = &own.place }
+        }
+        list::free{ list = &known.sessions }
+        list::free{ list = &known.works }
+        list::free{ list = &known.named }
+    }
+
+    fn free_session { session: Session } {
+        let mut own = session
+        list::free{ list = &own.id }
+        list::free{ list = &own.name }
+        list::free{ list = &own.wants }
+    }
+
+    fn clear_sessions { mut known: Known } {
+        for s in list::items{ list = known.sessions } { free_session{ session = s } }
+        list::clear{ list = &known.sessions }
+    }
+
+    fn clear_named { mut known: Known } {
+        for n in list::items{ list = known.named } {
+            let mut own = n
+            list::free{ list = &own.id }
+            list::free{ list = &own.name }
+        }
+        list::clear{ list = &known.named }
+    }
+
+    // ---- the window's side
+
+    // `heap` is used by the tasks too, until `quit` returns.
+    fn make { mut threads: Threads, heap: *mut heap::Heap, windows: bool } -> !Agents {
+        let board = try sync::make{ &threads, value = Board{ heap, known = make_known{ heap }, roots = list::new(Text){ realloc = heap::alloc, heap }, windows, .. } }
+        return Agents{ heap, board, seen = make_known{ heap }, .. }
+    }
+
+    // `claude` and `codex`: their folders, "" for one that isn't to be looked at.
+    fn start { mut fs: Fs, mut threads: Threads, mut clock: Clock, agents: Agents, mut group: task::Group, claude: []u8, codex: []u8, wake: &thread fn{} } -> ! {
+        let board = agents.board
+        let heap = sync::own{ value = agents.heap }
+        if claude.len > 0 {
+            try task::start_concurrent_in{ &threads, &group, run = watch_sessions{ &fs, board, heap, wake, dir = claude, _ } }
+            try task::start_concurrent_in{ &threads, &group, run = watch_work{ &fs, &threads, &clock, board, heap, wake, dir = claude, below = "projects", maker = Maker::claude, _ } }
+        }
+        if codex.len > 0 {
+            try task::start_concurrent_in{ &threads, &group, run = watch_names{ &fs, board, heap, wake, dir = codex, _ } }
+            try task::start_concurrent_in{ &threads, &group, run = watch_work{ &fs, &threads, &clock, board, heap, wake, dir = codex, below = "sessions", maker = Maker::codex, _ } }
+        }
+    }
+
+    // Ends the tasks, which are all that is in the group.
+    fn quit { mut agents: Agents, mut threads: Threads, mut group: task::Group } {
+        task::cancel_all{ &threads, &group }
+        task::wait_all{ &threads, &group } iferr {}
+        free_known{ known = &agents.seen }
+        sync::with{ guarded = agents.board, run = free_board{ _ } }
+        sync::free{ guarded = agents.board }
+    }
+
+    fn free_board { mut value: Board } {
+        free_known{ known = &value.known }
+        clear_roots{ &value }
+        list::free{ list = &value.roots }
+    }
+
+    fn clear_roots { mut value: Board } {
+        for r in list::items{ list = value.roots } {
+            let mut own = r
+            list::free{ list = &own }
+        }
+        list::clear{ list = &value.roots }
+    }
+
+    // Paths whole, `/` or `\`, without one at the end.
+    fn set_roots { agents: Agents, roots: [][]u8 } { sync::with{ guarded = agents.board, run = put_roots{ roots, _ } } }
+
+    fn put_roots { mut value: Board, roots: [][]u8 } {
+        clear_roots{ &value }
+        for r in roots {
+            let mut own = make_text{ heap = value.heap, bytes = r }
+            list::push{ list = &value.roots, item = own } iferr { list::free{ list = &own } }
+        }
+    }
+
+    // Whether `agents.seen` changed.
+    fn take { mut agents: Agents } -> bool {
+        let mut fresh = make_known{ heap = agents.heap }
+        let count = sync::with{ guarded = agents.board, run = copy_board{ seen = agents.count, into = &fresh, _ } }
+        if count == agents.count {
+            free_known{ known = &fresh }
+            return false
+        }
+        free_known{ known = &agents.seen }
+        agents.seen = fresh
+        agents.count = count
+        return true
+    }
+
+    fn copy_board { mut value: Board, seen: u64, mut into: Known } -> u64 {
+        if value.count == seen { return seen }
+        let heap = value.heap
+        for s in list::items{ list = value.known.sessions } {
+            let own = Session{ id = make_text{ heap, bytes = view{ text = s.id } }, process = s.process, name = make_text{ heap, bytes = view{ text = s.name } }, named = s.named, state = s.state, wants = make_text{ heap, bytes = view{ text = s.wants } } }
+            list::push{ list = &into.sessions, item = own } iferr { free_session{ session = own } }
+        }
+        for w in list::items{ list = value.known.works } { add_work{ known = &into, heap, id = view{ text = w.id }, place = view{ text = w.place } } }
+        for n in list::items{ list = value.known.named } { add_named{ known = &into, heap, id = view{ text = n.id }, name = view{ text = n.name } } }
+        return value.count
+    }
+
+    fn add_work { mut known: Known, heap: *mut heap::Heap, id: []u8, place: []u8 } {
+        let mut own = Work{ id = make_text{ heap, bytes = id }, place = make_text{ heap, bytes = place } }
+        list::push{ list = &known.works, item = own } iferr {
+            list::free{ list = &own.id }
+            list::free{ list = &own.place }
+        }
+    }
+
+    fn add_named { mut known: Known, heap: *mut heap::Heap, id: []u8, name: []u8 } {
+        let mut own = Named{ id = make_text{ heap, bytes = id }, name = make_text{ heap, bytes = name } }
+        list::push{ list = &known.named, item = own } iferr {
+            list::free{ list = &own.id }
+            list::free{ list = &own.name }
+        }
+    }
+
+    fn find_place { agents: Agents, id: []u8 } -> []u8 {
+        for w in list::items{ list = agents.seen.works } { if view{ text = w.id } == id { return view{ text = w.place } } }
+        return ""
+    }
+
+    // The one named last of those of the name; "" for none.
+    fn find_named { agents: Agents, name: []u8 } -> []u8 {
+        let all = list::items{ list = agents.seen.named }
+        for k in 0..all.len {
+            let n = all[all.len - 1 - k]
+            if view{ text = n.name } == name { return view{ text = n.id } }
+        }
+        return ""
+    }
+
+    // Whether it may be given to a shell as a word: a session's id is hex digits and dashes, and nothing else is one.
+    fn is_id { text: []u8 } -> bool {
+        if text.len < 8 or text.len > 64 { return false }
+        for c in text { if not ((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F') or c == '-') { return false } }
+        return text[0] != '-'
+    }
+
+    fn join { heap: *mut heap::Heap, parts: [][]u8 } -> Text {
+        let mut out = make_text{ heap, bytes = "" }
+        for p in parts { for c in p { list::push{ list = &out, item = c } iferr {} } }
+        return out
+    }
+
+    fn is_folder { mut fs: Fs, path: []u8 } -> bool { return (fs::get_kind{ &fs, path } iferr { return false }) != fs::Kind::file }
+}

@@ -1,6 +1,6 @@
 // The dock's tabs, and the rules for them. No window: tabs_test.ctx tests it without one.
 //
-//   PANELS                five tabs that are always there; closed, one only hides
+//   PANELS                six tabs that are always there; closed, one only hides
 //   Tabs, Opened, Shown   the layout, and the tabs the user opened: each names a repo and what it
 //                         shows, and stays on that
 //   make_default_layout   PLAN.md's picture
@@ -19,7 +19,7 @@
 //
 // Layouts written before had two more panels, of the commit picked and of a file's diff (tabs 5 and 6), and files'
 // diffs in tabs of their own: read_tabs leaves those out, and nothing else moves. In one written before there was a Files
-// panel that is behind Branches.
+// panel that is behind Branches, and in one before there was an Agents panel that is under Repos.
 
 use std::{arena, heap, json, list}
 
@@ -30,12 +30,13 @@ namespace zultree3 {
     const TAB_CHANGES: u64 = 4
     // Not 5 or 6, which old layouts have.
     const TAB_FILES: u64 = 7
-    const PANELS: [5]u64 = [TAB_REPOS, TAB_BRANCHES, TAB_HISTORY, TAB_CHANGES, TAB_FILES]
+    const TAB_AGENTS: u64 = 8
+    const PANELS: [6]u64 = [TAB_REPOS, TAB_BRANCHES, TAB_HISTORY, TAB_CHANGES, TAB_FILES, TAB_AGENTS]
     // The first opened tab. Their numbers go up, and one is never used again.
     const TAB_OPENED: u64 = 256
 
     // Widths of the default layout, in logical units; the middle takes the rest.
-    const REPOS_WIDTH: f32 = 210.0
+    const REPOS_WIDTH: f32 = 260.0
     const BRANCHES_WIDTH: f32 = 258.0
     const SIDE_WIDTH: f32 = 430.0
 
@@ -103,12 +104,14 @@ namespace zultree3 {
         if tab == TAB_BRANCHES { return ui::lucide::git_branch }
         if tab == TAB_HISTORY { return ui::lucide::scroll_text }
         if tab == TAB_FILES { return ui::lucide::folder_tree }
+        if tab == TAB_AGENTS { return ui::lucide::bot }
         return ui::lucide::file_pen_line
     }
 
     // ---- the default layout
 
-    //   Repos | Branches, Files | History, Changes
+    //   Repos  | Branches, Files | History, Changes
+    //   Agents |                 |
     fn make_default_layout {} -> ui::DockLayout {
         let mut layout = ui::make_dock_layout{}
         _ = ui::add_dock_tab{ &layout, tab = TAB_HISTORY, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 0.0 } }
@@ -118,6 +121,7 @@ namespace zultree3 {
         put_beside{ &layout, tab = TAB_FILES, with = TAB_BRANCHES }
         _ = ui::show_dock_tab{ &layout, tab = TAB_BRANCHES }
         _ = ui::add_dock_tab{ &layout, tab = TAB_REPOS, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = REPOS_WIDTH } }
+        _ = put_agents_under{ &layout }
         return layout
     }
 
@@ -344,6 +348,7 @@ namespace zultree3 {
         for p in PANELS {
             if ui::find_dock_tab_at{ layout, tab = p } != null { continue }
             if p == TAB_FILES and put_files_behind{ &layout } { continue }
+            if p == TAB_AGENTS and put_agents_under{ &layout } { continue }
             if not ui::add_dock_tab{ &layout, tab = p, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::right, size = REPOS_WIDTH } } { return tabs }
         }
         if ui::find_dock_fault{ layout } != ui::DockFault::none { return tabs }
@@ -362,6 +367,12 @@ namespace zultree3 {
         }
         if not ui::add_dock_tab{ &layout, tab = TAB_FILES, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = BRANCHES_WIDTH } } { return false }
         return ui::hide_dock_tab{ &layout, tab = TAB_FILES }
+    }
+
+    // Under Repos, or, where that is closed, at the left edge.
+    fn put_agents_under { mut layout: ui::DockLayout } -> bool {
+        if let group = ui::find_dock_group{ layout, tab = TAB_REPOS } { return ui::add_dock_tab{ &layout, tab = TAB_AGENTS, to = ui::DockPlace::beside{ group, side = ui::DockSide::bottom } } }
+        return ui::add_dock_tab{ &layout, tab = TAB_AGENTS, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = REPOS_WIDTH } }
     }
 
     fn is_known { tabs: *Tabs, tab: u64 } -> bool { return is_panel{ tab } or find_opened{ tabs = tabs.*, tab } != null }

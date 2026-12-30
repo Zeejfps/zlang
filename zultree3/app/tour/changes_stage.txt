@@ -15,7 +15,7 @@ frames 1
 value "a.txt/check" 0.5
 frames 5
 # The new line 20 alone, picked by its number.
-move 800 448
+move 850 448
 frames 1
 down
 frames 1

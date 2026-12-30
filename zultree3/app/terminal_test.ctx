@@ -36,7 +36,7 @@ namespace zultree3_tests {
         let mut store = try store::load{ &fs, &mem, heap, dir = "no/such/folder", ungrouped = zultree3_tests::name_first{ _ } }
         for name in ["a", "b"] { _ = try store::add_repo{ &store, name, path = name, group = 0, under = 0, windows = false } }
         let work = try work::make{ &proc, &threads, heap, options = work::Options{ .. } }
-        return zultree3::make_app{ heap, store, work, terminals = try zultree3::make_terminals{ &threads, heap }, windows = false, lang = l10n::pick_tag{ tag = "en" } }
+        return zultree3::make_app{ heap, store, work, terminals = try zultree3::make_terminals{ &threads, heap }, known = try agents::make{ &threads, heap, windows = false }, windows = false, lang = l10n::pick_tag{ tag = "en" } }
     }
 
     fn get_tab { app: zultree3::App, at: usize } -> u64 { return list::items{ list = app.terminals.all }[at].tab }

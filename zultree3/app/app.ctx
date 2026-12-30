@@ -37,6 +37,7 @@
 //   hold.ctx          the answer before, while the next is read    dates.ctx, measures.ctx
 //   terminals.ctx     the terminals: opening, following and closing them; terminal_view.ctx a terminal's tab,
 //                     over term/view; terminal_dialogs.ctx what is asked of them
+//   agents.ctx        the agents in the terminals, over ../agents; agents_panel.ctx the Agents tab
 //   status_bar.ctx, notices.ctx, welcome.ctx, theme.ctx, keys.ctx
 
 use std::{Fs, fs, heap, list}
@@ -67,6 +68,7 @@ namespace zultree3 {
         sweep: Sweep,
         views: Views,
         terminals: Terminals,
+        agents: AgentsPanel,            // agents.ctx
         keys: [COMMAND_COUNT]ui::Shortcut,
         wish: Wish = Wish{ .. },
         wish_text: git::Text,
@@ -83,12 +85,13 @@ namespace zultree3 {
         mark: ui_pic::Picture = ui_pic::Picture{ .. },             // the icon in it
     }
 
-    fn make_app { heap: *mut heap::Heap, store: store::Store, work: work::Work, terminals: Terminals, windows: bool, lang: l10n::Lang } -> App {
+    fn make_app { heap: *mut heap::Heap, store: store::Store, work: work::Work, terminals: Terminals, known: agents::Agents, windows: bool, lang: l10n::Lang } -> App {
         let mut app = App{
-            heap, store, work, terminals, tabs = make_tabs{ heap }, repos = make_repos_panel{ heap }, notices = make_notices{ heap }, dialog = make_dialog{ heap }, under = make_dialog{ heap }, leaving = git::make_text{ heap }, details = make_details{ heap }, views = make_views{ heap }, icons = make_icons{ heap }, sweep = make_sweep{ heap },
+            heap, store, work, terminals, agents = make_agents_panel{ heap, known }, tabs = make_tabs{ heap }, repos = make_repos_panel{ heap }, notices = make_notices{ heap }, dialog = make_dialog{ heap }, under = make_dialog{ heap }, leaving = git::make_text{ heap }, details = make_details{ heap }, views = make_views{ heap }, icons = make_icons{ heap }, sweep = make_sweep{ heap },
             keys = [ui::Shortcut{ .. }; COMMAND_COUNT], wish_text = git::make_text{ heap }, outside = Outside{ said = git::make_text{ heap }, .. }, dropped = git::make_text{ heap }, windows, lang, ..
         }
         read_shortcuts{ store = app.store, into = app.keys[..] }
+        read_lefts{ &app }
         return app
     }
 
@@ -301,6 +304,7 @@ namespace zultree3 {
                 continue
             }
             close_tabs_of{ tabs = &app.tabs, repo = id }
+            drop_lefts_of{ &app, repo = id }
             work::unlist_repo{ work = &app.work, repo = id }
         }
         if active != 0 and app.store.active == 0 { pick_repo{ &app, repo = next } }
@@ -407,13 +411,15 @@ namespace zultree3 {
                         ui::keep_dock_tab_hidden{ &dock }
                     } else {
                         let label = name_opened{ &ui, app, tab = id }
-                        ui::set_dock_tab{ &ui, &dock, label, dot = null, closable = true }
+                        let dot = get_tab_dot{ theme = ui.theme, app, tab = id }
+                        ui::set_dock_tab{ &ui, &dock, label, dot, closable = true }
                         let tip = write_opened_tip{ &ui, app, tab = id }
                         ui::set_dock_tab_tip{ &ui, &dock, tip }
                         if let o = find_opened{ tabs = app.tabs, tab = id } { if o.passing { ui::set_dock_tab_italic{ &dock } } }
                         if let t = find_terminal{ app, tab = id } { add_terminal_items{ &ui, &app, &dock, t } }
                     }
-                    ui::set_dock_tab_icon{ &dock, icon = get_tab_icon{ tabs = app.tabs, tab = id } }
+                    ui::set_dock_tab_icon{ &dock, icon = get_shown_icon{ app, tab = id } }
+                    if is_working{ app, tab = id } { ui::set_dock_tab_busy{ &dock } }
                 }
                 panel{ id } => {
                     if id == TAB_REPOS {
@@ -426,6 +432,8 @@ namespace zultree3 {
                         show_changes{ &ui, &app }
                     } else if id == TAB_FILES {
                         show_disk{ &ui, &app }
+                    } else if id == TAB_AGENTS {
+                        show_agents{ &ui, &app }
                     } else {
                         show_opened{ &ui, &app, tab = id, seat = Seat{ strip = ui::make_dock_id{ dock, part = "strip", node = dock.group }, keyed = dock.focused == dock.group } }
                     }

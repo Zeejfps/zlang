@@ -66,6 +66,7 @@ shot {shot}-moved.png
 # Narrow, the commit goes under the table.
 key digit_1 alt
 key digit_2 alt
+key digit_6 alt
 resize 560 800
 frames 4
 shot {shot}-narrow.png

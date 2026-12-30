@@ -3,11 +3,11 @@ frames 4
 key t ctrl shift
 await "terminal 1" "echoing"
 hold
-move 493 76
+move 543 76
 frames 2
 down
 frames 1
-move 509 76
+move 559 76
 frames 1
 up
 frames 1
@@ -18,10 +18,10 @@ frames 1
 wheel 1
 await "terminal 1" "\e[<0;1;1M\e[<32;3;1M\e[<0;3;1m\e[<2;3;1M\e[<2;3;1m\e[<64;3;1M\e[<64;3;1M\e[<64;3;1M"
 hold shift
-move 493 76
+move 543 76
 down
 frames 1
-move 533 76
+move 583 76
 frames 1
 up
 frames 1

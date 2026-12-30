@@ -118,7 +118,7 @@ expect "file.new"
 key escape
 frames 2
 # A new group, from the menu of the room below the rows, its name typed at once.
-move 80 700
+move 80 400
 frames 1
 down 1
 up 1
@@ -131,7 +131,7 @@ frames 1
 key enter
 frames 3
 # Every group folded, and unfolded.
-move 80 700
+move 80 400
 frames 1
 down 1
 up 1

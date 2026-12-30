@@ -25,7 +25,21 @@ namespace zultree3 {
         show_identity{ &ui, &app }
         ui::add_spacer{ &ui }
         show_running{ &ui, &app }
+        show_needing{ &ui, &app }
         ui::end{ &ui, scope = bar }
+    }
+
+    // How many agents wait for the user; a click shows those.
+    fn show_needing { mut ui: ui::Ui, mut app: App } {
+        let count = count_needing{ app }
+        if count == 0 { return }
+        let lang = ui.lang
+        ui::write_fmt{ &ui, text = tr::agent_count_needing{ lang, count, _ } }
+        let text = ui::take_text{ &ui }
+        if not add_part_button{ &ui, name = "status agents", icon = ui::lucide::diamond, text, tip = tr::agent_only_needing{ lang }, color = ui.theme.warning } { return }
+        app.agents.only = true
+        show_panel{ tabs = &app.tabs, tab = TAB_AGENTS }
+        note_change{ &app }
     }
 
     // An icon and a word, cut where there is no room for it.

@@ -1,0 +1,43 @@
+# The Agents panel
+
+Claude Code and Codex run in terminals. This panel lists them all: which works on what, in which worktree, and which needs you.
+
+## What it does
+
+- Every agent is a row under its repo and worktree: its state, its task, how long it has been so, and a line on what it does or asks.
+- **Where it works** counts, not where it was started. One started in `main` that edits another worktree is listed under that one.
+- A click goes to its terminal, wherever that is in the dock. Rows stay in their place.
+- The same mark is on the terminal's tab and at the end of the repo's row. The status bar says how many need you.
+- While no window of the app is in use, an agent that comes to need you is a notification of the system. A click goes to it.
+- **New agent** opens a terminal and types `claude` or `codex` in it. One started by hand is listed all the same.
+- An agent that ran when the app was closed is listed as not running. A click resumes its session.
+
+| State | |
+|---|---|
+| Needs you | it asks for permission, or has a question |
+| Working | |
+| Finished | done, and you haven't looked at its tab since |
+| Failed | it says it couldn't go on |
+| Idle | waits for a prompt |
+| Not running | from before the app was closed |
+
+## Where it is known from
+
+No setting of Claude Code or Codex is changed, and no hook is installed.
+
+| What | From |
+|---|---|
+| state, and the line | the program itself, in its terminal: the Program Status Protocol, OSC 7501 (`term/session/core/status.ctx`) |
+| Claude Code's state, name and id | `~/.claude/sessions/PID.json`; the terminal is the one that process is on (`pty::has_process`) |
+| Codex's name | its title; its id by that name in `~/.codex/session_index.jsonl` |
+| where it works | the paths in what it did last, in its session's file (`agents/places.ctx`) |
+
+The files are the programs' own and may change with any version. Then a row has less, and nothing else breaks: without them the state is still the
+program's own word.
+
+## Known
+
+- Claude Code asks whether the terminal knows the protocol, and on Windows ConPTY makes the answer late about half the time. The row then has
+  the state, and our words in place of its own.
+- Where an agent works is known from its first command or edit that has a whole path in it.
+- Two Codex sessions of the same name: the one named last is the one resumed.

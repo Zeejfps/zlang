@@ -260,6 +260,7 @@ namespace zultree3 {
             inside{ inside, place } => {
                 _ = add_branching{ &ui, left = REPO_INDENT, depth = place.depth, continues = place.continues, last = place.last, fold = Fold::none }
                 show_inside_row{ &ui, inside }
+                if let t = find_marked_agent{ app, path = inside.path, repo = 0, folded = false } { if add_agent_mark{ &ui, t } { to_shell = t.tab } }
             }
         }
         if row is repo{ id } { if id == app.store.active { mark_active{ &ui, height = list.row } } }
@@ -346,23 +347,35 @@ namespace zultree3 {
         // For scripts, which know a row by its place.
         ui::describe_text{ &ui, id, role = ui::Role::label, label = "name", value = 0.0, flags = if active { ui::NODE_SELECTED } else { 0 }, text = facts.repo.name }
         add_mark{ &ui, mark = find_mark{ app, facts } }
+        // An agent's mark goes before that of a shell.
+        if let t = find_marked_agent{ app, path = facts.repo.path, repo, folded } { return if add_agent_mark{ &ui, t } { t.tab } else { null } }
         let tab = find_shell{ app, repo, folded } ifnull { return null }
-        return if add_shell_button{ &ui } { tab } else { null }
+        return if add_shell_button{ &ui, look = AgentLook{ icon = ui::lucide::square_terminal, color = t.text_muted, .. }, tip = tr::repo_has_shell{ lang = ui.lang } } { tab } else { null }
     }
 
     // At the row's end: a shell runs in the repo, and a click goes to its terminal. Whether it was clicked, which
     // isn't the row's then.
-    fn add_shell_button { mut ui: ui::Ui } -> bool {
+    fn add_shell_button { mut ui: ui::Ui, look: AgentLook, tip: []u8 } -> bool {
         let t = ui.theme
         let id = ui::make_id{ ui, name = "shell" }
         let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
         let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 20.0 }, height = ui::GROW, align_x = ui::Align::center, align_y = ui::Align::center, .. } }
-        ui::add_icon{ &ui, icon = ui::lucide::square_terminal, size = t.font_size, color = if it.hovered { t.text } else { t.text_muted } }
+        let mut own = look
+        if it.hovered { own.color = t.text }
+        add_look{ &ui, look = own, size = t.font_size }
         ui::end{ &ui, scope = el }
-        let tip = tr::repo_has_shell{ lang = ui.lang }
         ui::describe_text{ &ui, id, role = ui::Role::button, label = "shell", value = 0.0, flags = 0, text = tip }
         ui::add_tooltip{ &ui, anchor = id, text = tip }
         return it.clicked
+    }
+
+    // How an agent in the repo is, in place of the terminal's icon.
+    fn add_agent_mark { mut ui: ui::Ui, t: *Terminal } -> bool {
+        let a = t.agent ifnull { return false }
+        let look = get_agent_look{ theme = ui.theme, state = a.state }
+        ui::write_fmt{ &ui, text = @fmt("{}: {}", get_agent_name{ t }, get_state_words{ lang = ui.lang, state = a.state }) }
+        let tip = ui::take_text{ &ui }
+        return add_shell_button{ &ui, look, tip }
     }
 
     enum RepoMark: u8 { none, failed, busy }

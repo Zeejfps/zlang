@@ -5,7 +5,7 @@ await "terminal 1" "fake>"
 type "say=\e[1;34mfloating\e[0m\x2e\n"
 key enter
 await "terminal 1" "floating."
-move 750 47
+move 800 47
 down 1
 frames 1
 up 1

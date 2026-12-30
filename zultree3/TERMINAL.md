@@ -29,10 +29,11 @@ As GitBench's terminal, with every terminal a tab of the dock.
   the folder goes.
 - Open in Terminal on a file or a repo opens it here. The system's own terminal stays in the
   Repository menu.
-- Terminals aren't started again when the app is; their tabs go with it.
+- Terminals aren't started again when the app is; their tabs go with it. An agent that ran in one can be gone on with.
 
 Not part of this: splitting inside a tab (the dock does it), profiles for several shells, sending
-text to a terminal from elsewhere in the app, and anything about agents.
+text to a terminal from elsewhere in the app but for starting an agent. The agents in the terminals are listed by a panel of their own
+([AGENTS_PANEL.md](AGENTS_PANEL.md)).
 
 ## How it is made
 
