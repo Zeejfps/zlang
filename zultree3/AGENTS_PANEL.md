@@ -4,6 +4,7 @@ Claude Code and Codex run in terminals. This panel lists them all: which works o
 
 ## What it does
 
+- Repos and their checkouts look and are named as in Repos (`app/checkouts.ctx`).
 - Every agent is a row under its repo and worktree: its state, its task, how long it has been so, and a line on what it does or asks.
 - **Where it works** counts, not where it was started. One started in `main` that edits another worktree is listed under that one.
 - A click goes to its terminal, wherever that is in the dock, and makes the worktree it works in the active repo, so that Changes,

@@ -142,7 +142,7 @@ namespace zultree3 {
     fn write_elsewhere { mut ui: ui::Ui, app: App, t: *Terminal } -> []u8 {
         let lang = ui.lang
         let start = find_tree{ app, repo = t.repo, path = list::items{ list = t.folder } } ifnull { return "" }
-        let place = write_tree_name{ &ui, app, tree = start }
+        let place = write_checkout{ &ui, app, repo = start.repo, path = start.path }.name
         ui::write_fmt{ &ui, text = tr::agent_elsewhere{ lang, place, _ } }
         return ui::take_text{ &ui }
     }
@@ -175,15 +175,6 @@ namespace zultree3 {
 
     fn get_blocked_words { lang: l10n::Lang, blocked: term::Blocked } -> []u8 {
         return match blocked { permission => tr::agent_asks_permission{ lang }, question => tr::agent_asks_question{ lang }, sign_in => tr::agent_asks_sign_in{ lang }, other => tr::agent_needs{ lang } }
-    }
-
-    // A repo's own folder goes by its branch, and one in it by its name in the list or its folder's.
-    fn write_tree_name { mut ui: ui::Ui, app: App, tree: Tree } -> []u8 {
-        if tree.order == 0 { if let f = get_facts{ app, repo = tree.repo } { if f.known {
-            let head = get_head_words{ &ui, facts = f }
-            if head.len > 0 { return head }
-        } } }
-        return if tree.repo != 0 { get_repo_name{ app, repo = tree.repo } } else { get_folder_name{ path = tree.path } }
     }
 
     fn show_agents { mut ui: ui::Ui, mut app: App } {
@@ -235,9 +226,8 @@ namespace zultree3 {
                 }
                 tree{ tree } => {
                     let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 12.0, right = 10.0, top = 4.0, bottom = 2.0 }, gap = 5.0, align_y = ui::Align::center, .. } }
-                    ui::add_icon{ &ui, icon = ui::lucide::git_branch, size = get_small{ theme = t }, color = t.text_muted }
-                    let name = write_tree_name{ &ui, app, tree }
-                    ui::add_text{ &ui, text = name, style = ui::TextStyle{ size = get_small{ theme = t }, color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+                    ui::add_icon{ &ui, icon = get_checkout_icon{ app, repo = tree.repo, path = tree.path }, size = get_small{ theme = t }, color = t.text_muted }
+                    add_checkout_name{ &ui, own = write_checkout{ &ui, app, repo = tree.repo, path = tree.path }, ink = t.text_muted, muted = t.text_disabled, size = get_small{ theme = t } }
                     ui::end{ &ui, scope = head }
                 }
                 agent{ t = own, tree } => { show_agent_row{ &ui, &app, index = i, row, own, tree, &ask } }

@@ -164,17 +164,17 @@ namespace zultree3_tests {
         let all = list::items{ list = app.terminals.all }
         let one = all[0].tab
         let two = all[1].tab
-        for folded in [false, true] {
+        for within in [zultree3::Within::none, zultree3::Within::modules, zultree3::Within::all] {
             // The newer one is in front.
-            @expect(&t, zultree3::find_shell{ app, repo = below, folded } == one and zultree3::find_shell{ app, repo = other, folded } == null)
-            @expect(&t, zultree3::find_shell{ app, repo = top, folded } == (if folded { one } else { null }))
+            @expect(&t, zultree3::find_shell{ app, repo = below, within } == one and zultree3::find_shell{ app, repo = other, within } == null)
+            @expect(&t, zultree3::find_shell{ app, repo = top, within } == (if within == zultree3::Within::all { one } else { null }))
         }
         _ = ui::show_dock_tab{ layout = &app.tabs.layout, tab = one }
-        @expect(&t, zultree3::find_shell{ app, repo = below, folded = false } == two)
+        @expect(&t, zultree3::find_shell{ app, repo = below, within = zultree3::Within::none } == two)
         all[1].state = term::State::exited{ code = 0 }
-        @expect(&t, zultree3::find_shell{ app, repo = below, folded = false } == one)
+        @expect(&t, zultree3::find_shell{ app, repo = below, within = zultree3::Within::none } == one)
         all[0].state = term::State::exited{ code = 0 }
-        for folded in [false, true] { @expect(&t, zultree3::find_shell{ app, repo = below, folded } == null and zultree3::find_shell{ app, repo = top, folded } == null) }
+        for within in [zultree3::Within::none, zultree3::Within::modules, zultree3::Within::all] { @expect(&t, zultree3::find_shell{ app, repo = below, within } == null and zultree3::find_shell{ app, repo = top, within } == null) }
     }
 
     // The next run has no trace of them.

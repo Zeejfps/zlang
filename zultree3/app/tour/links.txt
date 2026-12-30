@@ -56,7 +56,7 @@ frames 3
 key right_bracket ctrl
 frames 3
 # Another repo has its own commit, and this one its own when one comes back.
-click "repos/#6"
+click "repos/#9"
 frames 4
 expect "commits/#0" selected
 click "commits/#4/Commit"
@@ -64,7 +64,7 @@ frames 3
 click "repos/#1"
 frames 3
 expect "commits/#3" selected
-click "repos/#6"
+click "repos/#9"
 frames 3
 expect "commits/#4" selected
 # The filter finds by message, author and hash; without it the commit is there again.

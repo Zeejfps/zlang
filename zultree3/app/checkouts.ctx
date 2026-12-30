@@ -1,0 +1,90 @@
+// A repo's checkouts: the folder it was added by, its worktrees, and the submodules in either. Repos, Agents and the New agent
+// dialog call them by the same names, from here.
+//
+//   write_checkout       what one is called, and what is said beside it
+//   get_checkout_icon
+//   is_held              whether a folder is one of those folded away in a repo's row
+
+use std::{ascii, list}
+
+namespace zultree3 {
+    // `more` is said beside the name, muted; empty where it would add nothing.
+    struct CheckoutName { name: []u8, more: []u8 = "" }
+
+    // By its branch, and beside it its folder where that says something else. One the user gave a name has that, and beside it its
+    // branch. A submodule goes by its folder. `repo`: its number in the list, 0 for one that wasn't opened.
+    fn write_checkout { mut ui: ui::Ui, app: App, repo: u64, path: []u8 } -> CheckoutName {
+        let folder = get_folder_name{ path }
+        let own = store::find_repo{ store = app.store, repo }
+        let given = if let r = own { r.name } else { folder }
+        let inside = find_inside_at{ app, path }
+        if let x = inside { if x.submodule { return CheckoutName{ name = given, .. } } }
+        let mut head: []u8 = ""
+        if own != null { if let f = get_facts{ app, repo } { if f.known { head = get_head_words{ &ui, facts = f } } } }
+        if head.len == 0 { if let x = inside { head = if x.branch.len > 0 { x.branch } else if let oid = x.commit { write_head_at{ &ui, commit = oid } } else { "" } } }
+        if head.len == 0 { return CheckoutName{ name = given, .. } }
+        // The name of a repo itself is its heading's.
+        if let r = own { if r.under == 0 { return CheckoutName{ name = head, .. } } }
+        if given != folder { return CheckoutName{ name = given, more = head } }
+        return CheckoutName{ name = head, more = if is_named_after{ folder, branch = head } { "" } else { folder } }
+    }
+
+    // Whether the folder's name is the branch's, or ends in it: `harbor-feature-tides` for `feature/tides`.
+    fn is_named_after { folder: []u8, branch: []u8 } -> bool {
+        if branch.len == 0 or folder.len < branch.len { return false }
+        let from = folder.len - branch.len
+        for c at i in branch {
+            let own = folder[from + i]
+            if ascii::to_lower{ c = own } != ascii::to_lower{ c } and not (c == '/' and (own == '-' or own == '_')) { return false }
+        }
+        return from == 0 or folder[from - 1] == '-' or folder[from - 1] == '_' or folder[from - 1] == '.'
+    }
+
+    fn find_inside_at { app: App, path: []u8 } -> ?Inside {
+        for x in list::items{ list = app.repos.insides } { if git::is_same_path{ a = x.path, b = path, windows = app.windows } { return x } }
+        return null
+    }
+
+    // The main one, which the others are of and which can't be removed as they can, has a house.
+    fn get_checkout_icon { app: App, repo: u64, path: []u8 } -> ui::Icon {
+        if let x = find_inside_at{ app, path } { return if x.submodule { ui::lucide::package } else { ui::lucide::git_branch } }
+        let r = store::find_repo{ store = app.store, repo } ifnull { return ui::lucide::folder }
+        if r.under != 0 { return ui::lucide::folder }
+        let trees = see_data(git::Worktrees){ seen = work::get_worktrees{ work = app.work, repo } } ifnull { return ui::lucide::git_branch }
+        for w in list::items{ list = trees.all } { if w.main and git::is_same_path{ a = git::view{ text = trees.text, span = w.path }, b = path, windows = app.windows } { return ui::lucide::house } }
+        return ui::lucide::git_branch
+    }
+
+    // Which of the folders in a repo its row stands for: none while they have rows of their own.
+    enum Within: u8 { none, modules, all }
+
+    // Whether the checkout at `path` is in that of `repo`, however deep: as `modules` only by way of submodules.
+    fn is_held { app: App, path: []u8, repo: u64, within: Within } -> bool {
+        if within == Within::none { return false }
+        let mut at = path
+        for _ in 0..DEEPEST {
+            let mut under: u64 = 0
+            let mut module = false
+            if let id = store::find_repo_by_path{ store = app.store, path = at, windows = app.windows } {
+                let r = store::find_repo{ store = app.store, repo = id } ifnull { return false }
+                under = r.under
+                module = under != 0 and is_module{ store = app.store, insides = list::items{ list = app.repos.insides }, windows = app.windows, repo = r }
+            } else if let x = find_inside_at{ app, path = at } {
+                under = x.under
+                module = x.submodule
+            }
+            if under == 0 or (within == Within::modules and not module) { return false }
+            if under == repo { return true }
+            at = (store::find_repo{ store = app.store, repo = under } ifnull { return false }).path
+        }
+        return false
+    }
+
+    // The name and what is beside it, over the room there is in a row.
+    fn add_checkout_name { mut ui: ui::Ui, own: CheckoutName, ink: ui::Color, muted: ui::Color, size: f32 } {
+        let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::center, .. } }
+        ui::add_text{ &ui, text = own.name, style = ui::TextStyle{ size, color = ink, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        if own.more.len > 0 { ui::add_text{ &ui, text = own.more, style = ui::TextStyle{ size = get_small{ theme = ui.theme }, color = muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } } }
+        ui::end{ &ui, scope = slot }
+    }
+}

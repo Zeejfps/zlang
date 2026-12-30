@@ -1,14 +1,16 @@
-# 1 it, 2 a 3 b 4 c, 5 old
+# 1 it, 2 its own folder, 3 a 4 b 5 c, 6 old
 frames 5
 key digit_4 alt
 frames 4
-click "repos/#1"
+click "repos/#2"
 frames 2
 key right
 frames 4
 shot {shot}-panels.png
-click "repos/#1"
+click "repos/#2"
 frames 5
+key up
+frames 2
 key menu
 frames 2
 click "repo menu/new worktree"
@@ -16,7 +18,7 @@ frames 6
 shot {shot}-worktree.png
 key escape
 frames 3
-click "repos/#1"
+click "repos/#2"
 frames 5
 key menu
 frames 2
@@ -25,7 +27,7 @@ frames 6
 shot {shot}-module.png
 key escape
 frames 3
-click "repos/#1"
+click "repos/#2"
 frames 5
 key menu
 frames 2
@@ -34,8 +36,10 @@ frames 6
 shot {shot}-update.png
 key escape
 frames 3
-click "repos/#1"
+click "repos/#2"
 frames 5
+key up
+frames 2
 key menu
 frames 2
 click "repo menu/customize icon"
@@ -43,7 +47,7 @@ frames 6
 shot {shot}-icon.png
 key escape
 frames 3
-click "repos/#2"
+click "repos/#3"
 frames 5
 key menu
 frames 2
@@ -52,7 +56,7 @@ frames 6
 shot {shot}-remove-module.png
 key escape
 frames 3
-click "repos/#5"
+click "repos/#6"
 frames 5
 key menu
 frames 2

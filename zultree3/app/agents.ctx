@@ -229,14 +229,14 @@ namespace zultree3 {
         return find_tree{ app, repo = t.repo, path = list::items{ list = t.folder } }
     }
 
-    // Of the agents of a folder the one a mark on its row stands for: what needs the user first. `folded`: those of the folders in it too.
-    fn find_marked_agent { app: App, path: []u8, repo: u64, folded: bool } -> ?*mut Terminal {
+    // Of the agents of a folder the one a mark on its row stands for: what needs the user first. `within`: those of the folders in it too.
+    fn find_marked_agent { app: App, path: []u8, repo: u64, within: Within } -> ?*mut Terminal {
         let mut best: ?*mut Terminal = null
         let mut most: u8 = 0
         for t in list::items{ list = app.terminals.all } {
             let a = t.agent ifnull { continue }
             let tree = find_agent_tree{ app, t } ifnull { continue }
-            if not git::is_same_path{ a = tree.path, b = path, windows = app.windows } and not (folded and repo != 0 and tree.top == repo) { continue }
+            if not git::is_same_path{ a = tree.path, b = path, windows = app.windows } and not is_held{ app, path = tree.path, repo, within } { continue }
             let rank: u8 = match a.state { needs => 5, failed => 4, finished => 3, working => 2, idle => 1 }
             if rank > most {
                 best = t

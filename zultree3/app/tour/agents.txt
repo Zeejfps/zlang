@@ -103,9 +103,14 @@ frames 3
 # One in a worktree that wasn't opened: a click on it opens that.
 click "new agent"
 frames 4
-click "agent repos/#4"
+# 3 is the heading of quarry, 4 its own folder: a click on a heading picks nothing.
+click "agent repos/#3"
 frames 3
-text "agent repos/#4/name" quarry-docs
+expect "agent repos/#0/name" selected
+click "agent repos/#5"
+frames 3
+text "agent repos/#5/name" docs
+shot {shot}-trees.png
 click "start agent/go"
 frames 4
 await "terminal 5" "codex"

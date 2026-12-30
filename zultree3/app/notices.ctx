@@ -190,7 +190,10 @@ namespace zultree3 {
     // What the list of repos and the store follow with once an action is done.
     fn follow_done { mut app: App, report: *work::Report } {
         match report.action {
-            add_worktree | add_submodule => { store::set_note{ store = &app.store, repo = report.repo, key = UNFOLDED, value = "1" } iferr {} }
+            add_worktree | add_submodule => {
+                if report.action is add_submodule { store::set_note{ store = &app.store, repo = report.repo, key = UNFOLDED, value = "1" } iferr {} }
+                store::set_note{ store = &app.store, repo = find_top_repo{ app, repo = report.repo }, key = CHECKOUTS_FOLDED, value = "" } iferr {}
+            }
             remove_worktree{ path } => { forget_nested{ &app, path } }
             remove_submodule{ path } => {
                 let r = store::find_repo{ store = app.store, repo = report.repo } ifnull { return }

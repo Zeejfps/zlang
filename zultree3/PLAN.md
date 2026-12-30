@@ -35,7 +35,7 @@ Each panel exists once, hides when closed, and comes back from the View menu or 
 
 | Tab | Shows |
 |---|---|
-| Repos | groups of repos; under a repo its worktrees and submodules; one mark a row: working, or an error; and at its end a terminal's icon while a shell runs in it, or how its agent is, which a click goes to |
+| Repos | groups of repos; one with worktrees is a heading over all its checkouts, its own folder the first of them, each by its branch, with its folder beside it where that says something else; without, one row, its branch beside its name; submodules under the checkout they are in; one mark a row: working, or an error; and at its end a terminal's icon while a shell runs in it, or how its agent is, which a click goes to |
 | Branches | its toolbar: Fetch, Pull, Push, New branch; the branch you are on; Local, Remote and Stashes as trees, folders by `/`, ahead and behind counts |
 | History | the commit graph, refs, subject, author, hash, date; search; and beside it, or in a narrow or tall tab under it, the commit picked |
 | Files | its toolbar: find a file, show ignored and hidden files; the working tree as it is on disk, a folder at a time |
