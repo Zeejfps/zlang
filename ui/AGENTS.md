@@ -314,7 +314,9 @@ node ui/tools/drive_web.mjs out/web click=66,174 shot=out/web.png     # in headl
 ```
 
 `ui/sdl/web` is the page's layer of `ui_sdl` and `ui/web/web.c` what SDL lacks there; `ui/gl_es` is
-`ui/shaders` made GLSL ES 3.00 by `build_shaders`. A script (`--headless --script`) uses none of the
+`ui/shaders` made GLSL ES 3.00 by `build_shaders`. A program's own shaders run in both as they are
+when they begin with `"#version 410\n"` as a literal of its own and give what passes between their
+stages no location (`ui_gl::compile_shader`). A script (`--headless --script`) uses none of the
 browser's events: test a change to waiting or input with `drive_web.mjs`'s steps.
 
 demo_gl's options: `--font PATH` (default the platform's, `C:/Windows/Fonts/segoeui.ttf` on

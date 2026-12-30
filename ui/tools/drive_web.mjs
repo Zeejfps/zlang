@@ -5,9 +5,9 @@
 // DIR is build_web.py's OUT, and each ARG one of the program's; a file FROM is there as TO before the
 // program starts (TO alone, ending in /: an empty folder). The steps, in order: `shot=PATH` a picture;
 // `move=X,Y`, `click=X,Y`, `down=X,Y`, `up=X,Y`, `wheel=X,Y,DY` in the page's own pixels; `type=TEXT`;
-// `key=NAME` (Enter, ArrowDown, Control+a); `size=WxH`; `wait=MS`; `dark` and `light` the system's theme;
+// `key=NAME` (Enter, ArrowDown, Control+a); `size=WxH`; `wait=MS`; `fits` that it draws at the page's own pixels; `dark` and `light` the system's theme;
 // `file=FROM,TO` a file of the program's file system copied out; `frames=MS` how many frames it drew
-// meanwhile; `end` waits for the program to end. It prints the page's console and exits 1 on an error in it. $CHROME names Chrome.
+// meanwhile; `drag=X,Y,MS` the same with the pointer dragged about; `end` waits for the program to end. It prints the page's console and exits 1 on an error in it. $CHROME names Chrome.
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
@@ -56,6 +56,12 @@ const call = (method, params = {}) => new Promise((resolve, reject) => {
   waiting.set(++next, (m) => (m.error ? reject(new Error(`${method}: ${m.error.message}`)) : resolve(m.result)));
   ws.send(JSON.stringify({ id: next, method, params }));
 });
+// A program over ui/web/web.c asks for the browser's next frame once for each it draws.
+const count = () => ask("if (!window.drawn) { window.drawn = []; const own = window.requestAnimationFrame; window.requestAnimationFrame = (f) => { drawn.push(performance.now()); return own.call(window, f); }; } drawn.length = 0");
+const tell = async (ms) => {
+  const [n, longest] = await ask("[drawn.length, Math.max(0, ...drawn.slice(1).map((t, i) => t - drawn[i]))]");
+  console.log(`drive_web: ${n} frames in ${ms} ms${n > 1 ? `, the longest wait between two ${longest.toFixed(0)} ms` : ""}`);
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ask = async (expression) => {
   const r = await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
@@ -69,8 +75,8 @@ const CODES = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ArrowLe
 const press = async (name) => {
   const parts = name.split("+"), key = parts.pop();
   const modifiers = parts.reduce((n, p) => n | { Alt: 1, Control: 2, Shift: 8 }[p], 0);
-  const letter = /^[a-z]$/.test(key);
-  const e = { key, code: letter ? `Key${key.toUpperCase()}` : key, windowsVirtualKeyCode: letter ? key.toUpperCase().charCodeAt(0) : CODES[key], modifiers };
+  const letter = /^[a-z]$/.test(key), digit = /^[0-9]$/.test(key);
+  const e = { key, code: letter ? `Key${key.toUpperCase()}` : digit ? `Digit${key}` : key, windowsVirtualKeyCode: letter || digit ? key.toUpperCase().charCodeAt(0) : CODES[key], modifiers };
   // SDL follows the modifiers' own keys, so they are pressed too.
   const held = parts.map((p) => ({ key: p, code: `${p}Left`, windowsVirtualKeyCode: { Alt: 18, Control: 17, Shift: 16 }[p] }));
   for (const k of held) await call("Input.dispatchKeyEvent", { type: "rawKeyDown", modifiers, ...k });
@@ -108,12 +114,27 @@ try {
     else if (name === "key") await press(value);
     else if (name === "size") { [width, height] = value.split("x").map(Number); await resize(); }
     else if (name === "wait") { await sleep(Number(value)); continue; }
+    else if (name === "fits") {
+      const [w, h] = await ask("[Module.canvas.width, Module.canvas.height]");
+      if (Math.abs(w - width * scale) >= 1 || Math.abs(h - height * scale) >= 1) throw new Error(`the canvas is ${w}x${h} pixels in a page of ${width * scale}x${height * scale}`);
+    }
     else if (name === "dark" || name === "light") await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: name }] });
     else if (name === "file") { const [from, to] = value.split(","); writeFileSync(to, Buffer.from(await ask(`btoa(Array.from(Module.FS.readFile(${JSON.stringify(from)}), (b) => String.fromCharCode(b)).join(""))`), "base64")); }
     else if (name === "frames") {
-      await ask("if (!window.drawn) { window.drawn = { n: 0 }; const p = WebGL2RenderingContext.prototype, clear = p.clear; p.clear = function (m) { drawn.n++; return clear.call(this, m); }; } drawn.n = 0");
+      await count();
       await sleep(Number(value));
-      console.log(`drive_web: ${await ask("drawn.n")} frames in ${value} ms`);
+      await tell(value);
+    } else if (name === "drag") {
+      // Round and round from X,Y with the button down, as fast as the page takes it.
+      await mouse("mouseMoved", x, y);
+      await mouse("mousePressed", x, y);
+      await count();
+      for (const start = Date.now(); Date.now() - start < z; ) {
+        const turn = (Date.now() - start) / 400;
+        await mouse("mouseMoved", x + 90 * Math.sin(turn), y + 40 * Math.sin(turn / 2), { button: "left", buttons: 1 });
+      }
+      await tell(z);
+      await mouse("mouseReleased", x, y);
     } else if (name === "end") { await until("Module.exited !== undefined", 30000, "the program's end"); console.log(`drive_web: it ended with ${await ask("Module.exited")}`); }
     else throw new Error(`no step ${step}`);
     await sleep(150);

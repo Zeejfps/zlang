@@ -19,7 +19,7 @@
 // skipped and counted (`stats.dropped`). GL errors are reported with glGetError's code and where
 // (`gl_failed`), a shader that does not compile or link with the driver's log.
 
-use std::alloc
+use std::{alloc, c, slice}
 
 namespace ui_gl {
     error compile_failed{ shader: cstr, log_len: usize }   // the driver's log is log[..log_len] of open's `log`
@@ -232,9 +232,23 @@ namespace ui_gl {
 
     // ---- programs and vertex arrays
 
+    // What a shader begins with on the desktop, and in place of it on ES, which has no default for
+    // these precisions.
+    const DESKTOP_START: cstr = "#version 410\n"
+    const ES_START: cstr = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n"
+
+    // A program's own shader is written once, for the desktop, and begins with DESKTOP_START as a
+    // literal of its own. For ES to take it too, what passes between its stages has no location: ES
+    // matches that by name alone.
     fn compile_shader { mut gl: Gl, stage: u32, source: []cstr, name: cstr, log: []mut u8 } -> !u32 {
         let shader = gl.create_shader{ kind = stage }
-        gl.shader_source{ shader, count = @as(i32, source.len), strings = source.ptr, lengths = null }
+        let mut es: [512]cstr = [ES_START; 512]
+        let mut strings = source.ptr
+        if is_gl_es{ &gl } and source.len > 0 and source.len <= es.len and slice::eq_bytes{ a = c::bytes{ s = source[0] }, b = c::bytes{ s = DESKTOP_START } } {
+            for i in 1..source.len { es[i] = source[i] }
+            strings = &es[0]
+        }
+        gl.shader_source{ shader, count = @as(i32, source.len), strings, lengths = null }
         gl.compile_shader{ shader }
         let mut ok: i32 = 0
         gl.get_shaderiv{ shader, pname = COMPILE_STATUS, params = &ok }

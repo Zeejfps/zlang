@@ -35,8 +35,9 @@ FONTS = ["DejaVuSans", "DejaVuSans-Bold", "DejaVuSans-Oblique", "DejaVuSans-Bold
          "DejaVuSansMono", "DejaVuSansMono-Bold", "DejaVuSansMono-Oblique", "DejaVuSansMono-BoldOblique"]
 FONTS_AT = "/usr/share/fonts/truetype/dejavu"
 
-VARIADIC = ["open", "fcntl", "prctl", "syscall"]                                     # web.c's web_NAME
-WRAPPED = ["SDL_WaitEventTimeout", "SDL_GL_SwapWindow", "SDL_SetClipboardText", "SDL_GetClipboardText"]
+REPLACED = ["open", "fcntl", "prctl", "syscall", "mmap", "munmap"]                   # by web.c's web_NAME
+WRAPPED = ["SDL_WaitEventTimeout", "SDL_GL_SwapWindow", "SDL_SetWindowSize", "SDL_SetWindowMinimumSize",
+           "SDL_SetClipboardText", "SDL_GetClipboardText"]
 
 
 def run(what, args, **more):
@@ -125,7 +126,7 @@ def main():
     made = work / f"{exe}.c"
     run_ctxc("build", made.as_posix(), *[p.as_posix() for p in list_std()], "--", *files)
     text = made.read_text(encoding="utf-8")
-    for name in VARIADIC:
+    for name in REPLACED:
         text = text.replace(f'CTX_SYMBOL("{name}")', f'CTX_SYMBOL("web_{name}")')
     made.write_text(text, encoding="utf-8", newline="\n")
 
@@ -164,7 +165,7 @@ def main():
     run("the link", [
         *emcc, *[work / f"{name}.o" for name in units], *ports, "-o", out / f"{exe}.js",
         "-sASYNCIFY=1", "-sASYNCIFY_STACK_SIZE=1048576", "-sSTACK_SIZE=16MB",
-        "-sINITIAL_MEMORY=512MB", "-sALLOW_MEMORY_GROWTH=1", "-sMAXIMUM_MEMORY=8GB",
+        "-sINITIAL_MEMORY=512MB", "-sALLOW_MEMORY_GROWTH=1", "-sMAXIMUM_MEMORY=16GB",
         "-sMIN_WEBGL_VERSION=2", "-sMAX_WEBGL_VERSION=2", "-sGL_ENABLE_GET_PROC_ADDRESS=1",
         *(["--profiling-funcs"] if opts.names else []), "-sEXIT_RUNTIME=1", "-sFORCE_FILESYSTEM=1", "-sEXPORTED_RUNTIME_METHODS=FS",
         *[f"-Wl,--wrap={name}" for name in WRAPPED],

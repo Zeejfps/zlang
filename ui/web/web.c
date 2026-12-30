@@ -4,8 +4,10 @@
 //   - SDL_WaitEventTimeout waits for the page's next event, where SDL's looks at its queue every
 //     few milliseconds; a page with nothing to do does nothing.
 //   - SDL_GL_SwapWindow waits for the browser's next frame, where SDL's only lets it run.
+//   - The canvas keeps the page's size, whatever size the program asks its window to have.
 //   - The clipboard is the system's, where SDL's is the page's own.
 //   - The system's theme and time zone (ui/sdl/web/layer.ctx).
+//   - Memory that costs nothing until it is used.
 //   - C's variadic functions std calls with fixed arguments. Linux's conventions pass both alike and
 //     WASM's don't: build_web.py has the program call these in their place.
 //
@@ -18,8 +20,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <sys/syscall.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 // ---- waiting
 
@@ -74,6 +76,13 @@ void __wrap_SDL_GL_SwapWindow(SDL_Window *window) {
     web_wait_frame();
 }
 
+// ---- the canvas
+
+// The page sizes the canvas, and SDL draws at the size it has. A size the program gives its window would
+// only have the browser stretch what it draws.
+void __wrap_SDL_SetWindowSize(SDL_Window *window, int w, int h) { (void)window; (void)w; (void)h; }
+void __wrap_SDL_SetWindowMinimumSize(SDL_Window *window, int w, int h) { (void)window; (void)w; (void)h; }
+
 // ---- the clipboard
 
 int __real_SDL_SetClipboardText(const char *text);
@@ -117,6 +126,45 @@ int ui_web_take_theme_change(void) {
 
 // Minutes east of UTC at a time.
 int ui_web_get_offset(double unix_ms) { return EM_ASM_INT({ return -new Date($0).getTimezoneOffset(); }, unix_ms); }
+
+// ---- memory
+
+// std's pages come from mmap, and an arena is given far more than it will use (mem::reserve): elsewhere a
+// page costs nothing until it is touched, but Emscripten's mmap writes zeros over all of it. These are
+// taken from the end of the heap, which is zero and untouched. What is given back is kept for the next.
+#define WEB_PAGE 65536
+static struct { char *at; size_t size; } web_free[64];
+
+static size_t web_round(size_t size) { return (size + WEB_PAGE - 1) & ~(size_t)(WEB_PAGE - 1); }
+
+void *web_mmap(void *at, size_t size, int prot, int flags, int fd, int64_t offset) {
+    if (!(flags & MAP_ANONYMOUS)) return mmap(at, size, prot, flags, fd, offset);
+    size = web_round(size);
+    for (int i = 0; i < 64; i++) {
+        if (web_free[i].size != size) continue;
+        web_free[i].size = 0;
+        return memset(web_free[i].at, 0, size);
+    }
+    const uintptr_t end = (uintptr_t)sbrk(0);
+    const size_t skip = web_round(end) - end;
+    if (size > PTRDIFF_MAX - skip || sbrk((intptr_t)(skip + size)) == (void *)-1) {
+        errno = ENOMEM;
+        return MAP_FAILED;
+    }
+    return (void *)(end + skip);
+}
+
+// Past 64 kept regions of different sizes one is lost, not freed.
+int web_munmap(void *at, size_t size) {
+    if ((uintptr_t)at % WEB_PAGE != 0) return munmap(at, size);
+    for (int i = 0; i < 64; i++) {
+        if (web_free[i].size) continue;
+        web_free[i].at = at;
+        web_free[i].size = web_round(size);
+        break;
+    }
+    return 0;
+}
 
 // ---- the program's end
 
