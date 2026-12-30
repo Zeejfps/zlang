@@ -91,7 +91,7 @@
 // Split down, then the program's items after a separator. The group's menu: Close every tab in
 // this group, Split right and Split down (of the tab shown), and, with windows, Open in a new
 // window and Dock back for the group as a whole (below); a split item is enabled only where a
-// drop would be taken.
+// drop would be taken. A program may have a menu of its own there instead (`DockOpts.own_menu`).
 // Keys, from the strokes no widget took (`take_first_shortcut`), in the order they came, after the
 // walk: Ctrl+Tab and Ctrl+Shift+Tab show the next and the previous tab of the focused group
 // (wrapping), Ctrl+W closes its tab shown. The focused group is decided once a frame: a press in a
@@ -186,7 +186,9 @@ namespace ui {
     // dock in one window (no drag leaves it, and the menu has no window items).
     // `group_menu`: the ⋮ button at a strip's end, with its group's menu. Without it the window items are in each tab's
     // menu alone.
-    struct DockOpts { least: DockLeast = DockLeast{ w = 200.0, h = 120.0, .. }, tab_most: f32 = DOCK_TAB_MOST, box: Box = Box{ .. }, windows: ?*mut DockWindows = null, group_menu: bool = true }
+    // `own_menu`: the ⋮ is there and its menu is the program's, whatever `group_menu` says: begun in the group's `panel` or
+    // `empty` step, below `dock.more_id`, when `dock.more_clicked`.
+    struct DockOpts { least: DockLeast = DockLeast{ w = 200.0, h = 120.0, .. }, tab_most: f32 = DOCK_TAB_MOST, box: Box = Box{ .. }, windows: ?*mut DockWindows = null, group_menu: bool = true, own_menu: bool = false }
 
     // A drag between windows (above): a tab (`tab`) from the dock of root `root`, or every tab of a
     // floating root (`whole`: its window dragged by its title bar); and the size of what is dragged,
@@ -293,6 +295,8 @@ namespace ui {
         // This frame: the group a drag's preview joins at its strip's end, whose row scrolls to its
         // end in the next frame, so the tab drawn there shows.
         ending: u8 = DOCK_NONE,
+        // The ⋮ of the group being walked, and whether it was clicked this frame (`DockOpts.own_menu`).
+        more_id: Id = NO_ID, more_clicked: bool = false,
         // The strip button the program asked for in the group being walked (null: none), and the
         // group whose strip button was clicked this frame (DOCK_NONE: none) with the key the
         // program gave it as it was drawn, known after the walk.
@@ -816,7 +820,7 @@ namespace ui {
         if let room = get_rect{ ui, id = strip_id } {
             // The program's strip button is in the row after the tabs while they fit with it, and
             // outside it, before ▾, while they do not.
-            let whole = @as(i64, room.w) - @as(i64, to_pixels{ ui, length = t.padding * 0.5 }) - @as(i64, if dock.opts.group_menu { button } else { 0 })
+            let whole = @as(i64, room.w) - @as(i64, to_pixels{ ui, length = t.padding * 0.5 }) - @as(i64, if dock.opts.group_menu or dock.opts.own_menu { button } else { 0 })
             let fits = whole - @as(i64, add_room)
             if cut_dock_headers{ widths = widths[..count], room = fits, least } > fits {
                 listed = true
@@ -885,19 +889,25 @@ namespace ui {
             }
             end{ &ui, scope = menu }
         }
-        if dock.opts.group_menu {
+        dock.more_id = NO_ID
+        dock.more_clicked = false
+        if dock.opts.group_menu or dock.opts.own_menu {
             let more_id = make_id{ ui, name = ".more" }
             let more = press{ &ui, id = more_id, opts = PressOpts{ focusable = false, .. } }
             add_title_button{ &ui, it = more, icon = lucide::ellipsis_vertical, size = get_mark_size{ theme = t }, side, label = ".more", enabled = true, flags = 0 }
             add_tooltip{ &ui, anchor = more_id, text = tr::dock_group_menu{ lang } }
-            let menu = begin_button_menu{ &ui, id = write_popup_name{ kind = "dock-group-", id = gid, into = buffer[..] }, anchor = more_id, open = more.clicked, opts = Opts{ .. } }
-            if menu.open {
-                if add_menu_item{ &ui, label = tr::dock_close_all{ lang }, opts = Opts{ icon = lucide::x, enabled = count > 0, .. } } { dock.action = DockAction::close_group{ group = g } }
-                add_menu_separator{ &ui }
-                add_dock_split_items{ &ui, &dock, tab = shown }
-                add_dock_group_window_items{ &ui, &dock }
+            dock.more_id = more_id
+            dock.more_clicked = more.clicked
+            if not dock.opts.own_menu {
+                let menu = begin_button_menu{ &ui, id = write_popup_name{ kind = "dock-group-", id = gid, into = buffer[..] }, anchor = more_id, open = more.clicked, opts = Opts{ .. } }
+                if menu.open {
+                    if add_menu_item{ &ui, label = tr::dock_close_all{ lang }, opts = Opts{ icon = lucide::x, enabled = count > 0, .. } } { dock.action = DockAction::close_group{ group = g } }
+                    add_menu_separator{ &ui }
+                    add_dock_split_items{ &ui, &dock, tab = shown }
+                    add_dock_group_window_items{ &ui, &dock }
+                }
+                end{ &ui, scope = menu }
             }
-            end{ &ui, scope = menu }
         }
         end{ &ui, scope = row }
         let mut flags: u8 = 0

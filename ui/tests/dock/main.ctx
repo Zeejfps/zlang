@@ -48,6 +48,8 @@ struct DockScene {
     said: u64 = 0, says: []u8 = "", // a tab whose label is `says` (0: none)
     iconed: u64 = 0,                // a tab with an icon (0: none)
     group_menu: bool = true,        // the dock's DockOpts.group_menu
+    own_menu: bool = false,         // the dock's DockOpts.own_menu
+    picked: u8 = ui::DOCK_NONE,     // the group whose own menu's item was picked last
 }
 
 // A label of 300 characters, far wider than a tab may be (ui::DOCK_TAB_MOST).
@@ -69,7 +71,7 @@ fn get_tab_label { id: u64 } -> []u8 {
 
 fn show_dock_scene { mut ui: ui::Ui, mut s: DockScene } {
     let t = ui.theme
-    let mut dock = ui::begin_dock{ &ui, id = s.name, layout = &s.layout, root = 0, opts = ui::DockOpts{ box = s.box, tab_most = s.tab_most, group_menu = s.group_menu, .. } }
+    let mut dock = ui::begin_dock{ &ui, id = s.name, layout = &s.layout, root = 0, opts = ui::DockOpts{ box = s.box, tab_most = s.tab_most, group_menu = s.group_menu, own_menu = s.own_menu, .. } }
     if s.focus != 0 {
         _ = ui::focus_dock_tab{ &ui, &dock, tab = s.focus }
         s.focus = 0
@@ -93,6 +95,12 @@ fn show_dock_scene { mut ui: ui::Ui, mut s: DockScene } {
                 ui::end{ &ui, scope = menu }
             }
             panel{ id } => {
+                if s.own_menu {
+                    let name = if dock.group == 0 { "own 0" } else if dock.group == 1 { "own 1" } else { "own" }
+                    let menu = ui::begin_button_menu{ &ui, id = name, anchor = dock.more_id, open = dock.more_clicked, opts = ui::Opts{ .. } }
+                    if menu.open { if ui::add_menu_item{ &ui, label = "Mine", opts = ui::Opts{ .. } } { s.picked = dock.group } }
+                    ui::end{ &ui, scope = menu }
+                }
                 if id == 3 and s.panel_button {
                     if ui::add_button{ &ui, label = "x", opts = ui::Opts{ id = ".close", .. } } { s.pushed = s.pushed + 1 }
                 }
