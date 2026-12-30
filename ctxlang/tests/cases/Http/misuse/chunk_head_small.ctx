@@ -13,7 +13,7 @@ fn main { mut io: Io } {
 //# stdout escaped:
 //| ff\r
 //| \
-//# panic: std/http.ctx:374:40: panic: http::write_chunk_head: into is too small
+//# panic: std/http.ctx:396:40: panic: http::write_chunk_head: into is too small
 //# path:
-//|   at std::http::write_chunk_head (std/http.ctx:374:40)
+//|   at std::http::write_chunk_head (std/http.ctx:396:40)
 //|   at main (chunk_head_small.ctx:10:31)

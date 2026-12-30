@@ -1,11 +1,9 @@
 # HTTP: design
 
-Status: **design**, threads.md's item 1, after net.md. **Built: `url`** (Order of work, 1), as
-std/url.ctx, **the core** (2 and 3), **the server** (6) with the part of the connections it
-needs, as std/http.ctx, and **base64, sha1 and WebSocket** (7 and 8), as std/base64.ctx,
-std/sha1.ctx and std/websocket/ (a module), with std/random.ctx for the client's keys; the client (4
-and 5) isn't. HTTP/1.1, client and
-server, written in ctxlang over `net` and `tls` (net.md), with URLs (`url`) and WebSocket
+Status: **built** (Order of work, 1 to 8), threads.md's item 1, after net.md: `url` as std/url.ctx;
+the core, connections, the client, `fetch` and the server as std/http.ctx; and base64, sha1 and
+WebSocket as std/base64.ctx, std/sha1.ctx and std/websocket/ (a module), with std/random.ctx for the
+client's keys. HTTP/1.1, client and server, written in ctxlang over `net` and `tls` (net.md), with URLs (`url`) and WebSocket
 (`websocket`) beside it.
 
 ## Why
@@ -396,6 +394,19 @@ header with base64 (`base64`, WebSocket's package); Digest and other schemes are
 servers that use them use them with TLS-terminated proxies and they are a header each way over this
 API.
 
+Built (Order of work, 4) as declared, with what building it settled:
+
+- **`Connection` has three more fields**: `asked`, whether the last request was HEAD, CONNECT or
+  another, which its response's framing needs (`method_head` is a server's alone: it stops a body
+  being written, and a client's HEAD may have one); `awaiting`, a request sent whose response isn't
+  read; and `failed`, a send or a receive that failed, after which `close` sends nothing.
+- **The order of `send_request`'s refusals**: an unread body panics; a connection that can't carry a
+  request is `net::closed`; an unread response, or an unfinished body, panics.
+- **`net::aborted` counts as the peer ending the connection**, beside `net::reset`, `net::closed` and
+  `tls::truncated`: Windows says it of a connection it gave up on.
+- **`read_whole_body` allocates as bytes arrive**, doubling, whatever length the peer claimed, but for
+  a claim of at most 1 MiB, which it takes at once. A claim past `limit` fails before anything is read.
+
 ### From a URL
 
 ```
@@ -462,6 +473,9 @@ fn download { mut net: Net, to: url::Url, sink: &fn{ bytes: []u8 } -> ! } -> !u1
   and a **target** that is only a query with "/" before it: the writers of a request's head do both,
   so `Url`'s slices can be passed as they are.
 - **ws and wss** connect too, so a WebSocket client gives `client.conn.stream` to `websocket::connect`.
+
+Built (Order of work, 5) as declared. The buffer's first `tls::BUFFER` bytes are TLS's and unused over
+http, so the longest head is the same over both.
 
 ### A server's
 
@@ -641,6 +655,10 @@ came, and otherwise fails with the send's error. It never repeats a request on i
 
 `fetch`'s buffer (`CLIENT_BUFFER`, 52 KiB) is on its stack, so a task that fetches needs
 about 60 KiB of stack for it, within a worker's 8 MiB and the Evented default's 256 KiB.
+
+Built (Order of work, 5) as declared. A response's fields are at most 100 (`too_many_headers`) and its
+head at most 16 KiB (`head_too_large`). Tested in tests/cases/Http/client_python_peers, with the
+connections, and against public servers by hand in tests/manual/fetch_system.ctx.
 
 **An https URL without `options.tls`** gets a config made for the call with `Trust::system`, and
 freed before `fetch` returns, also when a redirect leads from http to https. Making one loads the
@@ -1317,9 +1335,10 @@ After net.md's packages 1 to 8 (1, `task::wait_all_for`, for 6), and its 9 to 11
    1's framing and chunked cases, split at every byte. **Built** (The core, Built).
 4. **A client over sockets.** `send_request`, `read_response`, `read_whole_body`, keep-alive,
    `no_response`, and `take_over` for a client; the rest of the connection came with the server (6).
-   Verified: Testing 2 without TLS or redirects.
+   Verified: Testing 2 without TLS or redirects. **Built** (A client's).
 5. **From a URL, and fetch.** `Client`, `connect`, `close`, `make_request`, then `fetch` over them
    with its redirect rules, `free_fetched`. `Stream::secure` is built. Verified: Testing 2 whole.
+   **Built** (From a URL; Fetch).
 6. **The server.** `read_request`, `send_continue`, `send_response`, `serve_connection` with `Limits`
    and its head deadline, `respond`, the error responses. Verified: Testing 3, and the small server
    above compiled as a test. **Built** (Serving, Built), with the connection level it needs (`Stream`

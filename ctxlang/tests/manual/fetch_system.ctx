@@ -1,0 +1,33 @@
+// http::fetch from public servers (docs/todo/http.md, Testing 5), not a case of the suite: it
+// needs the Internet, so it runs by hand, once on each platform, and only with
+// CTX_TEST_NETWORK=1:
+//
+//   CTX_TEST_NETWORK=1 kotor/tools/ctxc run ctxlang/tests/manual/fetch_system.ctx
+//
+// A page over https, its name looked up and its server's certificate checked by the operating
+// system; one asked for over http that is sent on to https; and a server whose certificate is
+// for another name, which must fail with wrong_host. It exits with 0 if all went as said.
+
+use std::{Io, Mem, Net, Proc, heap, http, io, proc, tls}
+
+fn main { mut io: Io, mut net: Net, mut proc: Proc, mut mem: Mem } -> i32 {
+    let set = proc::env{ &proc, name = "CTX_TEST_NETWORK" } ifnull { "" }
+    if set != "1" {
+        io::print_fmt{ &io, text = @fmt("skipped: it needs the Internet, and runs with CTX_TEST_NETWORK=1\n") }
+        return 0
+    }
+    let mut h = heap::new{ &mem }
+    let mut failed: i32 = 0
+    for url in ["https://example.com/", "http://github.com/", "https://wrong.host.badssl.com/"] {
+        let bad = url == "https://wrong.host.badssl.com/"
+        let got = http::fetch{ &net, heap = &h, realloc = heap::alloc, url, options = http::FetchOptions{ .. } } iferr err{ error } {
+            io::print_fmt{ &io, text = @fmt("{}: {}\n", url, error) }
+            if not (bad and error is tls::wrong_host) { failed = 1 }
+            continue
+        }
+        io::print_fmt{ &io, text = @fmt("{}: {} from {}, {} bytes\n", url, got.status, got.url, got.body.len) }
+        if bad or got.status != 200 or got.url[..8] != "https://" { failed = 1 }
+        http::free_fetched{ heap = &h, realloc = heap::alloc, fetched = got }
+    }
+    return failed
+}

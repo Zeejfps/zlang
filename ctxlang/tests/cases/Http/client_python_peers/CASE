@@ -1,0 +1,92 @@
+// std's HTTP client against a Python server (docs/todo/http.md, Testing 2),
+// tests/helpers/http_server_peer.py, which the program starts as `python PEER DATA` and which
+// answers by path on two plain ports and a TLS one. On one connection: each framing, HEAD, 1xx
+// passed over, request bodies of each kind, Connection: close, and a request after it; a server
+// that closes a kept connection while it is idle (no_response), one that sends bytes nobody asked
+// for, a body until the close, HTTP/1.0; a 413 before the body is all sent, from a server that
+// waits and from one that closes at once; and 101 with take_over. Then fetch: the same framings,
+// responses cut short in the body, in the head and before a byte; the limit, at it and past it,
+// chunked and with a length; each redirect status with GET, POST and PUT, whose method, body and
+// fields the server says; fields dropped for another origin, and still when sent back; fragments;
+// the most redirects; schemes; https with a CA of the test's, with the system's roots (untrusted),
+// and sent on to http (insecure_redirect), and a config that
+// offers HTTP/2 (incompatible); a deadline around a server that never answers. Nothing
+// is left allocated, by those that failed either.
+//# needs: python
+//# build program: main.ctx
+//# $ {program} {home}/tests/helpers/http_server_peer.py {home}/tests/data/tls
+//# timeout: 120
+//# exit: 0
+//# stdout:
+//| /fixed: 200 'fixed', keep-alive true
+//| /chunked: 200 'one,two,three', keep-alive true
+//| /204: 204 '', keep-alive true
+//| /304: 304 '', keep-alive true
+//| /early: 200 'at last', keep-alive true
+//| HEAD: 200 '', keep-alive true
+//| only a query: 404 'no such path', keep-alive true
+//| bytes: 200 'POST /echo [Content-Length=10] 'some bytes'', keep-alive true
+//| POST without a body: 200 'POST /echo [Content-Length=0] ''', keep-alive true
+//| chunks: 200 'PUT /echo [X-Mine=1] 'in chunks'', keep-alive true
+//| length: 200 'PUT /echo [Content-Length=8] 'a length'', keep-alive true
+//| asked to close: 200 'fixed', keep-alive false
+//| keep-alive: std::net::closed
+//| closed when idle: 200 'idle', keep-alive true
+//| closed when idle: std::http::no_response
+//| bytes unasked for: 200 'extra', keep-alive true
+//| bytes unasked for: std::net::closed
+//| until the close: 200 'to the end', keep-alive false
+//| until the close: std::net::closed
+//| HTTP/1.0: 200 'old', keep-alive false
+//| HTTP/1.0: std::net::closed
+//| refused early: 413 'too large', keep-alive false
+//| slammed: the send failed true, then 413 or no_response true
+//| upgrade: 101 'hello'
+//| fetch: 200 /fixed 5 'fixed'
+//| fetch: 200 /chunked 13 'one,two,three'
+//| fetch: 200 /until-close 10 'to the end'
+//| fetch: 200 /big 1000000 '(long)'
+//| fetch: 204 /204 0 ''
+//| fetch: 200 /1.0 3 'old'
+//| fetch: 404 /missing 12 'no such path'
+//| fetch: 302 /nowhere 7 'nowhere'
+//| fetch: std::http::ended_early
+//| fetch: std::http::ended_early
+//| fetch: std::http::no_response
+//| a limit: std::http::body_too_large
+//| a limit: 200 /big 1000000 '(long)'
+//| a length's limit: std::http::body_too_large
+//| 301: 200 /echo 70 'GET /echo [Authorization=secret, Content-Type=text/plain, X-Mine=1] '''
+//| 301: 200 /echo 45 'GET /echo [Authorization=secret, X-Mine=1] '''
+//| 301: 200 /echo 92 'PUT /echo [Authorization=secret, Content-Type=text/plain, X-Mine=1, Content-Length=4] 'body''
+//| 302: 200 /echo 70 'GET /echo [Authorization=secret, Content-Type=text/plain, X-Mine=1] '''
+//| 302: 200 /echo 45 'GET /echo [Authorization=secret, X-Mine=1] '''
+//| 302: 200 /echo 92 'PUT /echo [Authorization=secret, Content-Type=text/plain, X-Mine=1, Content-Length=4] 'body''
+//| 303: 200 /echo 70 'GET /echo [Authorization=secret, Content-Type=text/plain, X-Mine=1] '''
+//| 303: 200 /echo 45 'GET /echo [Authorization=secret, X-Mine=1] '''
+//| 303: 200 /echo 45 'GET /echo [Authorization=secret, X-Mine=1] '''
+//| 307: 200 /echo 70 'GET /echo [Authorization=secret, Content-Type=text/plain, X-Mine=1] '''
+//| 307: 200 /echo 93 'POST /echo [Authorization=secret, Content-Type=text/plain, X-Mine=1, Content-Length=4] 'body''
+//| 307: 200 /echo 92 'PUT /echo [Authorization=secret, Content-Type=text/plain, X-Mine=1, Content-Length=4] 'body''
+//| 308: 200 /echo 70 'GET /echo [Authorization=secret, Content-Type=text/plain, X-Mine=1] '''
+//| 308: 200 /echo 93 'POST /echo [Authorization=secret, Content-Type=text/plain, X-Mine=1, Content-Length=4] 'body''
+//| 308: 200 /echo 92 'PUT /echo [Authorization=secret, Content-Type=text/plain, X-Mine=1, Content-Length=4] 'body''
+//| 303 to HEAD: 200 /fixed 0 ''
+//| another origin: 200 /echo 48 'GET /echo [Content-Type=text/plain, X-Mine=1] '''
+//| there and back: 200 /echo 48 'GET /echo [Content-Type=text/plain, X-Mine=1] '''
+//| a fragment: 200 /echo#part 15 'GET /echo [] '''
+//| its own fragment: 200 /echo#own 15 'GET /echo [] '''
+//| one followed: std::http::too_many_redirects
+//| none followed: 302 /to/302?/echo 5 'moved'
+//| another scheme: std::http::unsupported_scheme
+//| ws: std::http::unsupported_scheme
+//| no URL: std::url::bad_url{ at = 8 }
+//| https: 200 /fixed 5 'fixed'
+//| https: 200 /big 1000000 '(long)'
+//| https: 200 /echo 15 'GET /echo [] '''
+//| https: std::http::insecure_redirect
+//| https, the system's roots: std::tls::untrusted
+//| http/1.1: 200 /fixed 5 'fixed'
+//| h2: std::tls::incompatible
+//| a deadline: std::task::deadline_passed
+//| left allocated: 0

@@ -2,7 +2,8 @@
 // was: the start line, Host for a request, the caller's fields, the framing field, and
 // Connection: close when asked or when the body runs until the close. A head that doesn't fit
 // `into` is head_too_large, at every size short of it; bytes that can't be in a head are
-// malformed at the offset where they would have gone.
+// malformed at the offset where they would have gone. A URL's parts are written as a request takes
+// them: "/" before a target that is only a query, and Host without an IPv6 zone.
 
 use std::{Io, http, slice, io}
 
@@ -71,6 +72,12 @@ fn main { mut io: Io } {
     round_trip_response{ &io, status = 431, headers = [], framing = http::Framing::length{ n = 18446744073709551615 }, close = false }
     round_trip_response{ &io, status = 599, headers = [], framing = http::Framing::none, close = false }    // a status without a reason
 
+    let mut buf: [512]u8
+    for host in ["[fe80::1%25eth0]:8080", "[fe80::1%25eth0]", "a%25b"] {
+        let n = try! http::write_request_head{ into = buf[..], method = "GET", target = "?x", host, headers = [], framing = http::Framing::none, close = false }
+        io::print_fmt{ &io, text = @fmt("{}", buf[..n]) }
+    }
+
     // Refusals: "GET / HTTP/1.1\r\n" is 16 bytes and "Host: h\r\n" 9.
     refuse{ &io, method = "", target = "/", host = "h", headers = [] }                // 0
     refuse{ &io, method = "GE T", target = "/", host = "h", headers = [] }            // 2
@@ -130,6 +137,15 @@ fn main { mut io: Io } {
 //| HTTP/1.1 599 \r
 //| \r
 //| -> 0 fields, until close
+//| GET /?x HTTP/1.1\r
+//| Host: [fe80::1]:8080\r
+//| \r
+//| GET /?x HTTP/1.1\r
+//| Host: [fe80::1]\r
+//| \r
+//| GET /?x HTTP/1.1\r
+//| Host: a%25b\r
+//| \r
 //| malformed at 0
 //| malformed at 2
 //| malformed at 4
