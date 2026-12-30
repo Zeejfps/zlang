@@ -224,6 +224,14 @@ namespace std {
             return try os::pty_wait_for{ &proc, cancel = &proc, terminal = seat.terminal, nanoseconds }
         }
 
+        // Whether the process `id` is on the terminal and runs: the program itself, or what it started and hasn't let
+        // go of the terminal, as what a shell runs in it. It never waits.
+        fn has_process { mut proc: Proc, pty: Pty, id: u32 } -> bool {
+            let seat = enter{ &proc, pty }
+            defer leave{ seat }
+            return os::pty_has_process{ &proc, terminal = seat.terminal, id }
+        }
+
         // Closes the terminal, as closing its window does, and lets go of all it took. What is on it is
         // told, by SIGHUP on Linux and macOS and CTRL_CLOSE_EVENT on Windows, and what doesn't end by
         // itself is ended after Options' `grace`: the program, and

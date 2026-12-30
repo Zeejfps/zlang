@@ -425,6 +425,25 @@ namespace pty_tests {
         }
     }
 
+    // A program knows the processes on its terminal from those of another, and from one that let go of it.
+    #test
+    fn knows_what_is_on_it { mut t: Test, mut proc: Proc, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let other = try pty::spawn{ &proc, argv = [find_child{ &proc }, "--pty-child", "deaf", "0"], options = pty::Options{ grace = 50000000, .. } }
+        let pty = try pty::spawn{ &proc, argv = [find_child{ &proc }, "--pty-child", "beside", "away"], options = pty::Options{ grace = 50000000, .. } }
+        let mut heard = hear{ heap = &heap, pty }
+        let mut ids: [2]u32 = [0; 2]
+        while find_ids{ heard, into = ids[..] } < 2 { read_more{ &proc, &heard } iferr { break } }
+        @expect(&t, ids[1] != 0 and pty_system::is_running{ &proc, id = ids[1] })
+        @expect(&t, pty::has_process{ &proc, pty, id = ids[0] })
+        @expect(&t, not pty::has_process{ &proc, pty, id = ids[1] })
+        @expect(&t, not pty::has_process{ &proc, pty = other, id = ids[0] })
+        @expect(&t, not pty::has_process{ &proc, pty, id = 0 })
+        pty::close{ &proc, pty }
+        pty::close{ &proc, pty = other }
+        if ids[1] != 0 { pty_system::end_process{ &proc, id = ids[1] } }
+    }
+
     // A program that ends without closing its terminals: what is on them ends, as the system closes them.
     #test
     fn a_crash_closes_its_terminals { mut t: Test, mut proc: Proc, mut mem: Mem, mut threads: Threads } -> ! {

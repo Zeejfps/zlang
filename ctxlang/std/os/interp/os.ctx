@@ -242,6 +242,10 @@ namespace std {
         fn pty_write { mut proc: Proc, mut cancel: task::Cancel, terminal: *mut Terminal, bytes: []u8 } -> proc::Error!usize { return try no_programs(usize){} }
         fn pty_resize { mut proc: Proc, terminal: *mut Terminal, size: pty::Size } -> proc::Error! { _ = try no_programs(bool){} }
         fn pty_wait_for { mut proc: Proc, mut cancel: task::Cancel, terminal: *mut Terminal, nanoseconds: u64 } -> proc::Error!?i32 { return try no_programs(?i32){} }
+        fn pty_has_process { mut proc: Proc, terminal: *mut Terminal, id: u32 } -> bool {
+            _ = unsupported{ what = "other programs" }
+            return false
+        }
         fn pty_close { mut proc: Proc, terminal: *mut Terminal } { _ = unsupported{ what = "other programs" } }
         fn kill { mut proc: Proc, child: proc::Child } -> proc::Error! { _ = try no_programs(bool){} }
         fn pipe_read { mut proc: Proc, mut cancel: task::Cancel, pipe: u64, into: []mut u8 } -> proc::Error!usize { return try no_programs(usize){} }
