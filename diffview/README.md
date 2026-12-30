@@ -27,6 +27,8 @@ The files of a change (`stack.ctx`, whose top has the loop):
 - It starts no tasks. A diff is read and made ready away from the window's thread: `make_diff_doc`, `read_diff_text` or
   `set_diff_hunks`, `set_new_text` where the file's text was asked for, then `prepare_diff`, all on a DiffDoc that the task
   hands over whole.
+- A file by itself, with nothing changed in it: `set_plain_text` in the place of a diff, and `FILE_LOOK` for a view of one
+  file without a header.
 - What the program draws over all files, and over one file's lines, scrolls with them (`StackOpts.head`, `FileLook.lead`).
 - `set_file_look` also says whether parts of a file can be acted on, and why not, which is shown where the buttons would be.
 - Give the files in the order of the tree beside it, if there is one.

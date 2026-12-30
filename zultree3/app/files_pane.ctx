@@ -264,7 +264,7 @@ namespace zultree3 {
             if wanted.len == 0 and not pane.asked[k] { continue }
             let source = get_set_source{ of, set = k } ifnull { continue }
             pane.asked[k] = true
-            try work::want_diffs{ work = &app.work, seat = get_set_seat{ pane, set = k }, repo = of.repo, of = work::DiffsOf{ source, options = get_diff_options{ settings = app.store.settings, insist = k == 1 or k == 3 }, shape = get_diff_shape{ settings = app.store.settings } }, wanted = list::items{ list = wanted } }
+            try work::want_diffs{ work = &app.work, seat = get_set_seat{ pane, set = k }, repo = of.repo, of = work::DiffsOf{ source, options = get_diff_options{ settings = app.store.settings, insist = k == 1 or k == 3 }, shape = get_diff_shape{ settings = app.store.settings }, .. }, wanted = list::items{ list = wanted } }
         }
     }
 

@@ -15,7 +15,7 @@ namespace zultree3 {
     enum Command: u8 {
         add_repo, clone_repo, new_repo, new_group, settings, quit,
         fetch, pull, push, new_branch, refresh, reveal, terminal, web, copy_path, rename, remove,
-        show_repos, show_branches, show_history, show_changes, back, forward, reset_layout,
+        show_repos, show_branches, show_history, show_changes, show_files, find_file, back, forward, reset_layout,
         diff_split, diff_wrap, diff_blanks, diff_whole,
         move_files, discard_files, discard_all, stash, commit,
         new_terminal, copy_text, paste_text, select_text, page_up, page_down, line_up, line_down, to_top, to_bottom, close_terminal, leave_terminal,
@@ -37,7 +37,7 @@ namespace zultree3 {
     // The height of the title bar the app draws itself.
     const TITLE_HEIGHT: f32 = 36.0
 
-    const COMMAND_COUNT: usize = 45
+    const COMMAND_COUNT: usize = 47
 
     const COMMANDS: [COMMAND_COUNT]CommandInfo = [
         CommandInfo{ command = Command::add_repo, name = "file.open", icon = ui::lucide::folder_open, keys = ui::Shortcut{ key = ui::Key::o, mods = CTRL }, menu = Menu::file, .. },
@@ -64,6 +64,8 @@ namespace zultree3 {
         CommandInfo{ command = Command::show_branches, name = "view.branches", keys = ui::Shortcut{ key = ui::Key::digit_2, mods = ui::MOD_ALT }, menu = Menu::view, .. },
         CommandInfo{ command = Command::show_history, name = "view.history", keys = ui::Shortcut{ key = ui::Key::digit_3, mods = ui::MOD_ALT }, menu = Menu::view, .. },
         CommandInfo{ command = Command::show_changes, name = "view.changes", keys = ui::Shortcut{ key = ui::Key::digit_4, mods = ui::MOD_ALT }, menu = Menu::view, .. },
+        CommandInfo{ command = Command::show_files, name = "view.files", keys = ui::Shortcut{ key = ui::Key::digit_5, mods = ui::MOD_ALT }, menu = Menu::view, .. },
+        CommandInfo{ command = Command::find_file, name = "view.find-file", icon = ui::lucide::file_search, keys = ui::Shortcut{ key = ui::Key::p, mods = CTRL }, menu = Menu::view, apart = true, .. },
         CommandInfo{ command = Command::back, name = "view.back", icon = ui::lucide::chevron_left, keys = ui::Shortcut{ key = ui::Key::left_bracket, mods = CTRL }, menu = Menu::view, apart = true, .. },
         CommandInfo{ command = Command::forward, name = "view.forward", icon = ui::lucide::chevron_right, keys = ui::Shortcut{ key = ui::Key::right_bracket, mods = CTRL }, menu = Menu::view, .. },
         CommandInfo{ command = Command::reset_layout, name = "view.reset-layout", icon = ui::lucide::layout_dashboard, menu = Menu::view, apart = true, .. },
@@ -103,7 +105,7 @@ namespace zultree3 {
     // The tab it shows; null for another command.
     fn get_panel { command: Command } -> ?u64 {
         return match command {
-            show_repos => TAB_REPOS, show_branches => TAB_BRANCHES, show_history => TAB_HISTORY, show_changes => TAB_CHANGES,
+            show_repos => TAB_REPOS, show_branches => TAB_BRANCHES, show_history => TAB_HISTORY, show_changes => TAB_CHANGES, show_files => TAB_FILES,
             else => null,
         }
     }
@@ -118,7 +120,7 @@ namespace zultree3 {
             reveal => tr::command_reveal{ lang }, terminal => tr::command_terminal{ lang }, web => tr::command_web{ lang }, copy_path => tr::command_copy_path{ lang },
             rename => tr::command_rename{ lang }, remove => tr::command_remove{ lang },
             back => tr::command_back{ lang }, forward => tr::command_forward{ lang },
-            reset_layout => tr::command_reset_layout{ lang },
+            reset_layout => tr::command_reset_layout{ lang }, find_file => tr::command_find_file{ lang },
             diff_split => tr::settings_diff_split{ lang }, diff_wrap => tr::settings_wrap{ lang }, diff_blanks => tr::diff_blanks{ lang }, diff_whole => tr::settings_whole{ lang },
             move_files => tr::command_move_files{ lang }, discard_files => tr::command_discard_files{ lang }, discard_all => tr::changes_discard_all{ lang }, stash => tr::command_stash{ lang }, commit => tr::command_commit{ lang },
             new_terminal => tr::command_new_terminal{ lang }, copy_text => tr::terminal_copy{ lang }, paste_text => tr::terminal_paste{ lang }, select_text => tr::terminal_select_all{ lang },
@@ -132,6 +134,7 @@ namespace zultree3 {
         if tab == TAB_REPOS { return tr::tab_repos{ lang } }
         if tab == TAB_BRANCHES { return tr::tab_branches{ lang } }
         if tab == TAB_HISTORY { return tr::tab_history{ lang } }
+        if tab == TAB_FILES { return tr::tab_files{ lang } }
         return tr::tab_changes{ lang }
     }
 
@@ -146,7 +149,7 @@ namespace zultree3 {
     fn find_hindrance { app: App, command: Command, repo: u64 } -> Hindrance {
         if command == Command::back or command == Command::forward { return if can_go{ app, by = if command == Command::back { -1 } else { 1 } } { Hindrance::none } else { Hindrance::no_way } }
         match command {
-            add_repo | clone_repo | new_repo | new_group | settings | quit | reset_layout | show_repos | show_branches | show_history | show_changes | diff_split | diff_wrap | diff_blanks | diff_whole => { return Hindrance::none }
+            add_repo | clone_repo | new_repo | new_group | settings | quit | reset_layout | show_repos | show_branches | show_history | show_changes | show_files | diff_split | diff_wrap | diff_blanks | diff_whole => { return Hindrance::none }
             else => {}
         }
         // Of the terminal they are used in, which has them only where it can (terminal_view.ctx).
@@ -161,6 +164,7 @@ namespace zultree3 {
         if facts.place is missing | failed { return Hindrance::not_there }
         if command == Command::reveal or command == Command::terminal or command == Command::new_terminal { return Hindrance::none }
         if facts.place is not_repository { return Hindrance::not_there }
+        if command == Command::find_file { return Hindrance::none }
         if command == Command::web { return if facts.remotes == 0 { Hindrance::no_remote } else { Hindrance::none } }
         if command == Command::stash { return if has_conflicts{ app, repo = facts.repo.id } { Hindrance::conflicts } else if has_changes{ app, repo = facts.repo.id } { Hindrance::none } else { Hindrance::nothing_changed } }
         if is_doing{ facts, command } { return Hindrance::running }
@@ -241,6 +245,10 @@ namespace zultree3 {
             rename => { start_rename{ &app, key = make_repo_key{ repo = to } } }
             remove => { ask_remove{ &app, repo = to } }
             diff_split | diff_wrap | diff_blanks | diff_whole => { toggle_diff{ &app, command } }
+            find_file => { if let view = find_view{ &app, repo = app.store.active } {
+                bring_panel{ tabs = &app.tabs, tab = TAB_FILES }
+                open_finder{ view }
+            } }
             back => { go{ &app, by = -1 } }
             forward => { go{ &app, by = 1 } }
             reset_layout => { reset_tabs{ tabs = &app.tabs } }

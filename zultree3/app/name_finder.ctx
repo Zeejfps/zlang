@@ -1,0 +1,221 @@
+// Finding a file by its name: the paths of a repository ranked by how well they fit what is typed. No window:
+// name_finder_test.ctx tests it without one.
+//
+//   NameFinder       what is typed, and the paths that fit it, the best first
+//   follow_names     goes on with the ranking, some of the paths in a frame: whether there is more to do
+//   rate_path        how well one fits, 0 for not at all
+//
+// What is typed is a name whose folder isn't known, a part of a path, a name with a letter or two wrong, or a pattern with
+// `*` and `?`. Case is no matter.
+
+use std::{ascii, heap, list}
+
+namespace zultree3 {
+    // Past this many another letter is what helps.
+    const FOUND_MOST: usize = 200
+    const FOUND_TEXT: usize = 256
+    // How many paths a frame ranks.
+    const RANK_STEP: usize = 20000
+
+    struct RankedPath { path: git::Span, score: u32 }
+
+    // `text` has the paths of `found`, whose order is final once `next` is at the end of the names they were ranked
+    // from; until then `best` is what is known, in those names. `more`: some that fit were left out. `of`: the names'
+    // version and what was typed, hashed. `cursor`: a place in `found`.
+    struct NameFinder {
+        open: bool = false, focus: bool = false, typed: [FOUND_TEXT]u8 = [0; FOUND_TEXT], typed_len: usize = 0,
+        best: list::List(RankedPath, heap::Heap), more: bool = false, next: usize = 0, of: u64 = 0, ranking: bool = false,
+        text: git::Text, found: list::List(git::Span, heap::Heap), found_more: bool = false, cursor: usize = 0,
+    }
+
+    fn make_name_finder { heap: *mut heap::Heap } -> NameFinder { return NameFinder{ best = list::new(RankedPath){ realloc = heap::alloc, heap }, text = git::make_text{ heap }, found = list::new(git::Span){ realloc = heap::alloc, heap }, .. } }
+
+    fn free_name_finder { mut finder: NameFinder } {
+        list::free{ list = &finder.best }
+        list::free{ list = &finder.text }
+        list::free{ list = &finder.found }
+    }
+
+    fn close_finder { mut finder: NameFinder } {
+        finder.open = false
+        finder.typed_len = 0
+        finder.of = 0
+        finder.ranking = false
+        list::clear{ list = &finder.best }
+        list::clear{ list = &finder.found }
+        list::clear{ list = &finder.text }
+    }
+
+    // As it is compared: without what is around it, small, with `/`, and without a `./` before it.
+    fn read_query { typed: []u8, into: []mut u8 } -> []u8 {
+        let own = git::trim{ text = typed }
+        let mut from: usize = 0
+        while from < own.len and (own[from] == '.' or own[from] == '/' or own[from] == '\\') { from = from + 1 }
+        let mut n: usize = 0
+        for c in own[from..] {
+            into[n] = if c == '\\' { '/' } else { ascii::to_lower{ c } }
+            n = n + 1
+        }
+        return into[..n]
+    }
+
+    fn is_finding { finder: NameFinder } -> bool { return finder.open and git::trim{ text = finder.typed[..finder.typed_len] }.len > 0 }
+
+    // `names`: each with a NUL after it, `version` another when they are.
+    fn follow_names { mut finder: NameFinder, names: []u8, version: u64 } -> !bool {
+        let mut room: [FOUND_TEXT]u8
+        let query = read_query{ typed = finder.typed[..finder.typed_len], into = room[..] }
+        let key = (@hash(query) ^ (version *% 11400714819323198485)) | 1
+        if finder.of != key {
+            finder.of = key
+            finder.next = 0
+            finder.more = false
+            finder.ranking = true
+            list::clear{ list = &finder.best }
+        }
+        if not finder.ranking { return false }
+        let mut fields = git::Fields{ text = names, at = if query.len == 0 { names.len } else { @min(finder.next, names.len) } }
+        for _ in 0..RANK_STEP {
+            let span = git::next_field{ &fields } ifnull { break }
+            let score = rate_path{ path = names[span.at..span.at + span.len], query }
+            if score > 0 { try add_ranked{ &finder, names, one = RankedPath{ path = span, score } } }
+        }
+        finder.next = fields.at
+        if fields.at < names.len { return true }
+        // All of them were looked at: they take the place of those shown.
+        finder.ranking = false
+        list::clear{ list = &finder.text }
+        list::clear{ list = &finder.found }
+        for r in list::items{ list = finder.best } { try list::push{ list = &finder.found, item = try git::add_text{ text = &finder.text, bytes = names[r.path.at..r.path.at + r.path.len] } } }
+        finder.found_more = finder.more
+        finder.cursor = 0
+        return false
+    }
+
+    fn is_ranked_before { names: []u8, a: RankedPath, b: RankedPath } -> bool {
+        if a.score != b.score { return a.score > b.score }
+        if a.path.len != b.path.len { return a.path.len < b.path.len }
+        return is_text_before{ a = names[a.path.at..a.path.at + a.path.len], b = names[b.path.at..b.path.at + b.path.len] }
+    }
+
+    fn add_ranked { mut finder: NameFinder, names: []u8, one: RankedPath } -> ! {
+        let full = finder.best.len == FOUND_MOST
+        if full {
+            finder.more = true
+            if not is_ranked_before{ names, a = one, b = list::items{ list = finder.best }[FOUND_MOST - 1] } { return }
+        } else { try list::push{ list = &finder.best, item = one } }
+        let best = list::items{ list = finder.best }
+        let mut i = best.len - 1
+        while i > 0 and is_ranked_before{ names, a = one, b = best[i - 1] } {
+            best[i] = best[i - 1]
+            i = i - 1
+        }
+        best[i] = one
+    }
+
+    // ---- how well one fits
+
+    // A name longer than this fits by its letters only as they are.
+    const WRONG_MOST: usize = 128
+
+    // `query` as read_query gives it.
+    fn rate_path { path: []u8, query: []u8 } -> u32 {
+        if query.len == 0 { return 0 }
+        let name = get_file_name{ path }
+        let wanted = get_file_name{ path = query }
+        if git::find_byte{ text = query, byte = '*' } != null or git::find_byte{ text = query, byte = '?' } != null {
+            if fits_pattern{ text = path, pattern = query } { return 900 }
+            return if fits_pattern{ text = name, pattern = wanted } { 800 } else { 0 }
+        }
+        if is_same_small{ text = path, small = query } { return 1000 }
+        if path.len > query.len and path[path.len - query.len - 1] == '/' and is_same_small{ text = path[path.len - query.len..], small = query } { return if wanted.len < query.len { 900 } else { 850 } }
+        if is_same_small{ text = name, small = wanted } { return if wanted.len == query.len { 850 } else { 800 } }
+        // Who types a folder too means that one.
+        if wanted.len < query.len and has_small{ text = path, small = query } { return 780 }
+        let stem = get_stem{ name }
+        let wanted_stem = get_stem{ name = wanted }
+        if wanted_stem.len > 0 and is_same_small{ text = stem, small = wanted_stem } { return 750 }
+        if has_small{ text = path, small = query } { return 700 }
+        if wanted.len > 0 and has_small{ text = name, small = wanted } { return 650 }
+        let far = @min(count_wrong{ text = name, small = wanted }, count_wrong{ text = stem, small = wanted_stem })
+        if far < 3 { return 600 - far * 50 }
+        if has_letters{ text = name, small = wanted } { return 380 }
+        return if has_letters{ text = path, small = query } { 300 } else { 0 }
+    }
+
+    // Without its ending; a name that begins with its only dot has none.
+    fn get_stem { name: []u8 } -> []u8 {
+        let dot = git::find_last_byte{ text = name, byte = '.' } ifnull { return name }
+        return if dot == 0 { name } else { name[..dot] }
+    }
+
+    fn is_same_small { text: []u8, small: []u8 } -> bool {
+        if text.len != small.len { return false }
+        for c at i in text { if ascii::to_lower{ c } != small[i] { return false } }
+        return true
+    }
+
+    fn has_small { text: []u8, small: []u8 } -> bool {
+        if small.len == 0 or text.len < small.len { return false }
+        for i in 0..text.len - small.len + 1 { if ascii::to_lower{ c = text[i] } == small[0] and is_same_small{ text = text[i..i + small.len], small } { return true } }
+        return false
+    }
+
+    // Whether all its letters are there in their order.
+    fn has_letters { text: []u8, small: []u8 } -> bool {
+        if small.len == 0 { return false }
+        let mut k: usize = 0
+        for c in text {
+            if ascii::to_lower{ c } != small[k] { continue }
+            k = k + 1
+            if k == small.len { return true }
+        }
+        return false
+    }
+
+    // How many letters are to be put in, taken out or changed; 3 for more than a name so long may have wrong, as a short
+    // one with one wrong is another.
+    fn count_wrong { text: []u8, small: []u8 } -> u32 {
+        let most: u32 = if small.len < 4 { 0 } else if small.len < 8 { 1 } else { 2 }
+        if most == 0 or text.len > WRONG_MOST or small.len > WRONG_MOST or text.len > small.len + most or small.len > text.len + most { return 3 }
+        let mut before: [WRONG_MOST + 1]u32
+        let mut now: [WRONG_MOST + 1]u32
+        for k in 0..small.len + 1 { before[k] = @as(u32, k) }
+        for c at i in text {
+            let own = ascii::to_lower{ c }
+            now[0] = @as(u32, i + 1)
+            let mut least = now[0]
+            for k in 1..small.len + 1 {
+                now[k] = @min(@min(now[k - 1] + 1, before[k] + 1), before[k - 1] + @as(u32, own != small[k - 1]))
+                least = @min(least, now[k])
+            }
+            if least > most { return 3 }
+            before = now
+        }
+        return if before[small.len] <= most { before[small.len] } else { 3 }
+    }
+
+    // `*` is for anything, folders too, `?` for one character.
+    fn fits_pattern { text: []u8, pattern: []u8 } -> bool {
+        let mut t: usize = 0
+        let mut p: usize = 0
+        let mut star: ?usize = null
+        let mut from: usize = 0
+        while t < text.len {
+            if p < pattern.len and (pattern[p] == '?' or pattern[p] == ascii::to_lower{ c = text[t] }) {
+                t = t + 1
+                p = p + 1
+            } else if p < pattern.len and pattern[p] == '*' {
+                star = p
+                p = p + 1
+                from = t
+            } else {
+                p = (star ifnull { return false }) + 1
+                from = from + 1
+                t = from
+            }
+        }
+        while p < pattern.len and pattern[p] == '*' { p = p + 1 }
+        return p == pattern.len
+    }
+}

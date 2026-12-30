@@ -17,12 +17,15 @@
 // again while it is wanted; if it comes to the same nothing is given, or, where only what is staged is
 // another, that alone.
 //
+// Files as they are on disk come the same way (`DiffsOf.plain`): the doc is then all of the file, with nothing changed
+// in it, and `DiffFacts.plain` says why there is none. git has no part in that, so it is of ignored files too.
+//
 // In terms of work.ctx: a DiffSet and all in it is the window's; its jobs are reads as others, in the
 // slots there are, but for one, which stays free for what the diffs depend on. A job has the files' paths
 // copied in its keep. What it finds is a ReadDiff, made on Work's heap by the task and moved: once posted
 // it is the window's, and once taken the app's.
 
-use std::{Fs, Proc, heap, list, map, slice, task}
+use std::{Fs, Proc, fs, heap, list, map, slice, task}
 
 namespace work {
     // How many of the slots diffs take at the most.
@@ -33,14 +36,18 @@ namespace work {
     const DIFF_LINES: u64 = 4000
 
     // What the diffs are of. `shape`: how the view will show them, which their rows are made for beforehand.
-    struct DiffsOf { source: git::Source, options: git::DiffOptions = git::DiffOptions{ .. }, shape: diffview::DiffShape = diffview::DiffShape{ .. } }
+    // `plain`: no diffs, but the files themselves on disk; `source` is `untracked` then.
+    struct DiffsOf { source: git::Source, plain: bool = false, options: git::DiffOptions = git::DiffOptions{ .. }, shape: diffview::DiffShape = diffview::DiffShape{ .. } }
 
     // `has`: the view has it (it has been given, and put in). `text`: with the file's whole new text, for the lines that the
     // diff leaves out. `lines`: about how many it changes, 0 where that isn't known.
     struct WantedDiff { path: []u8, from: ?[]u8 = null, has: bool = false, text: bool = false, lines: u64 = 0 }
 
+    // What was read of a file that is wanted plain, `none` of any other. Only one that has `lines` has a doc.
+    enum PlainFile: u8 { none, lines, empty, binary, large, missing }
+
     // What a diff says beside its lines; `shown` is git::Part's.
-    struct DiffFacts { body: git::Body = git::Body::nothing, old_mode: u32 = 0, new_mode: u32 = 0, old_lfs: ?git::LfsPointer = null, new_lfs: ?git::LfsPointer = null, pointer: ?git::Pointer = null, kept: git::Kept = git::Kept::there, shown: u64 = 0 }
+    struct DiffFacts { body: git::Body = git::Body::nothing, old_mode: u32 = 0, new_mode: u32 = 0, old_lfs: ?git::LfsPointer = null, new_lfs: ?git::LfsPointer = null, pointer: ?git::Pointer = null, kept: git::Kept = git::Kept::there, shown: u64 = 0, plain: PlainFile = PlainFile::none }
 
     // A diff that was read. `doc`: its lines, prepared and marked, made by std::alloc::new on Work's heap; null
     // where it has none, and where it is the `same` as was given last. `marks`: what of it is staged, for
@@ -107,7 +114,7 @@ namespace work {
     // The diffs the view `seat` wants now, the nearest first, in place of those it wanted before.
     fn want_diffs { mut work: Work, seat: u64, repo: u64, of: DiffsOf, wanted: []WantedDiff } -> ! {
         if let old = find_set{ work, seat } {
-            if old.repo != repo or old.of.source != of.source or old.of.options != of.options { leave_diffs{ &work, seat } } else { old.of.shape = of.shape }
+            if old.repo != repo or old.of.source != of.source or old.of.plain != of.plain or old.of.options != of.options { leave_diffs{ &work, seat } } else { old.of.shape = of.shape }
         }
         let set = find_set{ work, seat } ifnull {
             if find_entry{ work, repo } == null { return }
@@ -397,6 +404,7 @@ namespace work {
 
     fn read_diff_batch { mut proc: Proc, mut fs: Fs, mut said: git::Said, line: Line, wake: &thread fn{}, errand: Errand, of: DiffsOf, files: []DiffToRead } -> ! {
         let heap = said.heap
+        if of.plain { return try read_plain_files{ &fs, heap, line, wake, errand, of, files } }
         let mut asked = list::new(git::DiffFile){ realloc = heap::alloc, heap }
         defer list::free{ list = &asked }
         let mut diffs = list::new(git::Diff){ realloc = heap::alloc, heap }
@@ -479,6 +487,54 @@ namespace work {
 
     // The most of a file that is read whole, for the lines a diff leaves out.
     const WHOLE_MOST: usize = 0x2000000
+
+    fn read_plain_files { mut fs: Fs, heap: *mut heap::Heap, line: Line, wake: &thread fn{}, errand: Errand, of: DiffsOf, files: []DiffToRead } -> ! {
+        for f in files {
+            try task::check{ cancel = &fs }
+            let read = try make_read_diff{ heap, path = f.path }
+            let given = fill_plain_file{ &fs, heap, dir = errand.dir, shape = of.shape, file = f, read } iferr err{ error } {
+                drop_read_diff{ heap, read }
+                return error
+            }
+            if f.given == given {
+                drop_read_diff{ heap, read }
+                post{ line, wake, errand, out = Out::diff{ file = f.file, read = null, given } }
+            } else {
+                post{ line, wake, errand, out = Out::diff{ file = f.file, read, given } }
+            }
+        }
+    }
+
+    fn fill_plain_file { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, shape: diffview::DiffShape, file: DiffToRead, read: *mut ReadDiff } -> !GivenDiff {
+        let mut path = git::make_text{ heap }
+        defer list::free{ list = &path }
+        try git::join_path{ dir, path = file.path, into = &path }
+        let mut text = git::make_text{ heap }
+        defer list::free{ list = &text }
+        let mut found = try git::read_disk{ &fs, path = list::items{ list = path }, most = WHOLE_MOST, into = &text }
+        if found is link {
+            // What it leads to; one that leads nowhere is as good as gone.
+            found = if let real = fs::resolve{ &fs, heap, realloc = heap::alloc, path = list::items{ list = path } } iferr null {
+                defer _ = std::alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = real, count = 0 } iferr {}
+                try git::read_disk{ &fs, path = real, most = WHOLE_MOST, into = &text }
+            } else { git::Found::missing }
+        }
+        let bytes: []u8 = list::items{ list = text }
+        let plain = match found {
+            missing | link => PlainFile::missing,
+            too_large => PlainFile::large,
+            bytes => if bytes.len == 0 { PlainFile::empty } else if git::is_binary{ bytes } { PlainFile::binary } else { PlainFile::lines },
+        }
+        read.facts.plain = plain
+        // As the view has it: nothing is made of it.
+        let given = GivenDiff{ shown = @hash(bytes) ^ @as(u64, @as(u8, plain)), marks = 0, text = true }
+        if file.given == given or plain != PlainFile::lines { return given }
+        let doc = try std::alloc::new(diffview::DiffDoc, heap::Heap){ realloc = heap::alloc, heap, value = diffview::make_diff_doc{ heap, path = file.path, old_path = "" } }
+        read.doc = doc
+        try diffview::set_plain_text{ doc, text = git::skip_mark{ bytes } }
+        try diffview::prepare_diff{ doc, shape = diffview::fit_shape{ doc = doc.*, shape } }
+        return given
+    }
 
     // The lines of a git::Diff as a DiffDoc's. Pure.
     fn fill_doc { doc: *mut diffview::DiffDoc, diff: git::Diff } -> ! {

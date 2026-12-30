@@ -1,0 +1,38 @@
+# By its name, from anywhere; the arrows go through what was found, Enter opens it and shows where it is.
+frames 4
+key p ctrl
+frames 4
+expect "file name" focused
+type "zzzz"
+frames 4
+text "found count" "No results"
+key a ctrl
+type "one"
+frames 5
+text "found/#0/path" "src/deep/one.rs"
+shot {shot}-found.png
+key a ctrl
+type "rs"
+frames 5
+text "found count" "2"
+key down
+frames 5
+text "file path" "src/deep/one.rs"
+key enter
+frames 6
+text "disk/#3/name" "one.rs"
+expect "disk/#3" selected
+# Escape leaves it, and what was typed isn't there the next time.
+key p ctrl
+frames 3
+type "main"
+frames 3
+key escape
+frames 4
+expect "disk/#0"
+click "find file"
+frames 3
+text "file name" ""
+click "close finder"
+frames 3
+expect "find file" unchecked

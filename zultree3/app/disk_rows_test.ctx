@@ -1,0 +1,121 @@
+// The Files tab's rows, and finding a file by its name, without a window.
+
+use std::{Mem, Test, heap, list}
+
+namespace zultree3_tests {
+    // `a/ .b! c.txt` as the entries of `path`: `/` for a folder, `!` for what is ignored.
+    fn add_folder { mut folders: git::Folders, path: []u8, entries: []u8 } -> ! {
+        let own = try git::add_text{ text = &folders.text, bytes = path }
+        let first = @as(u32, folders.entries.len)
+        let mut at: usize = 0
+        while at < entries.len {
+            let len = git::find_byte{ text = entries[at..], byte = ' ' } ifnull (entries.len - at)
+            let mut name = entries[at..at + len]
+            let ignored = name[name.len - 1] == '!'
+            if ignored { name = name[..name.len - 1] }
+            let folder = name[name.len - 1] == '/'
+            if folder { name = name[..name.len - 1] }
+            try list::push{ list = &folders.entries, item = git::DiskEntry{ name = try git::add_text{ text = &folders.text, bytes = name }, kind = if folder { git::EntryKind::folder } else { git::EntryKind::file }, link = false, ignored } }
+            at = at + len + 1
+        }
+        try list::push{ list = &folders.folders, item = git::Folder{ path = own, first, count = @as(u32, folders.entries.len) - first, there = true } }
+    }
+
+    // A row a line: two blanks for each folder it is in, its name, `+` for an open folder, `~` for what is dim.
+    fn write_disk_rows { heap: *mut heap::Heap, tree: zultree3::DiskTree } -> ![]u8 {
+        let mut out = git::make_text{ heap }
+        for r in list::items{ list = tree.rows } {
+            for _ in 0..r.depth { try git::push_fmt{ into = &out, text = @fmt("  ") } }
+            try git::push_fmt{ into = &out, text = @fmt("{}{}{}\n", zultree3::get_disk_path{ tree, row = r }[r.name..], if r.open { "+" } else { "" }, if r.dim { "~" } else { "" }) }
+        }
+        return try list::take{ list = &out }
+    }
+
+    #test
+    fn rows_are_the_open_folders { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut tree = zultree3::make_disk_tree{ heap = &h }
+        defer zultree3::free_disk_tree{ &tree }
+        // In any order, and one whose own folder is closed.
+        for path in ["src/deep", "src-old", "src", "gone", "lib/far"] { try zultree3::set_folder_open{ &tree, path, open = true } }
+        try zultree3::write_wanted{ &tree }
+        let wanted: []u8 = list::items{ list = tree.wanted }
+        @expect(&t, wanted == "gone\x00src\x00src-old\x00src/deep\x00")
+        let mut folders = git::make_folders{ heap = &h }
+        defer git::free_folders{ &folders }
+        try add_folder{ &folders, path = "", entries = "lib/ out/! src/ src-old/ .env a.txt" }
+        try add_folder{ &folders, path = "src", entries = "deep/ m.rs" }
+        try add_folder{ &folders, path = "src/deep", entries = "x.rs y.log!" }
+        // What is in `src-old` has not been read yet.
+        try zultree3::make_disk_rows{ &tree, folders }
+        @expect(&t, try write_disk_rows{ heap = &h, tree } == "lib\nout~\nsrc+\n  deep+\n    x.rs\n    y.log~\n  m.rs\nsrc-old+\n.env~\na.txt\n")
+        @expect(&t, not zultree3::is_folder_open{ tree, path = "gone" } and zultree3::is_folder_open{ tree, path = "lib/far" })
+        // The lines of the tree: `deep` isn't the last of its folder, so its line goes on beside what is in it.
+        let deep = zultree3::find_disk_row{ tree, path = "src/deep/x.rs" } ifnull 0
+        @expect(&t, list::items{ list = tree.rows }[deep].continues == 1 and not list::items{ list = tree.rows }[deep].last)
+
+        // Closed, what was in it is gone at once.
+        try zultree3::toggle_folder{ &tree, at = zultree3::find_disk_row{ tree, path = "src" } ifnull 0 }
+        @expect(&t, try write_disk_rows{ heap = &h, tree } == "lib\nout~\nsrc\nsrc-old+\n.env~\na.txt\n")
+        @expect(&t, zultree3::is_folder_open{ tree, path = "src/deep" })
+        tree.hides = true
+        try zultree3::make_disk_rows{ &tree, folders }
+        @expect(&t, try write_disk_rows{ heap = &h, tree } == "lib\nsrc\nsrc-old+\na.txt\n")
+
+        // Kept as text; and all above a path opened.
+        let mut text = git::make_text{ heap = &h }
+        try zultree3::write_open{ tree, into = &text }
+        let mut again = zultree3::make_disk_tree{ heap = &h }
+        defer zultree3::free_disk_tree{ tree = &again }
+        try zultree3::read_open{ tree = &again, text = list::items{ list = text } }
+        @expect(&t, again.open.len == tree.open.len and zultree3::is_folder_open{ tree = again, path = "src/deep" })
+        try zultree3::reveal_path{ tree = &again, path = "p/q/r.txt" }
+        let cursor: []u8 = list::items{ list = again.cursor }
+        @expect(&t, zultree3::is_folder_open{ tree = again, path = "p" } and zultree3::is_folder_open{ tree = again, path = "p/q" } and cursor == "p/q/r.txt")
+    }
+
+    #test
+    fn names_are_found_as_people_type_them { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let names = "README.md\x00src/app/Files.ctx\x00src/app/files_pane.ctx\x00src/work/files.txt\x00src/work/status.ctx\x00docs/profiles.md\x00"
+        for case in [
+            FindCase{ typed = "files.ctx", found = "src/app/Files.ctx" },
+            FindCase{ typed = " ./work/files ", found = "src/work/files.txt" },
+            FindCase{ typed = "app\\files.ctx", found = "src/app/Files.ctx" },
+            FindCase{ typed = "stauts.ctx", found = "src/work/status.ctx" },
+            FindCase{ typed = "*pane*", found = "src/app/files_pane.ctx" },
+            FindCase{ typed = "fpc", found = "src/app/files_pane.ctx" },
+            FindCase{ typed = "readme", found = "README.md" },
+            FindCase{ typed = "zzz", found = "" },
+        ] {
+            let mut finder = zultree3::make_name_finder{ heap = &h }
+            finder.open = true
+            for c at i in case.typed { finder.typed[i] = c }
+            finder.typed_len = case.typed.len
+            @expect(&t, not try zultree3::follow_names{ &finder, names, version = 1 })
+            let first: []u8 = if finder.found.len > 0 { git::view{ text = finder.text, span = list::items{ list = finder.found }[0] } } else { "" }
+            @expect(&t, first == case.found)
+            zultree3::free_name_finder{ &finder }
+        }
+    }
+
+    struct FindCase { typed: []u8, found: []u8 }
+
+    // Of very many the best are kept, over several frames, and it says that there are more.
+    #test
+    fn many_names_are_ranked_bit_by_bit { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut names = git::make_text{ heap = &h }
+        for i in 0..50000 { try git::push_fmt{ into = &names, text = @fmt("d{}/item{}.rs\x00", i % 7, i) } }
+        let mut finder = zultree3::make_name_finder{ heap = &h }
+        finder.open = true
+        for c at i in "item4999" { finder.typed[i] = c }
+        finder.typed_len = 8
+        let mut frames: u32 = 1
+        while try zultree3::follow_names{ &finder, names = list::items{ list = names }, version = 1 } { frames = frames + 1 }
+        @expect(&t, frames == 3 and finder.found.len == zultree3::FOUND_MOST and finder.found_more)
+        @expect(&t, git::view{ text = finder.text, span = list::items{ list = finder.found }[0] } == "d1/item4999.rs")
+        @expect(&t, not try zultree3::follow_names{ &finder, names = list::items{ list = names }, version = 1 })
+        zultree3::free_name_finder{ &finder }
+    }
+}

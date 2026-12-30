@@ -2,7 +2,7 @@
 // have are form.ctx's. Those of Changes are in discard.ctx and operation.ctx, of branches in
 // branch_dialogs.ctx and clean_dialog.ctx, of remotes in sync_dialogs.ctx, of tags and stashes in
 // tag_dialogs.ctx and stash_dialogs.ctx, those that merge, rebase and reset in merge_dialogs.ctx and
-// reset_dialog.ctx, of terminals in terminal_dialogs.ctx, of worktrees and submodules in worktree_dialogs.ctx and module_dialogs.ctx, the
+// reset_dialog.ctx, of terminals in terminal_dialogs.ctx, of the Files tab in disk_dialogs.ctx, of worktrees and submodules in worktree_dialogs.ctx and module_dialogs.ctx, the
 // identity profiles in profiles_dialog.ctx with their accounts in accounts.ctx, a repo's icon in icon_dialog.ctx, and Clone is clone_dialog.ctx's.
 
 use std::{Fs, heap, list}
@@ -54,6 +54,9 @@ namespace zultree3 {
         customize{ repo: u64 },
         rename_terminal{ tab: u64 },
         paste_lines{ tab: u64, lines: usize },      // into a terminal; `text` is the first
+        // disk_dialogs.ctx. `text` is the path of what is thrown away.
+        new_entry{ repo: u64, folder: bool },
+        throw_away{ repo: u64, folder: bool },
     }
 
     // `ticket`: the action it waits for, 0 for none, TICKET_WAITS for the end of shells (terminals.ctx). `gist` and `words`: how that failed.
@@ -153,6 +156,7 @@ namespace zultree3 {
         if app.dialog.kind is remove_worktree and report.action is unlock_worktree { return true }
         close_dialog{ &app }
         // What follows from it.
+        if is_well{ end } { settle_disk{ &app, repo = report.repo, action = report.action } }
         if end is done or end is partly or report.action is init | clone { say_end{ &app, report, end } }
         return true
     }
@@ -220,6 +224,8 @@ namespace zultree3 {
             customize{ repo } => { show_customize{ &ui, &fs, &app, repo } }
             rename_terminal{ tab } => { show_rename_terminal{ &ui, &app, tab } }
             paste_lines{ tab, lines } => { show_paste{ &ui, &app, tab, lines } }
+            new_entry{ repo, folder } => { show_new_entry{ &ui, &fs, &app, repo, folder } }
+            throw_away{ repo, folder } => { show_throw_away{ &ui, &app, repo, folder } }
         }
         show_losing{ &ui, &app }
         if app.details.open { show_details{ &ui, &app } }

@@ -65,6 +65,7 @@ value "a.txt/header" 1
 # In a narrow tab the tree goes, and its buttons for all are over the files.
 key digit_1 alt
 key digit_2 alt
+key digit_5 alt
 resize 560 700
 frames 4
 shot {shot}-narrow.png

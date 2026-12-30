@@ -211,8 +211,9 @@ namespace ui {
     union DockStep { none, tab{ id: u64 }, panel{ id: u64 }, empty{ group: u8 } }
 
     // A tab's header as the program gave it this frame; `tip`: its tooltip when that is not its label
-    // (set_dock_tab_tip); `icon`: before its label (set_dock_tab_icon); `menu`: its menu was begun.
-    struct DockLabel { text: Span = Span{ .. }, tip: Span = Span{ .. }, icon: ?Icon = null, dot: ?Color = null, closable: bool = true, menu: bool = false }
+    // (set_dock_tab_tip); `icon`: before its label (set_dock_tab_icon); `menu`: its menu was begun; `italic`: its
+    // label's letters are (set_dock_tab_italic).
+    struct DockLabel { text: Span = Span{ .. }, tip: Span = Span{ .. }, icon: ?Icon = null, dot: ?Color = null, closable: bool = true, menu: bool = false, italic: bool = false }
 
     // A button the program puts in a group's strip right after its tabs (a new tab of the
     // group's kind): its icon, its tooltip and the program's key for it, which a click gives back
@@ -526,6 +527,18 @@ namespace ui {
         dock.labels[k].icon = icon
         name_dock_tab{ &dock, tab = dock.tabs[k], info = dock.labels[k] }
     }
+
+    // The label of the tab being asked for in the theme's italic face, after its set_dock_tab: one that isn't there to
+    // stay, as a preview that the next takes over.
+    fn set_dock_tab_italic { mut dock: Dock } {
+        if dock.phase != DOCK_ASK or dock.asked >= dock.count { return }
+        let k = @as(usize, dock.asked)
+        dock.labels[k].italic = true
+        name_dock_tab{ &dock, tab = dock.tabs[k], info = dock.labels[k] }
+    }
+
+    // The face of a tab's label.
+    fn get_dock_font { theme: Theme, info: DockLabel } -> Font { return if info.italic { get_style_font{ theme, style = FontStyle::italic } } else { theme.font } }
 
     // A button in the strip of the group being asked for, right after its tabs, with `icon` and
     // `tip` (copied, so it may be a buffer of the program's): a new tab of the group's kind. Called
@@ -1084,7 +1097,7 @@ namespace ui {
         if info.icon != null { controls = add_pixels{ a = controls, b = add_pixels{ a = to_pixels{ ui, length = get_dock_icon_width{ theme = t } }, b = gap } } }
         if info.closable { controls = add_pixels{ a = controls, b = add_pixels{ a = to_pixels{ ui, length = DOCK_CLOSE_SIDE }, b = gap } } }
         let dots = measure_text{ &ui, font = t.font, size, text = text::DOTS }
-        let words = measure_text{ &ui, font = t.font, size, text = label }
+        let words = measure_text{ &ui, font = get_dock_font{ theme = t, info }, size, text = label }
         let w = add_pixels{ a = sub_pixels{ a = controls, b = dots }, b = words }
         let held = pick_min_i32{ a = w, b = pick_max_i32{ a = most, b = controls } }
         return pick_max_i32{ a = held, b = to_pixels{ ui, length = t.control_height } }
@@ -1155,7 +1168,7 @@ namespace ui {
         }
         let color = if on or ghost != null { t.text } else { t.text_muted }
         if let icon = info.icon { add_dock_icon{ &ui, icon, color } }
-        add_text{ &ui, text = label, style = TextStyle{ color, overflow = Overflow::ellipsis, .. }, box = Box{ width = GROW, .. } }
+        add_text{ &ui, text = label, style = TextStyle{ font = get_dock_font{ theme = t, info }, color, overflow = Overflow::ellipsis, .. }, box = Box{ width = GROW, .. } }
         if info.closable and ghost == null {
             if let it = close {
                 add_title_button{ &ui, it, icon = lucide::x, size = DOCK_CLOSE_ICON, side = DOCK_CLOSE_SIDE, label = ".close", enabled = true, flags = 0 }

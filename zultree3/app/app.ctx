@@ -17,6 +17,8 @@
 //                     file_body.ctx, diff_other.ctx what a file without lines has in place of them
 //   changes.ctx       has change_lists.ctx (what is listed), change_acts.ctx and part_acts.ctx (what is done),
 //                     operation.ctx, commit_box.ctx over commit_words.ctx, and discard.ctx
+//   disk.ctx          the Files tab, over disk_rows.ctx and name_finder.ctx, with disk_dialogs.ctx; file_tab.ctx a
+//                     file in a tab of its own
 //   dialog.ctx        the frame of a dialog                      dialogs.ctx    the dialogs, and which file has each
 //   merge_dialogs.ctx, reset_dialog.ctx         and those of the other files dialogs.ctx names
 //   form.ctx          the fields of a dialog                     losing.ctx     what an action would lose
@@ -40,8 +42,9 @@
 use std::{Fs, fs, heap, list}
 
 namespace zultree3 {
-    // What the host is to do after the frame. The path or the URL is in App.wish_text.
-    enum WishKind: u8 { none, pick_open, pick_new, pick_clone, pick_worktree, pick_key, pick_icon, reveal, terminal, web, link, copy, edit }
+    // What the host is to do after the frame. The path or the URL is in App.wish_text. `point_out`: the file or
+    // the folder there, seen in the system's file manager in the folder it is in.
+    enum WishKind: u8 { none, pick_open, pick_new, pick_clone, pick_worktree, pick_key, pick_icon, reveal, terminal, web, link, copy, edit, point_out }
 
     struct Wish { kind: WishKind = WishKind::none }
 
@@ -407,6 +410,7 @@ namespace zultree3 {
                         ui::set_dock_tab{ &ui, &dock, label, dot = null, closable = true }
                         let tip = write_opened_tip{ &ui, app, tab = id }
                         ui::set_dock_tab_tip{ &ui, &dock, tip }
+                        if let o = find_opened{ tabs = app.tabs, tab = id } { if o.passing { ui::set_dock_tab_italic{ &dock } } }
                         if let t = find_terminal{ app, tab = id } { add_terminal_items{ &ui, &app, &dock, t } }
                     }
                     ui::set_dock_tab_icon{ &dock, icon = get_tab_icon{ tabs = app.tabs, tab = id } }
@@ -420,6 +424,8 @@ namespace zultree3 {
                         show_history{ &ui, &app }
                     } else if id == TAB_CHANGES {
                         show_changes{ &ui, &app }
+                    } else if id == TAB_FILES {
+                        show_disk{ &ui, &app }
                     } else {
                         show_opened{ &ui, &app, tab = id, seat = Seat{ strip = ui::make_dock_id{ dock, part = "strip", node = dock.group }, keyed = dock.focused == dock.group } }
                     }

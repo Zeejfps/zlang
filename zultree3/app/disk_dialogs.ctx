@@ -1,0 +1,92 @@
+// What the Files tab asks: the name of a new file or folder, and whether one is to go to the trash. And what follows
+// from both in the tree and in the tabs of files.
+
+use std::{Fs, fs, heap, list}
+
+namespace zultree3 {
+    // In the folder `within`, empty for the top.
+    fn open_new_entry { mut app: App, repo: u64, within: []u8, folder: bool } {
+        let lang = app.lang
+        if not open_form{ &app, kind = DialogKind::new_entry{ repo, folder }, title = if folder { tr::disk_new_folder_title{ lang } } else { tr::disk_new_file_title{ lang } } } { return }
+        set_text{ into = &app.dialog.form.was, text = within }
+    }
+
+    fn show_new_entry { mut ui: ui::Ui, mut fs: Fs, mut app: App, repo: u64, folder: bool } {
+        let lang = ui.lang
+        let found = store::find_repo{ store = app.store, repo } ifnull {
+            close_dialog{ &app }
+            return
+        }
+        let busy = is_busy{ app }
+        let f = &app.dialog.form
+        let within = see_text{ text = f.was }
+        let frame = begin_frame{ &ui, name = "new entry", title = list::items{ list = app.dialog.title }, size = SMALL, busy }
+        let entered = add_form_field{ &ui, name = "entry name", label = tr::disk_name{ lang }, text = &f.name, hint = "", enabled = not busy }
+        ui::write_fmt{ &ui, text = tr::disk_name_note{ lang, path = if within.len > 0 { within } else { found.name }, _ } }
+        let note = ui::take_text{ &ui }
+        let name = see_name{ text = f.name }
+        let mut path = git::make_text{ heap = app.heap }
+        defer list::free{ list = &path }
+        git::push_fmt{ into = &path, text = @fmt("{}{}{}", within, if within.len > 0 { "/" } else { "" }, name) } iferr { return }
+        let problem = git::check_new_path{ path = name }
+        let bad: ?[]u8 = match problem {
+            none => if is_entry_there{ &fs, heap = app.heap, dir = found.path, path = list::items{ list = path } } { tr::disk_name_taken{ lang } } else { null },
+            incomplete => null, sign => tr::disk_name_sign{ lang }, step => tr::disk_name_step{ lang }, rooted => tr::disk_name_rooted{ lang },
+        }
+        let status = get_form_status{ app, busy = tr::disk_making{ lang }, bad, idle = Status::hint{ text = note } }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_create{ lang }, can_go = bad == null and problem == git::PathProblem::none, status, entered, .. } }
+        if pressed == Pressed::go {
+            start_dialog_action{ &app, repo, action = work::Action::make_entry{ path = list::items{ list = path }, folder } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    fn is_entry_there { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, path: []u8 } -> bool {
+        let mut full = git::make_text{ heap }
+        defer list::free{ list = &full }
+        git::join_path{ dir, path, into = &full } iferr { return false }
+        return fs::get_kind{ &fs, path = list::items{ list = full } } is ok
+    }
+
+    fn open_throw_away { mut app: App, repo: u64, path: []u8, folder: bool } {
+        let lang = app.lang
+        _ = open_dialog{ &app, kind = DialogKind::throw_away{ repo, folder }, title = if folder { tr::disk_trash_folder_title{ lang } } else { tr::disk_trash_file_title{ lang } }, text = path }
+    }
+
+    fn show_throw_away { mut ui: ui::Ui, mut app: App, repo: u64, folder: bool } {
+        let lang = ui.lang
+        let path = list::items{ list = app.dialog.text }
+        let frame = begin_frame{ &ui, name = "throw away", title = list::items{ list = app.dialog.title }, size = SMALL, busy = is_busy{ app } }
+        if folder { ui::write_fmt{ &ui, text = tr::disk_trash_folder{ lang, name = get_file_name{ path }, _ } } } else { ui::write_fmt{ &ui, text = tr::disk_trash_file{ lang, name = get_file_name{ path }, _ } } }
+        let words = ui::take_text{ &ui }
+        add_words{ &ui, text = words }
+        add_path{ &ui, text = path }
+        let fresh = take_fresh{ &app }
+        let status = get_status{ app, busy = tr::disk_trashing{ lang }, idle = Status::nothing }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::disk_trash_go{ lang }, danger = true, status, fresh, .. } }
+        if pressed == Pressed::go {
+            start_dialog_action{ &app, repo, action = work::Action::throw_away{ path } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    // Of an action that did what it was to: what was made is seen in the tree, a file in a tab that stays; of what was
+    // thrown away the tabs close.
+    fn settle_disk { mut app: App, repo: u64, action: work::Action } {
+        match action {
+            make_entry{ path, folder } => {
+                let view = find_view{ &app, repo } ifnull { return }
+                reveal_path{ tree = &view.disk, path } iferr {}
+                if folder { set_folder_open{ tree = &view.disk, path, open = true } iferr {} } else { open_file{ &app, repo, path, stays = true } }
+                keep_open_folders{ &app, view }
+            }
+            throw_away{ path } => {
+                close_files_under{ tabs = &app.tabs, repo, path }
+                note_change{ &app }
+            }
+            else => {}
+        }
+    }
+}

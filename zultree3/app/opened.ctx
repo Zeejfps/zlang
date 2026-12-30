@@ -1,11 +1,14 @@
-// The tabs the user opened (tabs.ctx): a commit with its files and their diffs (commit_pane.ctx), or a
-// terminal (terminals.ctx), each on its own repo, active or not.
+// The tabs the user opened (tabs.ctx): a commit with its files and their diffs (commit_pane.ctx), a file (file_tab.ctx),
+// or a terminal (terminals.ctx), each on its own repo, active or not.
+
+use std::list
 
 namespace zultree3 {
-    // The tab's label: the commit's hash, and the repo's name where it isn't the
+    // The tab's label: the commit's hash, or the file's name, and the repo's name where it isn't the
     // active one.
     fn name_opened { mut ui: ui::Ui, app: App, tab: u64 } -> []u8 {
         let o = find_opened{ tabs = app.tabs, tab } ifnull { return "" }
+        if o.shown is file{ path } { return name_file_tab{ &ui, app, o, path } }
         let commit{ oid } = o.shown else { return name_terminal{ &ui, app, tab } }
         let mut hex: [git::HEX_MOST]u8
         let name = git::format_oid{ oid, into = hex[..] }[..7]
@@ -16,6 +19,10 @@ namespace zultree3 {
     // All of what the label is short for, the commit's first line, and the repo.
     fn write_opened_tip { mut ui: ui::Ui, app: App, tab: u64 } -> []u8 {
         let o = find_opened{ tabs = app.tabs, tab } ifnull { return "" }
+        if o.shown is file{ path } {
+            ui::write_fmt{ &ui, text = @fmt("{}\n{}", path, get_repo_name{ app, repo = o.repo }) }
+            return ui::take_text{ &ui }
+        }
         let commit{ oid } = o.shown else { return write_terminal_tip{ &ui, app, tab } }
         let mut subject: []u8 = ""
         for k in 0..2 {
@@ -25,6 +32,40 @@ namespace zultree3 {
         let mut hex: [git::HEX_MOST]u8
         ui::write_fmt{ &ui, text = @fmt("{}{}{}\n{}", git::format_oid{ oid, into = hex[..] }, if subject.len > 0 { "\n" } else { "" }, subject, get_repo_name{ app, repo = o.repo }) }
         return ui::take_text{ &ui }
+    }
+
+    // Its name, with as much of its folder's path as tells it from another file of that name that is open.
+    fn name_file_tab { mut ui: ui::Ui, app: App, o: Opened, path: []u8 } -> []u8 {
+        let name = get_file_name{ path }
+        let folder = get_parent{ path }
+        let mut from = folder.len
+        for other in list::items{ list = app.tabs.opened } {
+            if other.tab == o.tab or other.repo != o.repo { continue }
+            let file{ path = its } = other.shown else { continue }
+            if get_file_name{ path = its } != name { continue }
+            let far = get_parent{ path = its }
+            // Folder by folder from the end, until they differ.
+            let mut at = folder.len
+            while at > 0 {
+                at = git::find_last_byte{ text = folder[..at], byte = '/' } ifnull 0
+                let own = if at > 0 { folder[at + 1..] } else { folder }
+                if not (far == own or (far.len > own.len and far[far.len - own.len - 1] == '/' and far[far.len - own.len..] == own)) { break }
+            }
+            from = @min(from, at)
+        }
+        let more = if from == folder.len { "" } else if from > 0 { folder[from + 1..] } else { folder }
+        let active = o.repo == app.store.active
+        ui::write_fmt{ &ui, text = @fmt("{}{}{}{}{}{}", name, if more.len > 0 or not active { " (" } else { "" }, more, if more.len > 0 and not active { ", " } else { "" }, if active { "" } else { get_repo_name{ app, repo = o.repo } }, if more.len > 0 or not active { ")" } else { "" }) }
+        return ui::take_text{ &ui }
+    }
+
+    // `stays`: it is opened, and not only looked at.
+    fn open_file { mut app: App, repo: u64, path: []u8, stays: bool } {
+        _ = open_file_tab{ tabs = &app.tabs, repo, path, stays } iferr err{ error } {
+            note_trouble{ &app, error }
+            null
+        }
+        note_change{ &app }
     }
 
     fn open_commit { mut app: App, repo: u64, oid: git::Oid } { open_shown{ &app, repo, shown = Shown::commit{ oid } } }
@@ -54,6 +95,7 @@ namespace zultree3 {
             show_note{ &ui, icon = ui::lucide::folder_x, title = if state.place is missing { tr::note_missing{ lang } } else { tr::note_not_repository{ lang } }, hint = if let r = store::find_repo{ store = app.store, repo } { r.path } else { "" } }
             return
         }
+        if o.shown is file{ path } { show_file{ &ui, &app, pane = &pane.file, repo, path } }
         if o.shown is commit{ oid } { show_commit{ &ui, &app, pane = &pane.commit, repo, oid, roomy = true } }
     }
 }

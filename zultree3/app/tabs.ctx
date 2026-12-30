@@ -1,20 +1,25 @@
 // The dock's tabs, and the rules for them. No window: tabs_test.ctx tests it without one.
 //
-//   PANELS                four tabs that are always there; closed, one only hides
+//   PANELS                five tabs that are always there; closed, one only hides
 //   Tabs, Opened, Shown   the layout, and the tabs the user opened: each names a repo and what it
 //                         shows, and stays on that
 //   make_default_layout   PLAN.md's picture
 //   open_tab              a commit in a tab of its own; the one there is, if there is one
+//   open_file             a file in a tab: the one there is, the one that isn't there to stay, or a new one
 //   get_tab_icon          what is before a tab's name, wherever that is shown
 //   add_opened            a tab more, whatever there is: a terminal's (terminals.ctx)
-//   show_panel, hide_panel, reset_tabs, close_tabs_of
+//   show_panel, hide_panel, reset_tabs, close_tabs_of, close_files_under
 //   write_tabs, read_tabs     as text, for layout.json
 //
 // An opened tab goes to the group that the one focused last is in, or another opened one, or else to History's. A
 // terminal ends with the app, so its tab isn't written.
 //
+// A file that is only looked at is in a passing tab, one at the most: the next file looked at takes it over. One
+// that is opened stays.
+//
 // Layouts written before had two more panels, of the commit picked and of a file's diff (tabs 5 and 6), and files'
-// diffs in tabs of their own: read_tabs leaves those out, and nothing else moves.
+// diffs in tabs of their own: read_tabs leaves those out, and nothing else moves. In one written before there was a Files
+// panel that is behind Branches.
 
 use std::{arena, heap, json, list}
 
@@ -23,7 +28,9 @@ namespace zultree3 {
     const TAB_BRANCHES: u64 = 2
     const TAB_HISTORY: u64 = 3
     const TAB_CHANGES: u64 = 4
-    const PANELS: [4]u64 = [TAB_REPOS, TAB_BRANCHES, TAB_HISTORY, TAB_CHANGES]
+    // Not 5 or 6, which old layouts have.
+    const TAB_FILES: u64 = 7
+    const PANELS: [5]u64 = [TAB_REPOS, TAB_BRANCHES, TAB_HISTORY, TAB_CHANGES, TAB_FILES]
     // The first opened tab. Their numbers go up, and one is never used again.
     const TAB_OPENED: u64 = 256
 
@@ -32,15 +39,17 @@ namespace zultree3 {
     const BRANCHES_WIDTH: f32 = 258.0
     const SIDE_WIDTH: f32 = 430.0
 
-    // What an opened tab shows.
-    union Shown { commit{ oid: git::Oid }, terminal }
+    // What an opened tab shows. A file's path is from the repo's top folder; in an Opened it is the tabs' own.
+    union Shown { commit{ oid: git::Oid }, terminal, file{ path: []u8 } }
 
-    struct Opened { tab: u64, repo: u64, shown: Shown }
+    // `passing`: the next file looked at takes its place.
+    struct Opened { tab: u64, repo: u64, shown: Shown, passing: bool = false }
 
     struct Tabs {
         heap: *mut heap::Heap,
         layout: ui::DockLayout,
         opened: list::List(Opened, heap::Heap),
+        paths: list::List([]mut u8, heap::Heap),    // of the files opened
         next: u64 = TAB_OPENED,
         last: u64 = 0,                  // the opened tab focused last, 0 for none
         group: u8 = ui::DOCK_NONE,      // the group focused last
@@ -49,11 +58,32 @@ namespace zultree3 {
     }
 
     fn make_tabs { heap: *mut heap::Heap } -> Tabs {
-        return Tabs{ heap, layout = make_default_layout{}, opened = list::new(Opened){ realloc = heap::alloc, heap }, .. }
+        return Tabs{ heap, layout = make_default_layout{}, opened = list::new(Opened){ realloc = heap::alloc, heap }, paths = list::new([]mut u8){ realloc = heap::alloc, heap }, .. }
     }
 
     fn free_tabs { mut tabs: Tabs } {
+        for o in list::items{ list = tabs.opened } { free_shown{ &tabs, shown = o.shown } }
         list::free{ list = &tabs.opened }
+        list::free{ list = &tabs.paths }
+    }
+
+    fn free_shown { mut tabs: Tabs, shown: Shown } { if shown is file{ path } { drop_path{ &tabs, path } } }
+
+    // `path` is one the tabs made (keep_path), and nothing else has it.
+    fn drop_path { mut tabs: Tabs, path: []u8 } {
+        for own at i in list::items{ list = tabs.paths } {
+            if own.ptr != path.ptr { continue }
+            store::free_text{ heap = tabs.heap, text = own }
+            store::drop_at([]mut u8){ list = &tabs.paths, at = i }
+            return
+        }
+    }
+
+    fn keep_path { mut tabs: Tabs, path: []u8 } -> ![]u8 {
+        try list::reserve{ list = &tabs.paths, extra = 1 }
+        let own = try store::copy_text{ heap = tabs.heap, text = path }
+        try list::push{ list = &tabs.paths, item = own }
+        return own
     }
 
     fn is_panel { tab: u64 } -> bool {
@@ -68,22 +98,25 @@ namespace zultree3 {
 
     // Changes and History have GitBench's.
     fn get_tab_icon { tabs: Tabs, tab: u64 } -> ui::Icon {
-        if let o = find_opened{ tabs, tab } { return match o.shown { commit => ui::lucide::git_commit_horizontal, terminal => ui::lucide::square_terminal } }
+        if let o = find_opened{ tabs, tab } { return match o.shown { commit => ui::lucide::git_commit_horizontal, terminal => ui::lucide::square_terminal, file{ path } => get_file_icon{ name = get_file_name{ path } } } }
         if tab == TAB_REPOS { return ui::lucide::folder_git_2 }
         if tab == TAB_BRANCHES { return ui::lucide::git_branch }
         if tab == TAB_HISTORY { return ui::lucide::scroll_text }
+        if tab == TAB_FILES { return ui::lucide::folder_tree }
         return ui::lucide::file_pen_line
     }
 
     // ---- the default layout
 
-    //   Repos | Branches | History, Changes
+    //   Repos | Branches, Files | History, Changes
     fn make_default_layout {} -> ui::DockLayout {
         let mut layout = ui::make_dock_layout{}
         _ = ui::add_dock_tab{ &layout, tab = TAB_HISTORY, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 0.0 } }
         put_beside{ &layout, tab = TAB_CHANGES, with = TAB_HISTORY }
         _ = ui::show_dock_tab{ &layout, tab = TAB_HISTORY }
         _ = ui::add_dock_tab{ &layout, tab = TAB_BRANCHES, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = BRANCHES_WIDTH } }
+        put_beside{ &layout, tab = TAB_FILES, with = TAB_BRANCHES }
+        _ = ui::show_dock_tab{ &layout, tab = TAB_BRANCHES }
         _ = ui::add_dock_tab{ &layout, tab = TAB_REPOS, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = REPOS_WIDTH } }
         return layout
     }
@@ -150,12 +183,67 @@ namespace zultree3 {
         return try add_opened{ &tabs, repo, shown }
     }
 
+    fn find_file_tab { tabs: Tabs, repo: u64, path: []u8 } -> ?u64 {
+        for o in list::items{ list = tabs.opened } { if o.repo == repo and o.shown is file{ path = own } { if own == path { return o.tab } } }
+        return null
+    }
+
+    // The file in front in a tab, which has the keyboard only if it `stays`: one that is only looked at leaves it
+    // where the looking is done.
+    fn open_file_tab { mut tabs: Tabs, repo: u64, path: []u8, stays: bool } -> !?u64 {
+        let mut tab = find_file_tab{ tabs, repo, path }
+        if tab == null and not stays {
+            for &o in list::items{ list = tabs.opened } {
+                if not o.passing { continue }
+                let own = try keep_path{ &tabs, path }
+                free_shown{ &tabs, shown = o.shown }
+                o.shown = Shown::file{ path = own }
+                o.repo = repo
+                tab = o.tab
+                break
+            }
+        }
+        if tab == null {
+            let own = try keep_path{ &tabs, path }
+            let want = tabs.want
+            let raise = tabs.raise
+            tab = add_opened{ &tabs, repo, shown = Shown::file{ path = own } } iferr err{ error } {
+                drop_path{ &tabs, path = own }
+                return error
+            }
+            if tab == null {
+                drop_path{ &tabs, path = own }
+                return null
+            }
+            if not stays {
+                tabs.want = want
+                tabs.raise = raise
+                for &o in list::items{ list = tabs.opened } { if o.tab == tab { o.passing = true } }
+            }
+        }
+        let own = tab ifnull { return null }
+        tabs.last = own
+        if not stays {
+            bring_panel{ &tabs, tab = own }
+            return own
+        }
+        for &o in list::items{ list = tabs.opened } { if o.tab == own { o.passing = false } }
+        show_panel{ &tabs, tab = own }
+        return own
+    }
+
+    // Closes the tabs of the file at `path`, or of all in that folder: they are gone.
+    fn close_files_under { mut tabs: Tabs, repo: u64, path: []u8 } {
+        for o in list::items{ list = tabs.opened } { if o.repo == repo and o.shown is file{ path = own } { if is_at_or_under{ path = own, folder = path } { _ = ui::close_dock_tab{ layout = &tabs.layout, tab = o.tab } } } }
+        drop_closed{ &tabs }
+    }
+
     // The new tab, focused, where an opened one goes. Null where the dock has no room for it.
     fn add_opened { mut tabs: Tabs, repo: u64, shown: Shown } -> !?u64 {
         let tab = tabs.next
         try list::reserve{ list = &tabs.opened, extra = 1 }
         if not place_opened{ &tabs, tab } { return null }
-        try list::push{ list = &tabs.opened, item = Opened{ tab, repo, shown } }
+        try list::push{ list = &tabs.opened, item = Opened{ tab, repo, shown, .. } }
         tabs.next = tab + 1
         tabs.last = tab
         focus_tab{ &tabs, tab }
@@ -181,6 +269,7 @@ namespace zultree3 {
                 i = i + 1
                 continue
             }
+            free_shown{ &tabs, shown = o.shown }
             store::drop_at(Opened){ list = &tabs.opened, at = i }
         }
     }
@@ -207,9 +296,9 @@ namespace zultree3 {
 
     // ---- on disk
 
-    // A commit's tab: `old` is its hash. With a `path` it is a file's diff, of a layout written before.
+    // A commit's tab: `old` is its hash; or that of the file `file`. With a `path` it is a file's diff, of a layout written before.
     #json_gen::codec
-    struct SavedTab { tab: u64, repo: u64, old: []u8 = "", path: []u8 = "" }
+    struct SavedTab { tab: u64, repo: u64, old: []u8 = "", path: []u8 = "", file: []u8 = "", passing: bool = false }
 
     #json_gen::codec
     struct SavedTabs { version: u32, layout: json::Raw, opened: []json::Raw = [] }
@@ -231,6 +320,7 @@ namespace zultree3 {
         try json::write_key{ &writer, key = "opened" }
         try json::begin_array{ &writer }
         for o in list::items{ list = tabs.opened } {
+            if o.shown is file{ path } { try write_saved_tab{ &writer, value = SavedTab{ tab = o.tab, repo = o.repo, file = path, passing = o.passing, .. } } }
             let commit{ oid } = o.shown else { continue }
             let mut hex: [git::HEX_MOST]u8
             try write_saved_tab{ &writer, value = SavedTab{ tab = o.tab, repo = o.repo, old = git::format_oid{ oid, into = hex[..] }, .. } }
@@ -253,12 +343,25 @@ namespace zultree3 {
         _ = ui::keep_dock_tabs{ &layout, keep = is_known{ tabs = &tabs, _ } }
         for p in PANELS {
             if ui::find_dock_tab_at{ layout, tab = p } != null { continue }
+            if p == TAB_FILES and put_files_behind{ &layout } { continue }
             if not ui::add_dock_tab{ &layout, tab = p, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::right, size = REPOS_WIDTH } } { return tabs }
         }
         if ui::find_dock_fault{ layout } != ui::DockFault::none { return tabs }
         tabs.layout = layout
         drop_closed{ &tabs }
         return tabs
+    }
+
+    // Behind Branches, or, where that is closed, closed too at the left edge.
+    fn put_files_behind { mut layout: ui::DockLayout } -> bool {
+        if let group = ui::find_dock_group{ layout, tab = TAB_BRANCHES } {
+            let front = layout.nodes[group].shown
+            put_beside{ &layout, tab = TAB_FILES, with = TAB_BRANCHES }
+            _ = ui::show_dock_tab{ &layout, tab = front }
+            return ui::find_dock_tab_at{ layout, tab = TAB_FILES } != null
+        }
+        if not ui::add_dock_tab{ &layout, tab = TAB_FILES, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = BRANCHES_WIDTH } } { return false }
+        return ui::hide_dock_tab{ &layout, tab = TAB_FILES }
     }
 
     fn is_known { tabs: *Tabs, tab: u64 } -> bool { return is_panel{ tab } or find_opened{ tabs = tabs.*, tab } != null }
@@ -268,8 +371,8 @@ namespace zultree3 {
         let s = try read_saved_tab{ &reader, heap = &scratch, realloc = arena::alloc }
         if s.tab < TAB_OPENED or s.tab > 0xFFFFFFFFFFFFFF or find_opened{ tabs, tab = s.tab } != null or not keep{ repo = s.repo } { return bad_tabs }
         if s.path.len > 0 { return bad_tabs }
-        let oid = git::read_oid{ text = s.old } ifnull { return bad_tabs }
-        try list::push{ list = &tabs.opened, item = Opened{ tab = s.tab, repo = s.repo, shown = Shown::commit{ oid } } }
+        let shown = if s.file.len > 0 { Shown::file{ path = try keep_path{ &tabs, path = s.file } } } else { Shown::commit{ oid = git::read_oid{ text = s.old } ifnull { return bad_tabs } } }
+        try list::push{ list = &tabs.opened, item = Opened{ tab = s.tab, repo = s.repo, shown, passing = s.passing and s.file.len > 0 } }
         tabs.next = @max(tabs.next, s.tab + 1)
     }
 }

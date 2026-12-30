@@ -1,0 +1,195 @@
+// A file in a tab of its own, opened from the Files tab: as it is on disk, to be read and not changed. Its lines with their
+// numbers and colours are diffview's, of a file with nothing changed in it; a markdown file is shown as what it says,
+// or as its lines; a picture is a picture. Work reads it again when it changes (work/diffs.ctx, DiffsOf.plain).
+
+use std::{heap, list}
+
+namespace zultree3 {
+    const FILE_FIND: u32 = 0
+    const FILE_WRAP: u32 = 1
+
+    // `of`: which file it has. `plain` and `why` say how the reading went, null for not yet. `page`: a markdown file
+    // as what it says; `as_page`: that is what is shown.
+    struct FilePane {
+        heap: *mut heap::Heap, tab: u64, of: u64 = 0, stack: diffview::FileStack, plain: ?work::PlainFile = null, failed: bool = false, why: git::Text,
+        picture: ShownPicture = ShownPicture{ .. }, picture_of: u64 = 0, as_page: bool = true, page: ?*mut ui_md::Doc = null, page_of: u64 = 0, page_version: u32 = 0,
+    }
+
+    fn make_file_pane { heap: *mut heap::Heap, tab: u64 } -> FilePane { return FilePane{ heap, tab, stack = diffview::make_file_stack{ heap }, why = git::make_text{ heap }, .. } }
+
+    // What Work and the window have for it is given back by clear_file_pane.
+    fn free_file_pane { mut pane: FilePane } {
+        diffview::free_file_stack{ stack = &pane.stack }
+        list::free{ list = &pane.why }
+        free_file_page{ &pane }
+    }
+
+    fn free_file_page { mut pane: FilePane } {
+        let page = pane.page ifnull { return }
+        ui_md::free_doc{ doc = page }
+        std::alloc::free(ui_md::Doc, heap::Heap){ realloc = heap::alloc, heap = pane.heap, p = page }
+        pane.page = null
+    }
+
+    fn clear_file_pane { mut ui: ui::Ui, mut work: work::Work, pane: *mut FilePane } {
+        diffview::clear_file_stack{ stack = &pane.stack }
+        work::leave_diffs{ &work, seat = make_seat{ tab = pane.tab, which = SEAT_DIFFS } }
+        work::leave{ &work, seat = make_seat{ tab = pane.tab, which = SEAT_SIDES } }
+        free_shown_picture{ &ui, heap = pane.heap, shown = &pane.picture }
+        free_file_page{ pane }
+        list::clear{ list = &pane.why }
+        pane.of = 0
+        pane.plain = null
+        pane.failed = false
+        pane.picture_of = 0
+        pane.page_of = 0
+        pane.as_page = true
+    }
+
+    // ---- the tab
+
+    fn show_file { mut ui: ui::Ui, mut app: App, pane: *mut FilePane, repo: u64, path: []u8 } {
+        let key = (@hash(path) ^ (repo *% 11400714819323198485)) | 1
+        if pane.of != key {
+            clear_file_pane{ &ui, work = &app.work, pane }
+            pane.of = key
+        }
+        follow_file{ &ui, &app, pane, path }
+        let id = ui::make_id{ ui, name = "file view" }
+        let room = find_room{ ui, id }
+        let frame = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
+        show_file_head{ &ui, &app, pane, path }
+        show_file_content{ &ui, &app, pane, repo, path, room }
+        ui::end{ &ui, scope = frame }
+        let wanted: [1]work::WantedDiff = [work::WantedDiff{ path, has = pane.plain != null or pane.failed, text = true, .. }]
+        let of = work::DiffsOf{ source = git::Source::untracked, plain = true, shape = get_file_shape{ app }, .. }
+        work::want_diffs{ work = &app.work, seat = make_seat{ tab = pane.tab, which = SEAT_DIFFS }, repo, of, wanted = wanted[..] } iferr err{ error } { note_trouble{ &app, error } }
+    }
+
+    fn get_file_shape { app: App } -> diffview::DiffShape { return diffview::DiffShape{ wrap = app.store.settings.diff.wrap, whole = true, .. } }
+
+    // What has been read since the last frame.
+    fn follow_file { mut ui: ui::Ui, mut app: App, pane: *mut FilePane, path: []u8 } {
+        while true {
+            let mut read = work::take_diff{ work = &app.work, seat = make_seat{ tab = pane.tab, which = SEAT_DIFFS } } ifnull { return }
+            defer work::free_read_diff{ &read }
+            let own: []u8 = read.path
+            if own != path { continue }
+            pane.failed = read.why != null
+            pane.plain = if pane.failed { null } else { read.facts.plain }
+            if let why = read.why { set_text{ into = &pane.why, text = git::get_first_line{ text = list::items{ list = why.words } } } }
+            if let doc = read.doc {
+                read.doc = null
+                diffview::put_file_diff{ stack = &pane.stack, path, doc } iferr err{ error } { note_trouble{ &app, error } }
+            } else { diffview::put_file_other{ stack = &pane.stack, path, height = 0.0 } }
+            ui::set_animating{ &ui }
+        }
+    }
+
+    fn is_page_shown { pane: *mut FilePane, path: []u8 } -> bool { return pane.as_page and can_preview{ path } and pane.plain == work::PlainFile::lines }
+
+    // Its path, the folder quieter than the name, and its buttons.
+    fn show_file_head { mut ui: ui::Ui, mut app: App, pane: *mut FilePane, path: []u8 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let head = begin_part_head{ &ui, left = HEAD_TITLED }
+        let id = ui::make_id{ ui, name = "file path" }
+        let title = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, align_y = ui::Align::center, clip = true, .. } }
+        let name = get_file_name{ path }
+        if path.len > name.len { ui::add_text{ &ui, text = path[..path.len - name.len], style = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } } }
+        ui::add_text{ &ui, text = name, style = ui::TextStyle{ color = t.text, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = title }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "file path", value = 0.0, flags = 0, text = path }
+        if let r = ui::get_rect{ ui, id } { if ui::measure_text{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size }, text = path } > r.w { ui::add_tooltip{ &ui, anchor = id, text = path } } }
+        if pane.plain == work::PlainFile::lines {
+            let page = is_page_shown{ pane, path }
+            if not page {
+                let tip = write_tip{ &ui, words = tr::diff_find{ lang }, keys = ui::Shortcut{ key = ui::Key::f, mods = CTRL } }
+                if add_flat_button{ &ui, name = "find in file", icon = ui::lucide::search, tip, enabled = true } { diffview::open_stack_find{ stack = &pane.stack } }
+            }
+            if can_preview{ path } { if add_flat_toggle{ &ui, name = "preview", icon = ui::lucide::book_open, tip = tr::diff_preview{ lang }, on = page } {
+                pane.as_page = not pane.as_page
+                if not pane.as_page { work::leave{ work = &app.work, seat = make_seat{ tab = pane.tab, which = SEAT_SIDES } } }
+                note_change{ &app }
+            } }
+        }
+        ui::end{ &ui, scope = head }
+    }
+
+    fn show_file_content { mut ui: ui::Ui, mut app: App, pane: *mut FilePane, repo: u64, path: []u8, room: i32 } {
+        let lang = ui.lang
+        if pane.failed {
+            show_note{ &ui, icon = ui::lucide::circle_alert, title = tr::disk_unreadable{ lang }, hint = list::items{ list = pane.why } }
+            return
+        }
+        match pane.plain ifnull work::PlainFile::none {
+            none | lines => { if is_page_shown{ pane, path } { show_file_page{ &ui, &app, pane, repo, path } } else { show_file_lines{ &ui, &app, pane, path, room } } }
+            empty => { show_note{ &ui, icon = ui::lucide::file, title = tr::disk_empty{ lang }, hint = "" } }
+            large => { show_note{ &ui, icon = ui::lucide::file_text, title = tr::disk_large{ lang }, hint = "" } }
+            missing => { show_note{ &ui, icon = ui::lucide::file_x, title = tr::disk_missing{ lang }, hint = "" } }
+            binary => { if is_picture_path{ path } { show_file_picture{ &ui, &app, pane, repo, path, room } } else { show_note{ &ui, icon = ui::lucide::binary, title = tr::disk_binary{ lang }, hint = "" } } }
+        }
+    }
+
+    fn show_file_lines { mut ui: ui::Ui, mut app: App, pane: *mut FilePane, path: []u8, room: i32 } {
+        let lang = ui.lang
+        let menu = [
+            diffview::DiffMenuItem{ id = FILE_WRAP, label = get_words{ &ui, command = Command::diff_wrap }, checked = app.store.settings.diff.wrap, keys = get_keys{ app, command = Command::diff_wrap }, .. },
+            diffview::DiffMenuItem{ id = FILE_FIND, label = tr::diff_find{ lang }, icon = ui::lucide::search, keys = ui::Shortcut{ key = ui::Key::f, mods = CTRL }, .. },
+        ]
+        let files: [1]diffview::ChangeFile = [diffview::ChangeFile{ path, .. }]
+        let opts = diffview::StackOpts{ shape = get_file_shape{ app }, menu = menu[..], look = diffview::FILE_LOOK, box = ui::Box{ fill = ui.theme.field, .. }, room, keep = DIFFS_KEPT, .. }
+        let mut frame = diffview::begin_file_stack{ &ui, id = "lines", stack = &pane.stack, version = 1, files = files[..], opts, head = diffview::measure_no_head{ _ } }
+        let ask = diffview::end_file_stack{ &ui, stack = &pane.stack, &frame }
+        if ask is menu{ id } {
+            if id == FILE_WRAP { toggle_diff{ &app, command = Command::diff_wrap } } else { diffview::open_stack_find{ stack = &pane.stack } }
+            ui::set_animating{ &ui }
+        }
+    }
+
+    // The file whole, as work::Ask::sides has it.
+    fn ask_file { mut app: App, pane: *mut FilePane, repo: u64, path: []u8 } -> work::Seen(work::Answer) {
+        return work::ask{ work = &app.work, seat = make_seat{ tab = pane.tab, which = SEAT_SIDES }, repo, ask = work::Ask::sides{ source = git::Source::untracked, path, from = null, most = FILE_MOST } }
+    }
+
+    fn show_file_picture { mut ui: ui::Ui, mut app: App, pane: *mut FilePane, repo: u64, path: []u8, room: i32 } {
+        let seen = ask_file{ &app, pane, repo, path }
+        let version = get_version{ seen }
+        if version != 0 and version != pane.picture_of {
+            pane.picture_of = version
+            if let answer = see_data(work::Answer){ seen } { if answer.* is sides{ sides } { read_shown_picture{ &ui, heap = app.heap, text = sides.text, side = sides.new, into = &pane.picture } } }
+        }
+        let id = ui::make_id{ ui, name = "picture" }
+        let high = if let r = ui::get_rect{ ui, id } { r.h } else { ui::to_pixels{ ui, length = PICTURE_MOST } }
+        let pad = ui::to_pixels{ ui, length = 12.0 }
+        let col = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 12.0 }, clip = true, .. } }
+        if pane.picture_of == 0 { show_wait{ &ui, slow = is_slow{ &ui, name = "picture wait", waiting = true } } } else {
+            // Under its size, which has a line of its own.
+            show_picture{ &ui, heap = app.heap, shown = &pane.picture, title = "", width = room - 2 * pad, height = high - 2 * pad - ui::to_pixels{ ui, length = ui.theme.control_height } }
+        }
+        ui::end{ &ui, scope = col }
+    }
+
+    fn show_file_page { mut ui: ui::Ui, mut app: App, pane: *mut FilePane, repo: u64, path: []u8 } {
+        let heap = app.heap
+        let seen = ask_file{ &app, pane, repo, path }
+        let answer = see_data(work::Answer){ seen } ifnull {
+            show_wait{ &ui, slow = is_slow{ &ui, name = "page wait", waiting = true } }
+            return
+        }
+        let sides{ sides } = answer.* else { return }
+        let bytes{ span } = sides.new.found else { return }
+        let page = pane.page ifnull { std::alloc::new(ui_md::Doc, heap::Heap){ realloc = heap::alloc, heap, value = ui_md::make_doc{ heap } } iferr { return } }
+        if pane.page == null { ui_md::set_colors{ doc = page, colors = ui_code::color_code_line } }
+        pane.page = page
+        let version = get_version{ seen }
+        if pane.page_of != version {
+            pane.page_of = version
+            pane.page_version = pane.page_version +% 1
+        }
+        let scroll = ui::begin_scroll{ &ui, id = "page", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = ui.theme.field, .. }, .. } }
+        let done = ui_md::add_markdown{ &ui, id = "markdown", text = git::skip_mark{ bytes = git::view{ text = sides.text, span } }, version = pane.page_version, doc = page, box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 16.0 }, .. } }
+        ui::end{ &ui, scope = scroll }
+        if let link = done.link { if git::starts_with{ text = link, prefix = "https://" } or git::starts_with{ text = link, prefix = "http://" } { wish_address{ &app, url = link } } }
+    }
+}

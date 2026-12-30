@@ -1,0 +1,57 @@
+# The menu, a new file and a new folder, and the question before one goes to the trash.
+frames 4
+key digit_5 alt
+frames 4
+click "disk/#1"
+key menu
+frames 3
+shot {shot}-menu.png
+click "disk menu/new file"
+frames 3
+expect "new entry/entry name" focused
+type "../out.txt"
+frames 2
+text "new entry/status" "A name cannot step out of the folder with . or .."
+key a ctrl
+type "main.rs"
+frames 2
+text "new entry/status" "There is already something with that name here."
+expect "new entry/go" disabled
+key a ctrl
+type "new/fresh.rs"
+frames 2
+shot {shot}-new.png
+key enter
+frames 8
+text "file path" "src/new/fresh.rs"
+text "disk/#3/name" "new"
+text "disk/#4/name" "fresh.rs"
+expect "disk/#4" selected
+# Beside a file is in its folder.
+key menu
+frames 3
+click "disk menu/new folder"
+frames 3
+type "more"
+key enter
+frames 8
+text "disk/#4/name" "more"
+# Where it is outside, its path, and both ways to copy it.
+click "disk/#5"
+key menu
+frames 3
+click "disk menu/show outside"
+frames 3
+expect "outside"
+key menu
+frames 3
+click "disk menu/copy relative"
+frames 3
+click "disk/#5"
+key delete
+frames 3
+shot {shot}-trash.png
+expect "throw away/cancel" focused
+click "throw away/cancel"
+frames 3
+expect "disk/#5"

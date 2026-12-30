@@ -134,12 +134,12 @@ namespace diffview {
             n = n / 10
         }
         let number_w = digits * digit + ui::to_pixels{ ui, length = 12.0 }
-        let sign = digit + ui::to_pixels{ ui, length = 12.0 }
+        let sign = if doc.plain { ui::to_pixels{ ui, length = 8.0 } } else { digit + ui::to_pixels{ ui, length = 12.0 } }
         let mut c = Columns{ count = if split { 2 } else { 1 }, number_w, .. }
         for k in 0..c.count {
             let x = if k == 0 { 0 } else { width / 2 }
             let w = if not split { width } else if k == 0 { width / 2 } else { width - width / 2 }
-            let numbers = if split { number_w } else { number_w * 2 }
+            let numbers = if split or doc.plain { number_w } else { number_w * 2 }
             c.sides[k] = Side{ x, w, numbers, sign, code_x = x + numbers + sign, code_w = @max(w - numbers - sign, 1) }
         }
         return c
@@ -588,11 +588,11 @@ namespace diffview {
                     ui::paint_rect{ &ui, rect = ui::Rect{ x = s.x, y = r.y, w = s.numbers, h }, style = ui::RectStyle{ fill = chrome, .. } }
                 }
                 let color = if picked { t.on_accent } else { t.text_muted }
-                if columns.count == 1 {
+                if columns.count == 1 and not doc.plain {
                     paint_number{ &ui, font, size, n = l.old, right = s.x + columns.number_w - pad, y = r.y + drop, color }
                     paint_number{ &ui, font, size, n = l.new, right = s.x + columns.number_w * 2 - pad, y = r.y + drop, color }
                 } else {
-                    paint_number{ &ui, font, size, n = if side == 0 { l.old } else { l.new }, right = s.x + columns.number_w - pad, y = r.y + drop, color }
+                    paint_number{ &ui, font, size, n = if side == 0 and not doc.plain { l.old } else { l.new }, right = s.x + columns.number_w - pad, y = r.y + drop, color }
                 }
             }
         }

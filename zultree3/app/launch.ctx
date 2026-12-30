@@ -11,7 +11,7 @@
 // All that has the system open something goes through an Outside, which in a headless run only says what it would be:
 // no script opens a browser.
 
-use std::{Proc, list, proc, slice}
+use std::{Proc, heap, list, proc, slice}
 
 namespace zultree3 {
     // `stands_in`: nothing is opened, and `said` is what was asked for last: `open URL`, or `start` and the words.
@@ -95,6 +95,22 @@ namespace zultree3 {
             }
             macos => { try start_detached{ &proc, &outside, argv = ["open", "-t", path], dir = "" } }
             linux => { if is_run_when_opened{ path } { try start_detached{ &proc, &outside, argv = ["gnome-text-editor", path], dir = "" } } else { return false } }
+        }
+        return true
+    }
+
+    // The file or the folder at `path` in the system's file manager, picked out in the folder it is in; false where only
+    // that folder can be opened, as on Linux, which has no one way to ask for more.
+    fn point_out { mut proc: Proc, mut outside: Outside, heap: *mut heap::Heap, path: []u8 } -> !bool {
+        match proc::os{ &proc } {
+            windows => {
+                let mut word = git::make_text{ heap }
+                defer list::free{ list = &word }
+                try git::push_fmt{ into = &word, text = @fmt("/select,{}", path) }
+                try start_detached{ &proc, &outside, argv = ["explorer.exe", list::items{ list = word }], dir = "" }
+            }
+            macos => { try start_detached{ &proc, &outside, argv = ["open", "-R", path], dir = "" } }
+            linux => { return false }
         }
         return true
     }

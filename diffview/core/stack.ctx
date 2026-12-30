@@ -35,6 +35,8 @@
 // One file is the marked one: that clicked, or gone to, last. Scrolling doesn't change it, however far; what is
 // at the view's top is another matter (get_top_file), for which nothing is drawn.
 //
+// With no header (StackLook.header 0) nothing is folded: for one file, whose name the program shows itself.
+//
 // Long lines scroll sideways, each file by itself. One that has some has a bar under its code: at the file's
 // end, or at the view's bottom while that end is below it.
 //
@@ -57,6 +59,9 @@ namespace diffview {
 
     // For a narrow view of files that are folded at first: they are its list, of plain rows.
     const LIST_LOOK: StackLook = StackLook{ margin = 0.0, gap = 0.0, header = 28.0, inset = 4.0, apart = 6.0 }
+
+    // One file and nothing around it.
+    const FILE_LOOK: StackLook = StackLook{ margin = 0.0, gap = 0.0, header = 0.0, .. }
 
     // Diffs within so much of the view are wanted, in logical units.
     const WANT_ROOM: f32 = 1600.0
@@ -428,7 +433,7 @@ namespace diffview {
         if file.look.bare and file.doc != null { return 0 }
         if let height = file.other { return @max(ui::round_pixels{ v = height * stack.measures.unit }, 0) }
         if let doc = file.doc {
-            if doc.lines.len == 0 { return stack.measures.message }
+            if not has_lines{ doc = doc.* } { return stack.measures.message }
             if doc.view.layouts > 0 { return ui::add_pixels{ a = doc.view.total, b = get_bar_room{ stack, file } } }
         }
         if file.high >= 0 { return file.high }
@@ -530,9 +535,9 @@ namespace diffview {
     struct StackLaying { shape: DiffShape, width: i32, font: ui::Font, size: i32 }
 
     fn get_file_laying { mut ui: ui::Ui, doc: DiffDoc, with: StackLaying, titled: bool } -> Laying {
-        let mut shape = with.shape
+        let mut shape = fit_shape{ doc, shape = with.shape }
         shape.titled = titled
-        return Laying{ shape, columns = make_columns{ &ui, doc, split = with.shape.split, width = with.width, font = with.font, size = with.size }, font = with.font, size = with.size }
+        return Laying{ shape, columns = make_columns{ &ui, doc, split = shape.split, width = with.width, font = with.font, size = with.size }, font = with.font, size = with.size }
     }
 
     // The diffs near `y` laid out, and the lines in view measured, with `place`, what is to be there: where
@@ -552,7 +557,7 @@ namespace diffview {
                 let f = list::at{ list = stack.files, i }
                 if f.folded { continue }
                 let doc = f.doc ifnull { continue }
-                if doc.lines.len == 0 or f.look.bare { continue }
+                if not has_lines{ doc = doc.* } or f.look.bare { continue }
                 let laying = get_file_laying{ &ui, doc = doc.*, with, titled = f.look.titled }
                 // The rows begin under what the program draws over them.
                 let lead = get_lead{ stack, file = f.* }
@@ -746,6 +751,12 @@ namespace diffview {
                     frame.part = 0
                 }
                 2 => {
+                    if stack.measures.header == 0 {
+                        ui::end{ &ui, scope = frame.file }
+                        frame.part = 0
+                        frame.at = frame.at + 1
+                        continue
+                    }
                     begin_stack_header{ &ui, &stack, &frame }
                     frame.part = 3
                     return StackSlot::buttons{ file = @as(u32, frame.at) }
@@ -817,7 +828,7 @@ namespace diffview {
         }
         let el = ui::begin_element{ &ui, id = ui::make_id{ ui, name = "lines" }, axis = ui::Axis::column, box = place }
         if let doc = f.doc {
-            if doc.lines.len > 0 { show_stack_diff{ &ui, &stack, &frame, doc, y } } else { add_stack_message{ &ui, text = tr::stack_no_changes{ lang = ui.lang } } }
+            if has_lines{ doc = doc.* } { show_stack_diff{ &ui, &stack, &frame, doc, y } } else { add_stack_message{ &ui, text = tr::stack_no_changes{ lang = ui.lang } } }
         } else if f.asked_at > 0.0 {
             // Said only of one that takes long, so that nothing flickers.
             let left = f.asked_at + LOADING_AFTER - ui::get_time{ ui }
@@ -1057,7 +1068,7 @@ namespace diffview {
                     j => { go_to_next_file{ &stack, step = 1 } }
                     k => { go_to_next_file{ &stack, step = -1 } }
                     enter => {
-                        if let at = find_used_file{ stack, room = 0 } {
+                        if stack.measures.header == 0 { taken = false } else if let at = find_used_file{ stack, room = 0 } {
                             let f = list::at{ list = stack.files, i = @as(usize, at) }
                             f.folded = not f.folded
                             stack.go = StackGo::change{ key = f.key, step = 0 }

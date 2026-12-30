@@ -653,6 +653,12 @@ fn grant_wish { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl,
             if not opened and not zultree3::is_run_when_opened{ path = text } { opened = if let url = zultree3::write_file_url{ path = text, into = buf[..] } iferr null { zultree3::open_outside{ outside = &app.outside, &sdl, url } } else { false } }
             if not opened { zultree3::note_not_opened{ app = &app.*, what = text } }
         }
+        point_out => {
+            let mut buf: [12400]u8
+            let mut opened = zultree3::point_out{ &proc, outside = &app.outside, heap = app.heap, path = text } iferr { false }
+            if not opened { if let cut = zultree3::find_last_separator{ path = text } { opened = if let url = zultree3::write_file_url{ path = text[..cut], into = buf[..] } iferr null { zultree3::open_outside{ outside = &app.outside, &sdl, url } } else { false } } }
+            if not opened { zultree3::note_not_opened{ app = &app.*, what = text } }
+        }
         link => {
             // What the program in a terminal wrote is there, or it isn't opened; a file as from Changes, which runs none.
             let mut path = git::make_text{ heap = app.heap }

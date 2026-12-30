@@ -1,0 +1,428 @@
+// The Files tab: the active repo's working tree as it is on disk, not as git sees it (disk_rows.ctx), and finding a file
+// in it by its name (name_finder.ctx).
+//
+// A click on a file, or the arrow keys, shows it in a tab that the next one takes over (tabs.ctx, open_file); a double
+// click or Enter in one that stays. A folder opens by its arrow, a double click, Enter, or the right and left keys. The
+// system never opens a file but by the menu, as it would run some.
+//
+// What is read of it is the folders that are open, again when something in them changes. In a folder that is ignored git
+// and the app look for no changes: what is new there is seen with the next change elsewhere, or by Refresh.
+
+use std::list
+
+namespace zultree3 {
+    const DISK_MENU: []u8 = "disk menu"
+    const SEAT_FOLDERS: u64 = 0
+    const SEAT_NAMES: u64 = 1
+    const OPEN_FOLDERS: []u8 = "open folders"
+    const HIDE_IGNORED: []u8 = "hide ignored"
+
+    // GitBench's colours for the icons of files, by what sort they are.
+    enum FileSort: u8 { other, code, data, text, media, binary }
+
+    const CODE_ENDINGS: [_][]u8 = ["cs", "fs", "fsx", "vb", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "rb", "go", "rs", "java", "kt", "kts", "swift", "dart", "c", "h", "cc", "cpp", "hpp", "cxx", "hxx", "m", "mm", "php", "lua", "pl", "r", "scala", "clj", "ex", "exs", "erl", "sh", "bash", "zsh", "fish", "ps1", "psm1", "bat", "cmd", "sql", "gradle", "cmake", "mk", "nix", "zig", "ctx", "html", "htm", "css", "scss", "sass", "less", "vue", "svelte", "razor", "cshtml", "xaml", "axaml"]
+    const DATA_ENDINGS: [_][]u8 = ["json", "jsonc", "json5", "yaml", "yml", "toml", "ini", "cfg", "conf", "env", "properties", "csv", "tsv", "xml", "plist", "resx", "lock", "csproj", "fsproj", "vbproj", "sln", "slnx", "props", "targets", "nuspec", "editorconfig", "gitignore", "gitattributes", "ftl"]
+    const TEXT_ENDINGS: [_][]u8 = ["md", "markdown", "mdx", "txt", "rst", "adoc", "asciidoc", "org", "tex", "pdf", "doc", "docx", "odt", "rtf", "epub"]
+    const MEDIA_ENDINGS: [_][]u8 = ["png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "ico", "icns", "tif", "tiff", "avif", "heic", "psd", "ai", "mp4", "mov", "avi", "mkv", "webm", "m4v", "mp3", "wav", "flac", "ogg", "m4a", "aac"]
+    const BINARY_ENDINGS: [_][]u8 = ["dll", "exe", "so", "dylib", "a", "o", "obj", "lib", "pdb", "bin", "dat", "wasm", "class", "jar", "nupkg", "snupkg", "zip", "tar", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "dmg", "pkg", "iso", "deb", "rpm", "ttf", "otf", "woff", "woff2", "eot"]
+    const TEXT_NAMES: [_][]u8 = ["readme", "license", "licence", "copying", "notice", "changelog", "changes", "authors", "contributors", "contributing"]
+    const CODE_NAMES: [_][]u8 = ["makefile", "dockerfile", "containerfile", "rakefile", "gemfile", "procfile", "justfile", "brewfile", "vagrantfile"]
+
+    fn is_word_in { word: []u8, words: [][]u8 } -> bool {
+        for w in words { if store::is_same_word{ a = word, b = w } { return true } }
+        return false
+    }
+
+    fn find_file_sort { name: []u8 } -> FileSort {
+        let dot = git::find_last_byte{ text = name, byte = '.' } ifnull name.len
+        if dot == 0 { return FileSort::data }
+        if dot + 1 >= name.len {
+            if is_word_in{ word = name, words = TEXT_NAMES[..] } { return FileSort::text }
+            return if is_word_in{ word = name, words = CODE_NAMES[..] } { FileSort::code } else { FileSort::other }
+        }
+        let ending = name[dot + 1..]
+        if is_word_in{ word = ending, words = CODE_ENDINGS[..] } { return FileSort::code }
+        if is_word_in{ word = ending, words = DATA_ENDINGS[..] } { return FileSort::data }
+        if is_word_in{ word = ending, words = TEXT_ENDINGS[..] } { return FileSort::text }
+        if is_word_in{ word = ending, words = MEDIA_ENDINGS[..] } { return FileSort::media }
+        return if is_word_in{ word = ending, words = BINARY_ENDINGS[..] } { FileSort::binary } else { FileSort::other }
+    }
+
+    fn get_file_icon { name: []u8 } -> ui::Icon {
+        return match find_file_sort{ name } { code => ui::lucide::file_code, data => ui::lucide::file_braces, text => ui::lucide::file_text, media => ui::lucide::file_image, binary => ui::lucide::binary, other => ui::lucide::file }
+    }
+
+    fn get_file_color { theme: ui::Theme, name: []u8 } -> ui::Color {
+        let light = theme.surface.r > 128
+        return match find_file_sort{ name } {
+            code => paint{ hex = if light { 0x116329 } else { 0x98C379 } },
+            data => paint{ hex = if light { 0x9A6700 } else { 0xE5C07B } },
+            text => paint{ hex = if light { 0x1B7C83 } else { 0x56B6C2 } },
+            media => paint{ hex = if light { 0xBF3989 } else { 0xE06C9A } },
+            binary => paint{ hex = if light { 0x6E7781 } else { 0x7F8794 } },
+            other => theme.text_muted,
+        }
+    }
+
+    fn get_link_color { theme: ui::Theme } -> ui::Color { return paint{ hex = if theme.surface.r > 128 { 0x8250DF } else { 0xC678DD } } }
+
+    // ---- the tab
+
+    fn show_disk { mut ui: ui::Ui, mut app: App } {
+        if show_place{ &ui, app } { return }
+        let view = find_view{ &app, repo = app.store.active } ifnull { return }
+        let lang = ui.lang
+        let tree = &view.disk
+        let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
+        let head = begin_part_head{ &ui, left = HEAD_OVER_TREE }
+        let tip = write_tip{ &ui, words = get_words{ &ui, command = Command::find_file }, keys = get_keys{ app, command = Command::find_file } }
+        if add_flat_toggle{ &ui, name = "find file", icon = ui::lucide::file_search, tip, on = view.finder.open } {
+            if view.finder.open { leave_finder{ &app, view } } else { open_finder{ view } }
+        }
+        if add_flat_toggle{ &ui, name = "show ignored", icon = ui::lucide::eye, tip = tr::disk_show_ignored{ lang }, on = not tree.hides } {
+            tree.hides = not tree.hides
+            tree.of = 0
+            store::set_note{ store = &app.store, repo = view.repo, key = HIDE_IGNORED, value = if tree.hides { "yes" } else { "" } } iferr {}
+            note_change{ &app }
+        }
+        ui::end{ &ui, scope = head }
+        if view.finder.open { show_finder_field{ &ui, &app, view } }
+        if is_finding{ finder = view.finder } { show_found{ &ui, &app, view } } else { show_disk_tree{ &ui, &app, view } }
+        ui::end{ &ui, scope = panel }
+    }
+
+    // What was read since, in the rows.
+    fn follow_disk { mut app: App, view: *mut View } -> work::Seen(work::Answer) {
+        let tree = &view.disk
+        write_wanted{ tree } iferr {}
+        let seen = work::ask{ work = &app.work, seat = make_seat{ tab = TAB_FILES, which = SEAT_FOLDERS }, repo = view.repo, ask = work::Ask::folders{ paths = list::items{ list = tree.wanted } } }
+        let version = get_version{ seen }
+        if version != 0 and version != tree.of {
+            if let answer = see_data(work::Answer){ seen } { if answer.* is folders{ folders } {
+                make_disk_rows{ tree, folders } iferr err{ error } { note_trouble{ &app, error } }
+                tree.of = version
+            } }
+        }
+        return seen
+    }
+
+    // The file whose tab the user goes to is the one the cursor is on.
+    fn follow_file_tab { app: App, view: *mut View } {
+        let tab = get_focused_tab{ tabs = app.tabs } ifnull { return }
+        let o = find_opened{ tabs = app.tabs, tab } ifnull { return }
+        let file{ path } = o.shown else { return }
+        let key = @hash(path) ^ (tab *% 1099511628211)
+        if o.repo != view.repo or view.disk.followed == key { return }
+        view.disk.followed = key
+        let now: []u8 = list::items{ list = view.disk.cursor }
+        if now == path { return }
+        set_disk_cursor{ tree = &view.disk, path }
+        view.disk.reveal = true
+    }
+
+    fn show_disk_tree { mut ui: ui::Ui, mut app: App, view: *mut View } {
+        let tree = &view.disk
+        let seen = follow_disk{ &app, view }
+        follow_file_tab{ app, view }
+        if is_waiting{ &ui, name = "disk wait", known = tree.rows.len > 0 or see_data(work::Answer){ seen } != null, failed = seen is failed } { return }
+        let region = ui::make_id{ ui, name = "disk" }
+        if app.views.disk_of != view.repo {
+            app.views.disk_of = view.repo
+            ui::set_scroll{ &ui, id = region, x = 0, y = tree.y }
+        }
+        let shown = begin_lines{ &ui, name = "disk", count = tree.rows.len }
+        if shown.picked >= 0 { look_at_row{ &app, view, at = @as(usize, shown.picked), stays = false } }
+        if tree.reveal {
+            if let at = find_disk_row{ tree = tree.*, path = list::items{ list = tree.cursor } } {
+                tree.reveal = false
+                reveal_row{ &ui, list = shown, at }
+            } else if seen is ready{ again == false } { tree.reveal = false }
+        }
+        let mut toggled: ?usize = null
+        let mut stays: ?usize = null
+        if shown.focused { toggled = take_disk_keys{ &ui, &app, view } }
+        let mut target = ui::NO_ID
+        for i in shown.first..shown.last {
+            let r = list::items{ list = tree.rows }[i]
+            let path = get_disk_path{ tree = tree.*, row = r }
+            let el = ui::begin_list_row{ &ui, list = shown, index = i, selected = path == list::items{ list = tree.cursor } }
+            let on_arrow = show_disk_row{ &ui, row = r, path, selected = el.selected }
+            ui::end{ &ui, scope = el.scope }
+            if el.context {
+                set_disk_cursor{ tree, path }
+                tree.on_room = false
+                target = el.id
+            }
+            if shown.focused and el.selected and ui::take_key{ &ui, key = ui::Key::menu, mods = 0 } {
+                tree.on_room = false
+                ui::open_popup_on{ &ui, id = DISK_MENU, anchor = el.id, side = ui::PopupSide::below }
+            }
+            let entered = shown.activated and shown.cursor == @as(i64, i)
+            if on_arrow { toggled = @as(usize, i) } else if el.activated or entered {
+                if r.kind == git::EntryKind::folder { toggled = @as(usize, i) } else { stays = @as(usize, i) }
+            } else if el.clicked and shown.picked != @as(i64, i) { look_at_row{ &app, view, at = @as(usize, i), stays = false } }
+        }
+        ui::end{ &ui, scope = shown.scope }
+        // Below the rows the menu is the top folder's.
+        if target == ui::NO_ID and ui::is_pressed{ ui, button = 1 } and ui::is_pointer_over{ ui, id = region } {
+            let below = if let r = ui::get_rect{ ui, id = region } { ui::get_pointer{ ui }.y - r.y + tree.y >= @as(i32, tree.rows.len) * shown.row } else { false }
+            if below {
+                tree.on_room = true
+                ui::open_popup{ &ui, id = DISK_MENU }
+            }
+        }
+        if let v = ui::get_scroll_now{ ui, id = region } { tree.y = v.y }
+        if let at = stays { look_at_row{ &app, view, at, stays = true } }
+        if let at = toggled {
+            set_disk_cursor{ tree, path = get_disk_path{ tree = tree.*, row = list::items{ list = tree.rows }[at] } }
+            toggle_folder{ tree, at } iferr {}
+            keep_open_folders{ &app, view }
+            note_change{ &app }
+        }
+        show_disk_menu{ &ui, &app, view, target }
+    }
+
+    // The cursor on a row, and its file in a tab.
+    fn look_at_row { mut app: App, view: *mut View, at: usize, stays: bool } {
+        let r = list::items{ list = view.disk.rows }[at]
+        let path = get_disk_path{ tree = view.disk, row = r }
+        set_disk_cursor{ tree = &view.disk, path }
+        if r.kind == git::EntryKind::file { open_file{ &app, repo = view.repo, path, stays } }
+        note_change{ &app }
+    }
+
+    fn keep_open_folders { mut app: App, view: *mut View } {
+        let mut text = git::make_text{ heap = app.heap }
+        defer list::free{ list = &text }
+        write_open{ tree = view.disk, into = &text } iferr { return }
+        store::set_note{ store = &app.store, repo = view.repo, key = OPEN_FOLDERS, value = list::items{ list = text } } iferr {}
+    }
+
+    // The folder to be opened or closed. Left on a row that is no open folder goes to the folder it is in, right on one that is open to the
+    // first in it.
+    fn take_disk_keys { mut ui: ui::Ui, mut app: App, view: *mut View } -> ?usize {
+        let tree = &view.disk
+        let at = find_disk_row{ tree = tree.*, path = list::items{ list = tree.cursor } } ifnull { return null }
+        let rows = list::items{ list = tree.rows }
+        let r = rows[at]
+        let folder = r.kind == git::EntryKind::folder
+        if ui::take_key{ &ui, key = ui::Key::right, mods = 0 } and folder {
+            if not r.open { return at }
+            if at + 1 < rows.len and rows[at + 1].depth > r.depth { go_to_row{ &app, view, at = at + 1 } }
+        }
+        if ui::take_key{ &ui, key = ui::Key::left, mods = 0 } {
+            if folder and r.open { return at }
+            let mut up = at
+            while up > 0 and rows[up].depth >= r.depth { up = up - 1 }
+            if rows[up].depth < r.depth { go_to_row{ &app, view, at = up } }
+        }
+        if ui::take_key{ &ui, key = ui::Key::delete, mods = 0 } { open_throw_away{ &app, repo = view.repo, path = get_disk_path{ tree = tree.*, row = r }, folder } }
+        return null
+    }
+
+    fn go_to_row { mut app: App, view: *mut View, at: usize } {
+        look_at_row{ &app, view, at, stays = false }
+        view.disk.reveal = true
+    }
+
+    // Whether its arrow was clicked.
+    fn show_disk_row { mut ui: ui::Ui, row: DiskRow, path: []u8, selected: bool } -> bool {
+        let t = ui.theme
+        let name = path[row.name..]
+        let folder = row.kind == git::EntryKind::folder
+        let on_arrow = add_branching{ &ui, left = 0.0, depth = row.depth, continues = row.continues, last = row.last, fold = if not folder { Fold::none } else if row.open { Fold::open } else { Fold::folded } }
+        let icon = if row.link and not folder { ui::lucide::file_symlink } else if folder { if row.open { ui::lucide::folder_open } else { ui::lucide::folder } } else { get_file_icon{ name } }
+        let color = if row.link { get_link_color{ theme = t } } else if folder { t.info } else { get_file_color{ theme = t, name } }
+        ui::add_icon{ &ui, icon, size = t.font_size, color = diffview::dim_ink{ color, on = row.dim } }
+        let ink = if folder or selected { t.text } else { ui::mix_color{ a = t.text, b = t.text_muted, amount = 0.4 } }
+        ui::add_text{ &ui, text = name, style = ui::TextStyle{ color = diffview::dim_ink{ color = ink, on = row.dim }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::describe_text{ &ui, id = ui::make_id{ ui, name = "name" }, role = ui::Role::label, label = "name", value = 0.0, flags = if row.dim { ui::NODE_DISABLED } else { 0 }, text = name }
+        return on_arrow
+    }
+
+    // ---- the menu
+
+    fn show_disk_menu { mut ui: ui::Ui, mut app: App, view: *mut View, target: ui::Id } {
+        let lang = ui.lang
+        let tree = &view.disk
+        let repo = view.repo
+        let at = find_disk_row{ tree = tree.*, path = list::items{ list = tree.cursor } }
+        if at == null and not tree.on_room {
+            if ui::is_popup_open{ ui, id = DISK_MENU } { ui::close_popup{ &ui } }
+            return
+        }
+        let menu = ui::begin_context_menu{ &ui, id = DISK_MENU, target, opts = ui::Opts{ .. } }
+        if menu.open {
+            // In the frame's own memory, as what is done may move the rows.
+            let mut path: []u8 = ""
+            let mut kind = git::EntryKind::folder
+            if not tree.on_room { if let i = at {
+                let r = list::items{ list = tree.rows }[i]
+                kind = r.kind
+                ui::write_fmt{ &ui, text = @fmt("{}", get_disk_path{ tree = tree.*, row = r }) }
+                path = ui::take_text{ &ui }
+            } }
+            let folder = kind == git::EntryKind::folder
+            let within = if folder { path } else { get_parent{ path } }
+            if not tree.on_room {
+                if ui::add_menu_item{ &ui, label = tr::disk_open{ lang }, opts = ui::Opts{ id = "open", icon = if folder { ui::lucide::folder_open } else { ui::lucide::file_text }, enabled = kind != git::EntryKind::other, .. } } {
+                    if folder {
+                        if let i = at { toggle_folder{ tree, at = i } iferr {} }
+                        keep_open_folders{ &app, view }
+                    } else { open_file{ &app, repo, path, stays = true } }
+                }
+                if ui::add_menu_item{ &ui, label = tr::disk_open_outside{ lang }, opts = ui::Opts{ id = "open outside", icon = ui::lucide::external_link, .. } } { wish_for_entry{ &app, kind = if folder { WishKind::reveal } else { WishKind::edit }, repo, path } }
+                if ui::add_menu_item{ &ui, label = tr::disk_show_outside{ lang }, opts = ui::Opts{ id = "show outside", icon = ui::lucide::folder_open, .. } } { wish_for_entry{ &app, kind = WishKind::point_out, repo, path } }
+                if ui::add_menu_item{ &ui, label = tr::files_open_terminal{ lang }, opts = ui::Opts{ id = "terminal", icon = ui::lucide::square_terminal, .. } } {
+                    if write_entry_path{ &app, repo, path = within } { open_terminal_in{ &app, repo } }
+                }
+                ui::add_menu_separator{ &ui }
+                if ui::add_menu_item{ &ui, label = tr::command_copy_path{ lang }, opts = ui::Opts{ id = "copy path", icon = ui::lucide::copy, .. } } {
+                    wish_for_entry{ &app, kind = WishKind::copy, repo, path }
+                    say_done{ &app, repo = 0, title = tr::done_copy_full{ lang }, words = "" }
+                }
+                if ui::add_menu_item{ &ui, label = tr::disk_copy_relative{ lang }, opts = ui::Opts{ id = "copy relative", icon = ui::lucide::copy, .. } } {
+                    set_text{ into = &app.wish_text, text = path }
+                    app.wish = Wish{ kind = WishKind::copy }
+                    say_done{ &app, repo = 0, title = tr::done_copy_path{ lang }, words = "" }
+                }
+                ui::add_menu_separator{ &ui }
+            }
+            if ui::add_menu_item{ &ui, label = tr::disk_new_file{ lang }, opts = ui::Opts{ id = "new file", icon = ui::lucide::file_plus, .. } } { open_new_entry{ &app, repo, within, folder = false } }
+            if ui::add_menu_item{ &ui, label = tr::disk_new_folder{ lang }, opts = ui::Opts{ id = "new folder", icon = ui::lucide::folder_plus, .. } } { open_new_entry{ &app, repo, within, folder = true } }
+            if not tree.on_room {
+                ui::add_menu_separator{ &ui }
+                if ui::add_menu_item{ &ui, label = tr::branch_delete{ lang }, opts = ui::Opts{ id = "delete", icon = ui::lucide::trash, shortcut = ui::Shortcut{ key = ui::Key::delete, mods = 0 }, .. } } { open_throw_away{ &app, repo, path, folder } }
+            }
+        }
+        ui::end{ &ui, scope = menu }
+    }
+
+    // The path in full into `wish_text`, as the system writes it: false for a repo that is gone.
+    fn write_entry_path { mut app: App, repo: u64, path: []u8 } -> bool {
+        let found = store::find_repo{ store = app.store, repo } ifnull { return false }
+        list::clear{ list = &app.wish_text }
+        git::push_fmt{ into = &app.wish_text, text = @fmt("{}{}{}", git::trim_separators{ path = found.path }, if path.len > 0 { "/" } else { "" }, path) } iferr { return false }
+        if app.windows { for &c in list::items{ list = app.wish_text } { if c == '/' { c = '\\' } } }
+        return true
+    }
+
+    fn wish_for_entry { mut app: App, kind: WishKind, repo: u64, path: []u8 } { if write_entry_path{ &app, repo, path } { app.wish = Wish{ kind } } }
+
+    // ---- finding a file by its name
+
+    fn open_finder { view: *mut View } {
+        view.finder.open = true
+        view.finder.focus = true
+    }
+
+    fn leave_finder { mut app: App, view: *mut View } {
+        close_finder{ finder = &view.finder }
+        work::leave{ work = &app.work, seat = make_seat{ tab = TAB_FILES, which = SEAT_NAMES } }
+        note_change{ &app }
+    }
+
+    // Escape closes it, the arrows go through what was found, Enter opens that.
+    fn show_finder_field { mut ui: ui::Ui, mut app: App, view: *mut View } {
+        let t = ui.theme
+        let lang = ui.lang
+        let finder = &view.finder
+        let id = ui::make_id{ ui, name = "file name" }
+        if finder.focus {
+            finder.focus = false
+            ui::set_focus{ &ui, id }
+        }
+        let mut leaves = false
+        let mut opens = false
+        if ui::is_focused{ ui, id } {
+            if ui::take_key{ &ui, key = ui::Key::escape, mods = 0 } { leaves = true }
+            if ui::take_key{ &ui, key = ui::Key::enter, mods = 0 } { opens = true }
+            if ui::take_key{ &ui, key = ui::Key::down, mods = 0 } and finder.cursor + 1 < finder.found.len { move_in_found{ &app, view, to = finder.cursor + 1 } }
+            if ui::take_key{ &ui, key = ui::Key::up, mods = 0 } and finder.cursor > 0 { move_in_found{ &app, view, to = finder.cursor - 1 } }
+        }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 6.0, right = 4.0, top = 4.0, bottom = 4.0 }, gap = 6.0, align_y = ui::Align::center, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
+        let mut buf = ui::TextBuf{ bytes = finder.typed[..], len = finder.typed_len }
+        _ = ui::add_text_field{ &ui, label = "file name", text = &buf, rules = ui::TextRules{ hint = tr::command_find_file{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height }, .. }, .. } }
+        finder.typed_len = buf.len
+        if is_finding{ finder = finder.* } {
+            if finder.found.len > 0 { ui::write_fmt{ &ui, text = @fmt("{}{}", finder.found.len, if finder.found_more { "+" } else { "" }) } } else { ui::write_fmt{ &ui, text = @fmt("{}", if finder.ranking or finder.of == 0 { "" } else { tr::disk_none_found{ lang } }) } }
+            let words = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = words, style = ui::TextStyle{ color = t.text_muted, size = get_small{ theme = t }, .. }, box = ui::Box{ .. } }
+            ui::describe_text{ &ui, id = ui::make_id{ ui, name = "found count" }, role = ui::Role::label, label = "found count", value = 0.0, flags = 0, text = words }
+        }
+        if add_flat_button{ &ui, name = "close finder", icon = ui::lucide::x, tip = tr::disk_close_finder{ lang }, enabled = true } { leaves = true }
+        ui::end{ &ui, scope = row }
+        if opens and is_finding{ finder = finder.* } and finder.cursor < finder.found.len { open_found{ &app, view, at = finder.cursor } } else if leaves {
+            leave_finder{ &app, view }
+            ui::set_focus{ &ui, id = ui::make_id{ ui, name = "disk" } }
+        }
+    }
+
+    fn move_in_found { mut app: App, view: *mut View, to: usize } {
+        view.finder.cursor = to
+        open_file{ &app, repo = view.repo, path = git::view{ text = view.finder.text, span = list::items{ list = view.finder.found }[to] }, stays = false }
+        view.disk.reveal = true
+    }
+
+    // The search is over, and the tree is open at where the file is.
+    fn open_found { mut app: App, view: *mut View, at: usize } {
+        let mut path = make_text_of{ heap = app.heap, text = git::view{ text = view.finder.text, span = list::items{ list = view.finder.found }[at] } }
+        defer list::free{ list = &path }
+        leave_finder{ &app, view }
+        reveal_path{ tree = &view.disk, path = list::items{ list = path } } iferr {}
+        keep_open_folders{ &app, view }
+        open_file{ &app, repo = view.repo, path = list::items{ list = path }, stays = true }
+        focus_tab{ tabs = &app.tabs, tab = find_file_tab{ tabs = app.tabs, repo = view.repo, path = list::items{ list = path } } ifnull { return } }
+    }
+
+    // What fits, each a name over its folder.
+    fn show_found { mut ui: ui::Ui, mut app: App, view: *mut View } {
+        let t = ui.theme
+        let finder = &view.finder
+        let seen = work::ask{ work = &app.work, seat = make_seat{ tab = TAB_FILES, which = SEAT_NAMES }, repo = view.repo, ask = work::Ask::file_names }
+        let answer = see_data(work::Answer){ seen }
+        if is_waiting{ &ui, name = "names wait", known = answer != null, failed = seen is failed } { return }
+        if let a = answer { if a.* is file_names{ names } { if follow_names{ finder, names = list::items{ list = names }, version = get_version{ seen } } iferr { false } { ui::set_animating{ &ui } } } }
+        let list = ui::begin_list{ &ui, id = "found", count = @saturate(u32, finder.found.len), row_height = t.row_height * 1.55, opts = ui::Opts{ box = get_list_box{ theme = t }, .. } }
+        if list.picked >= 0 { move_in_found{ &app, view, to = @as(usize, list.picked) } }
+        if view.disk.reveal and finder.found.len > 0 {
+            view.disk.reveal = false
+            reveal_row{ &ui, list, at = finder.cursor }
+        }
+        let mut opened: ?usize = null
+        for i in list.first..list.last {
+            let path = git::view{ text = finder.text, span = list::items{ list = finder.found }[i] }
+            let el = ui::begin_list_row{ &ui, list, index = i, selected = finder.cursor == i }
+            let name = get_file_name{ path }
+            ui::add_icon{ &ui, icon = get_file_icon{ name }, size = t.font_size, color = get_file_color{ theme = t, name } }
+            let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, .. } }
+            ui::add_text{ &ui, text = name, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            if get_parent{ path }.len > 0 {
+                let room = if let r = ui::get_rect{ ui, id = el.id } { r.w - ui::to_pixels{ ui, length = 40.0 } } else { ui::to_pixels{ ui, length = 160.0 } }
+                let folder = write_path_end{ &ui, path = get_parent{ path }, room }
+                ui::add_text{ &ui, text = folder, style = ui::TextStyle{ color = t.text_muted, size = get_small{ theme = t }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            }
+            ui::end{ &ui, scope = col }
+            ui::describe_text{ &ui, id = ui::make_id{ ui, name = "path" }, role = ui::Role::label, label = "path", value = 0.0, flags = 0, text = path }
+            ui::end{ &ui, scope = el.scope }
+            if el.activated or (list.activated and list.cursor == @as(i64, i)) { opened = @as(usize, i) } else if el.clicked and list.picked != @as(i64, i) { move_in_found{ &app, view, to = @as(usize, i) } }
+        }
+        ui::end{ &ui, scope = list.scope }
+        if let at = opened { open_found{ &app, view, at } }
+    }
+
+    // As much of a folder's path as `room` pixels have, from its end: that is what tells two files of a name apart.
+    fn write_path_end { mut ui: ui::Ui, path: []u8, room: i32 } -> []u8 {
+        let t = ui.theme
+        let size = ui::to_font_size{ ui, size = get_small{ theme = t } }
+        if ui::measure_text{ &ui, font = t.font, size, text = path } <= room { return path }
+        let dots = ui::measure_text{ &ui, font = t.font, size, text = "…/" }
+        let mut at: usize = 0
+        while true {
+            at = at + (git::find_byte{ text = path[at..], byte = '/' } ifnull { break }) + 1
+            if dots + ui::measure_text{ &ui, font = t.font, size, text = path[at..] } <= room { break }
+        }
+        ui::write_fmt{ &ui, text = @fmt("…/{}", path[at..]) }
+        return ui::take_text{ &ui }
+    }
+}

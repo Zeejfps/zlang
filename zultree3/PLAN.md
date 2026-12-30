@@ -15,6 +15,7 @@ doesn't have goes in a menu, or is asked of the owner first.
 ┌ menu ─────────────────────────────────────────────────────────────┐
 ├───────────────────────────────────────────────────────────────────┤
 │ Repos    │ Branches │ History | Changes | (opened)                 │
+│          │ | Files  │                                              │
 │          │          │                                              │
 │          │          │                                              │
 ├ status bar: repo, branch, operation, identity ─────────────────────┤
@@ -37,6 +38,7 @@ Each panel exists once, hides when closed, and comes back from the View menu or 
 | Repos | groups of repos; under a repo its worktrees and submodules; one mark a row: working, or an error; and at its end a terminal's icon while a shell runs in it, which a click goes to |
 | Branches | its toolbar: Fetch, Pull, Push, New branch; the branch you are on; Local, Remote and Stashes as trees, folders by `/`, ahead and behind counts |
 | History | the commit graph, refs, subject, author, hash, date; search; and beside it, or in a narrow or tall tab under it, the commit picked |
+| Files | its toolbar: find a file, show ignored and hidden files; the working tree as it is on disk, a folder at a time |
 | Changes | its toolbar: Stash, Discard all; submodules that need something; the files' tree and beside it the files with their diffs; and the commit box, or in its place the operation in progress |
 
 ### The files of a change
@@ -63,12 +65,16 @@ all, and the whole of each file; the rest of how diffs are shown is in the code'
 
 - A commit (double click in History) opens in its own tab: the same view, with the files' tree at the left when it is
   wide enough.
+- A file (from Files) opens in its own tab, to be read: its lines with numbers and colours, found in with Ctrl+F; a
+  markdown file as what it says, or its lines; a picture. It is read again when it changes on disk. A file's diff has no
+  tab of its own.
 
-A file has no tab of its own.
+A click on a file, or the arrow keys, shows it in one tab that the next file takes over, its name in italics. A double
+click, or Enter, opens it in one that stays.
 
 An opened tab stays on its repo and its commit. Its label says the repo when it is not the active
-one. Opened tabs are saved with the layout, and go where the user last had one, or beside History. A single click never
-makes a tab. A layout saved with the Commit and Diff panels there once were, or with a file's tab, opens without them.
+one. Opened tabs are saved with the layout, and go where the user last had one, or beside History. A single click on a
+commit never makes a tab. A layout saved with the Commit and Diff panels there once were, or with a file's tab, opens without them.
 
 ### The active repo
 
@@ -105,6 +111,11 @@ file, then mark it resolved.
 **Stashes and tags**: create (untracked files, keep the index, picked files), apply, rename, drop;
 create, push and delete tags.
 
+**Files**: browse the working tree, ignored and hidden files dimmed or left out; find a file by its name, a part of its
+path, a pattern, or with a letter wrong (Ctrl+P); make a file or a folder, move one to the trash; open in the default
+app, show in the file manager, open a terminal there, copy the path. A folder that is ignored is not watched: what is new
+in it shows with the next change elsewhere, or by Refresh.
+
 **Worktrees and submodules**: list, add, remove, prune, unlock; add, update, deinit; a submodule's
 changed commit in a diff.
 
@@ -114,7 +125,8 @@ signed in at once, through Git Credential Manager, which keeps the tokens; a pro
 
 **The rest**: dark and light, UI scale, a shortcuts dialog where keys are changed, settings.
 
-Not part of this: the file browser and editor, language servers, the terminal, and the updater.
+Not part of this: editing files, language servers, and the updater. For want of a parser, Files doesn't show the
+declarations in a file, as GitBench's tree and path bar do. A file in UTF-16 counts as binary, as it does in a diff.
 
 GitBench's AI and review features stay out for good: review and walkthroughs, marking files as viewed,
 generated commit messages, the assistant and agent chat, pairing.
@@ -201,6 +213,7 @@ Each step ends with its tests passing and one local commit on the branch `zultre
       the system's.
 - [x] Changes and History, each whole in its own tab, made of one view of the files of a change; the Commit and Diff
       panels are gone.
+- [x] The Files tab, and files in tabs of their own.
 - [ ] 12. Shortcuts dialog, and a pass over the whole app on real repos: looks, speed, keyboard.
 - [ ] 13. Linux: the tests and the window. Then the Mac: how to build and run it there, for the owner to
       try, and what that finds.

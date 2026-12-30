@@ -24,6 +24,9 @@ namespace work {
     //   leftovers         what a crash of this program has left behind of clones and new worktrees, in the
     //                     repository and in `folder`, in full (empty: the one that the repository is in).
     //                     As when it was asked for
+    //   folders           what is on disk in the top folder and in those of `paths`, a NUL after each, a folder after
+    //                     the one it is in
+    //   file_names        every file's path but the ignored ones', to find one by its name
     union Ask {
         commit{ oid: git::Oid },
         sides{ source: git::Source, path: []u8, from: ?[]u8, most: usize },
@@ -36,6 +39,8 @@ namespace work {
         is_held{ oid: git::Oid },
         ignored{ folder: []u8, most: usize },
         leftovers{ folder: []u8 },
+        folders{ paths: []u8 },
+        file_names,
     }
 
     // Each is of the ask of its name; `preview` of both.
@@ -53,6 +58,8 @@ namespace work {
         is_held{ yes: bool },
         ignored{ ignored: git::Ignored },
         leftovers{ leftovers: git::Leftovers },     // each is Action::clear_leftover's
+        folders{ folders: git::Folders },
+        file_names{ names: git::Text },         // a NUL after each
     }
 
     // `lfs`: the file is a Git LFS pointer there, and `found` is what it stands for, or the pointer
@@ -77,6 +84,8 @@ namespace work {
             is_held{ oid } => Ask::is_held{ oid },
             ignored{ folder, most } => Ask::ignored{ folder = try keep_text{ keep, text = folder }, most },
             leftovers{ folder } => Ask::leftovers{ folder = try keep_text{ keep, text = folder } },
+            folders{ paths } => Ask::folders{ paths = try keep_text{ keep, text = paths } },
+            file_names => Ask::file_names,
         }
     }
 
@@ -119,6 +128,14 @@ namespace work {
                 let mut own = leftovers
                 git::free_leftovers{ leftovers = &own }
             }
+            folders{ folders } => {
+                let mut own = folders
+                git::free_folders{ folders = &own }
+            }
+            file_names{ names } => {
+                let mut own = names
+                list::free{ list = &own }
+            }
             none | not_conflicted | no_commit | is_ancestor | is_held => {}
         }
         answer = Answer::none
@@ -150,6 +167,14 @@ namespace work {
             leftovers{ leftovers } => {
                 let leftovers{ leftovers = other } = b.* else { return false }
                 return is_same_text{ a = leftovers.text, b = other.text } and is_same_list{ a = leftovers.all, b = other.all }
+            }
+            folders{ folders } => {
+                let folders{ folders = other } = b.* else { return false }
+                return is_same_text{ a = folders.text, b = other.text } and is_same_list{ a = folders.folders, b = other.folders } and is_same_list{ a = folders.entries, b = other.entries }
+            }
+            file_names{ names } => {
+                let file_names{ names = other } = b.* else { return false }
+                return is_same_text{ a = names, b = other }
             }
             commit{ details } => {
                 let commit{ details = other } = b.* else { return false }
@@ -189,6 +214,8 @@ namespace work {
             moved_submodule{ log } => log.text.len,
             ignored{ ignored } => ignored.text.len,
             leftovers{ leftovers } => leftovers.text.len,
+            folders{ folders } => folders.text.len + folders.entries.len * @size_of(git::DiskEntry),
+            file_names{ names } => names.len,
             else => 0,
         }
     }
@@ -202,7 +229,7 @@ namespace work {
         return match ask {
             commit | ignored | leftovers => 0,
             sides{ source } => get_source_time{ source, changes },
-            conflict => files,
+            conflict | folders | file_names => files,
             preview_merge | preview_rebase | is_ancestor | is_held => refs,
             amend => @max(files, head),
             // It fails until the submodule has both commits.
@@ -294,6 +321,22 @@ namespace work {
                     return error
                 }
                 return Answer::leftovers{ leftovers }
+            }
+            folders{ paths } => {
+                let mut folders = git::make_folders{ heap }
+                git::list_folders{ &proc, &fs, &said, dir, paths, into = &folders } iferr err{ error } {
+                    git::free_folders{ &folders }
+                    return error
+                }
+                return Answer::folders{ folders }
+            }
+            file_names => {
+                let mut names = git::make_text{ heap }
+                git::list_file_names{ &proc, &fs, &said, dir, into = &names } iferr err{ error } {
+                    list::free{ list = &names }
+                    return error
+                }
+                return Answer::file_names{ names }
             }
             is_held{ oid } => { return Answer::is_held{ yes = try git::is_held{ &proc, &fs, said, dir, oid, except = [] } } }
             is_ancestor{ old, new } => { return Answer::is_ancestor{ yes = try git::is_ancestor{ &proc, &fs, &said, dir, old, new } } }

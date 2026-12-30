@@ -41,6 +41,7 @@ command-remove = Remove repo
 command-back = Back
 command-forward = Forward
 command-reset-layout = Reset layout
+command-find-file = Find file
 
 ## Why a command can't be used, in its button's tooltip.
 hindered-no-repo = No repository is open
@@ -57,6 +58,7 @@ tab-repos = Repos
 tab-branches = Branches
 tab-history = History
 tab-changes = Changes
+tab-files = Files
 dock-empty = Every tab is closed
 dock-empty-hint = Bring them back from the View menu.
 
@@ -137,6 +139,7 @@ done-copy-full = Full path copied
 done-copy-name = File name copied
 done-commit = Commit created
 done-discard = Changes discarded
+done-trash = Moved to the trash
 done-copy-hash = Hash copied
 done-stash = Changes stashed
 done-apply = Stash applied
@@ -163,6 +166,8 @@ failed-push = Push failed
 failed-stage = Stage failed
 failed-unstage = Unstage failed
 failed-discard = Discard failed
+failed-make = It couldn't be created
+failed-trash = It couldn't be moved to the trash
 failed-commit = Commit failed
 failed-amend = The last commit couldn't be read
 failed-continue = Continue failed
@@ -1176,3 +1181,39 @@ paste-body = This shell has not asked for bracketed paste, so it will run every 
 paste-first = First line: { $line }
 paste-run = Run Every Line
 paste-flatten = Paste as One Line
+
+## The Files tab: the working tree as it is on disk, its menu and its dialogs.
+disk-show-ignored = Show ignored and hidden files
+disk-none-found = No results
+disk-close-finder = Close find
+disk-open = Open
+disk-open-outside = Open in default app
+disk-show-outside = Reveal in file manager
+disk-copy-relative = Copy relative path
+disk-new-file = New file…
+disk-new-folder = New folder…
+disk-new-file-title = New file
+disk-new-folder-title = New folder
+disk-name = Name
+# @arg path: []u8
+disk-name-note = Created in { $path }. A name with / in it makes the folders above it too.
+disk-name-sign = A name cannot contain : * ? " < > | \ or a line break.
+disk-name-step = A name cannot step out of the folder with . or ..
+disk-name-rooted = Type a name, not a full path.
+disk-name-taken = There is already something with that name here.
+disk-making = Creating…
+disk-trash-file-title = Move file to the trash?
+disk-trash-folder-title = Move folder to the trash?
+# @arg name: []u8
+disk-trash-file = "{ $name }" is moved to the trash, and you can put it back from there.
+# @arg name: []u8
+disk-trash-folder = "{ $name }" and everything inside it are moved to the trash, and you can put them back from there.
+disk-trash-go = Move to Trash
+disk-trashing = Moving to the trash…
+
+## A file in a tab of its own.
+disk-empty = This file is empty.
+disk-binary = This file is binary, so there is nothing to read here.
+disk-large = This file is too large to show.
+disk-missing = This file is no longer on disk.
+disk-unreadable = This file could not be read.

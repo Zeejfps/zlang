@@ -1,0 +1,85 @@
+# 0 out 1 src 2 .gitignore 3 a.log 4 empty.txt 5 mark.png 6 README.md 7 some.bin
+frames 4
+key digit_5 alt
+frames 4
+text "disk/#0/name" "out"
+expect "disk/#0/name" disabled
+text "disk/#2/name" ".gitignore"
+expect "disk/#7"
+# Its arrow alone opens a folder; a click only goes to it.
+click "disk/#1"
+frames 3
+text "disk/#2/name" ".gitignore"
+click "disk/#1/fold"
+frames 4
+text "disk/#2/name" "deep"
+text "disk/#3/name" "main.rs"
+# Looked at: the tab is taken over by the next, and the arrow keys go on in the tree.
+click "disk/#3"
+frames 5
+text "file path" "src/main.rs"
+shot {shot}-code.png
+key left
+frames 3
+key down
+frames 5
+text "file path" "src/main.rs"
+key right
+frames 2
+key up
+frames 2
+key right
+frames 5
+text "disk/#3/name" "one.rs"
+key down
+frames 5
+text "file path" "src/deep/one.rs"
+# Found in the lines, and nowhere.
+click "find in file"
+frames 2
+type "deeper"
+frames 3
+shot {shot}-find.png
+key escape
+frames 2
+# What there is to say of the others.
+click "disk/#7"
+frames 5
+text "file path" "empty.txt"
+shot {shot}-empty.png
+click "disk/#10"
+frames 5
+text "file path" "some.bin"
+click "disk/#8"
+frames 6
+text "file path" "mark.png"
+shot {shot}-picture.png
+click "disk/#9"
+frames 6
+text "file path" "README.md"
+expect "preview" checked
+shot {shot}-page.png
+click "preview"
+frames 5
+expect "preview" unchecked
+expect "find in file"
+shot {shot}-page-lines.png
+# Opened, it stays, and the next has another tab.
+click "disk/#4"
+down 0 2
+up 0
+frames 5
+text "file path" "src/main.rs"
+click "disk/#3"
+frames 5
+text "file path" "src/deep/one.rs"
+shot {shot}-tabs.png
+# What is ignored or hidden goes and comes.
+click "show ignored"
+frames 4
+text "disk/#0/name" "src"
+text "disk/#3/name" "main.rs"
+text "disk/#4/name" "empty.txt"
+click "show ignored"
+frames 4
+text "disk/#0/name" "out"

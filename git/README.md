@@ -7,7 +7,7 @@ tasks, and nothing kept between calls. It takes only std.
 
 - `core/`: the package. `run.ctx` runs git; the top of each file says what it has.
   - Reads: status, refs, history in pages and its graph's lanes, commits, diffs, blobs, the operation in progress,
-    conflicts, stashes, worktrees, submodules, identity.
+    conflicts, stashes, worktrees, submodules, identity. `folders.ctx`: folders as they are on disk, with what is ignored.
   - Parts of a file: `part.ctx` stages, unstages and discards hunks and lines of the diff from the last commit to the disk,
     whatever of it is staged already, exactly; `uncommitted.ctx` has each changed file once, with what of it is staged.
   - Actions: stage, commit, branch, merge, rebase, reset, stash, tag, fetch, pull, push, clone, worktrees, submodules,

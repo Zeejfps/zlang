@@ -103,6 +103,63 @@ namespace zultree3_tests {
         for p in zultree3::PANELS { @expect(&t, zultree3::has_panel{ tabs, tab = p }) }
     }
 
+    fn get_file { tabs: zultree3::Tabs, tab: u64 } -> []u8 {
+        let o = zultree3::find_opened{ tabs, tab } ifnull { return "" }
+        return if o.shown is file{ path } { path } else { "" }
+    }
+
+    // A file looked at takes the place of the one before; one that is opened stays.
+    #test
+    fn a_file_looked_at_gives_way { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut tabs = zultree3::make_tabs{ heap = &h }
+        let a = (try zultree3::open_file_tab{ &tabs, repo = 3, path = "src/a.rs", stays = false }) ifnull 0
+        // It is in front, and the keyboard stays where it was.
+        @expect(&t, zultree3::is_in_front{ tabs, tab = a } and tabs.want == 0)
+        @expect(&t, get_group{ tabs, tab = a } == get_group{ tabs, tab = zultree3::TAB_HISTORY })
+        @expect(&t, (try zultree3::open_file_tab{ &tabs, repo = 4, path = "src/b.rs", stays = false }) == a)
+        @expect(&t, get_file{ tabs, tab = a } == "src/b.rs" and tabs.opened.len == 1 and tabs.paths.len == 1)
+        // Opened, it stays, and what is looked at next has another tab.
+        @expect(&t, (try zultree3::open_file_tab{ &tabs, repo = 4, path = "src/b.rs", stays = true }) == a and tabs.want == a)
+        let b = (try zultree3::open_file_tab{ &tabs, repo = 4, path = "src/deep/c.rs", stays = false }) ifnull 0
+        @expect(&t, b != a and get_file{ tabs, tab = a } == "src/b.rs")
+        // Looked at again, one that stays goes on staying.
+        @expect(&t, (try zultree3::open_file_tab{ &tabs, repo = 4, path = "src/b.rs", stays = false }) == a)
+        @expect(&t, (try zultree3::open_file_tab{ &tabs, repo = 4, path = "d.rs", stays = false }) == b and get_file{ tabs, tab = a } == "src/b.rs")
+        // As written.
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        try zultree3::write_tabs{ tabs, &writer }
+        let pages = mem::pages{ &mem, size = 1 << 22 } ifnull { return std::alloc::out_of_memory }
+        let mut scratch = arena::new{ buf = pages }
+        let back = try zultree3::read_tabs{ heap = &h, &scratch, text = json::view{ writer }, keep = is_repo{ gone = 9, _ } }
+        @require(&t, back.opened.len == 2)
+        @expect(&t, get_file{ tabs = back, tab = a } == "src/b.rs" and get_file{ tabs = back, tab = b } == "d.rs")
+        @expect(&t, list::items{ list = back.opened }[1].passing and not list::items{ list = back.opened }[0].passing)
+        // Their folder is gone, or the file itself; one whose name begins the same isn't.
+        _ = try zultree3::open_file_tab{ &tabs, repo = 4, path = "src-old/e.rs", stays = true }
+        zultree3::close_files_under{ &tabs, repo = 4, path = "src" }
+        @expect(&t, tabs.opened.len == 2 and tabs.paths.len == 2 and zultree3::find_file_tab{ tabs, repo = 4, path = "src/b.rs" } == null)
+        zultree3::close_files_under{ &tabs, repo = 4, path = "d.rs" }
+        @expect(&t, tabs.opened.len == 1 and is_sound{ tabs })
+        zultree3::free_tabs{ &tabs }
+    }
+
+    // One from before there was a Files panel has it behind Branches, or closed as that is.
+    #test
+    fn an_old_layout_gets_the_files_panel { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut tabs = try read_old{ heap = &h, &mem, &t, text = OLD_CLOSED }
+        @expect(&t, get_group{ tabs, tab = zultree3::TAB_FILES } == get_group{ tabs, tab = zultree3::TAB_BRANCHES } and zultree3::is_in_front{ tabs, tab = zultree3::TAB_BRANCHES })
+        let mut layout = tabs.layout
+        _ = ui::close_dock_tab{ &layout, tab = zultree3::TAB_FILES }
+        _ = ui::hide_dock_tab{ &layout, tab = zultree3::TAB_BRANCHES }
+        @expect(&t, zultree3::put_files_behind{ &layout })
+        tabs.layout = layout
+        @expect(&t, not zultree3::has_panel{ tabs, tab = zultree3::TAB_FILES } and is_sound{ tabs })
+        zultree3::show_panel{ &tabs, tab = zultree3::TAB_FILES }
+        @expect(&t, zultree3::is_in_front{ tabs, tab = zultree3::TAB_FILES } and is_sound{ tabs })
+    }
+
     fn is_repo { gone: u64, repo: u64 } -> bool { return repo != gone }
 
     #test

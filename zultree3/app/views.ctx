@@ -39,12 +39,14 @@ namespace zultree3 {
         no_remote_only: bool = false,
         // Branches
         refs: RefTree, refs_of: u64 = 0, cursor: u64 = 0, reveal: bool = false, refs_y: i32 = 0,
+        // Files
+        disk: DiskTree, finder: NameFinder,
     }
 
     // `told`: the stash the user was last told of that git had put aside, and `told_left` the one that was
     // last offered to be made of what is aside still. `picks`: what was chosen in conflicts (conflict.ctx). `last_body`:
     // the number the last FileBody was given. `foot`: where the commit box is in the window being drawn, null for nowhere.
-    struct Views { told: ?git::Oid = null, told_left: ?git::Oid = null, picks: KeptPicks, heap: *mut heap::Heap, all: list::List(*mut View, heap::Heap), panes: list::List(*mut Pane, heap::Heap), last_body: u64 = 0, history_of: u64 = 0, branches_of: u64 = 0, changes_of: u64 = 0, changes_height: i32 = 0, foot: ?ui::Rect = null, history_height: i32 = 0 }
+    struct Views { told: ?git::Oid = null, told_left: ?git::Oid = null, picks: KeptPicks, heap: *mut heap::Heap, all: list::List(*mut View, heap::Heap), panes: list::List(*mut Pane, heap::Heap), last_body: u64 = 0, history_of: u64 = 0, branches_of: u64 = 0, disk_of: u64 = 0, changes_of: u64 = 0, changes_height: i32 = 0, foot: ?ui::Rect = null, history_height: i32 = 0 }
 
     fn make_views { heap: *mut heap::Heap } -> Views {
         return Views{ heap, picks = make_kept_picks{ heap }, all = list::new(*mut View){ realloc = heap::alloc, heap }, panes = list::new(*mut Pane){ realloc = heap::alloc, heap }, .. }
@@ -59,11 +61,13 @@ namespace zultree3 {
         let heap = app.heap
         let view = std::alloc::new(View, heap::Heap){ realloc = heap::alloc, heap, value = View{
             repo, commit = make_commit_pane{ heap, tab = TAB_HISTORY }, changes = make_changes_pane{ heap }, trail = make_trail{ heap },
-            keys = list::new(u64){ realloc = heap::alloc, heap }, rows = list::new(u32){ realloc = heap::alloc, heap }, select = ui::make_row_selection{ heap }, badges = make_badges{ heap }, refs = make_ref_tree{ heap },
+            keys = list::new(u64){ realloc = heap::alloc, heap }, rows = list::new(u32){ realloc = heap::alloc, heap }, select = ui::make_row_selection{ heap }, badges = make_badges{ heap }, refs = make_ref_tree{ heap }, disk = make_disk_tree{ heap }, finder = make_name_finder{ heap },
             no_remote_only = store::get_note{ store = app.store, repo, key = NO_REMOTE_ONLY } != null, ..
         } } iferr { return null }
         if let folds = store::get_note{ store = app.store, repo, key = REF_FOLDS } { read_folds{ tree = &view.refs, text = folds } iferr {} }
         load_words{ store = app.store, repo, words = &view.changes.words } iferr {}
+        if let open = store::get_note{ store = app.store, repo, key = OPEN_FOLDERS } { read_open{ tree = &view.disk, text = open } iferr {} }
+        view.disk.hides = (store::get_note{ store = app.store, repo, key = HIDE_IGNORED } ifnull "").len > 0
         list::push{ list = &app.views.all, item = view } iferr {
             free_view{ heap, view }
             return null
@@ -80,6 +84,8 @@ namespace zultree3 {
         ui::free_row_selection{ select = &view.select }
         free_badges{ badges = &view.badges }
         free_ref_tree{ tree = &view.refs }
+        free_disk_tree{ tree = &view.disk }
+        free_name_finder{ finder = &view.finder }
         std::alloc::free(View, heap::Heap){ realloc = heap::alloc, heap, p = view }
     }
 
@@ -90,14 +96,16 @@ namespace zultree3 {
 
     // ---- an opened tab
 
-    struct Pane { tab: u64, commit: CommitPane }
+    // Of a commit's tab or a file's: the other is empty.
+    struct Pane { tab: u64, commit: CommitPane, file: FilePane }
 
     fn find_pane { mut app: App, tab: u64 } -> ?*mut Pane {
         for p in list::items{ list = app.views.panes } { if p.tab == tab { return p } }
         let heap = app.heap
-        let pane = std::alloc::new(Pane, heap::Heap){ realloc = heap::alloc, heap, value = Pane{ tab, commit = make_commit_pane{ heap, tab } } } iferr { return null }
+        let pane = std::alloc::new(Pane, heap::Heap){ realloc = heap::alloc, heap, value = Pane{ tab, commit = make_commit_pane{ heap, tab }, file = make_file_pane{ heap, tab } } } iferr { return null }
         list::push{ list = &app.views.panes, item = pane } iferr {
             free_commit_pane{ pane = &pane.commit }
+            free_file_pane{ pane = &pane.file }
             std::alloc::free(Pane, heap::Heap){ realloc = heap::alloc, heap, p = pane }
             return null
         }
@@ -121,7 +129,9 @@ namespace zultree3 {
             }
             store::drop_at(*mut Pane){ list = &app.views.panes, at = i }
             clear_files_pane{ &ui, work = &app.work, pane = &pane.commit.view }
+            clear_file_pane{ &ui, work = &app.work, pane = &pane.file }
             free_commit_pane{ pane = &pane.commit }
+            free_file_pane{ pane = &pane.file }
             std::alloc::free(Pane, heap::Heap){ realloc = heap::alloc, heap = app.heap, p = pane }
         }
         i = 0

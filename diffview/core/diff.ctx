@@ -19,6 +19,9 @@
 // Lines are named by a u32: a line of the hunks by its place, a line of the file by its place with
 // FILE_LINE set (line 1 is FILE_LINE itself).
 //
+// A file by itself, with nothing changed in it, is a DiffDoc too (`set_plain_text`): all its lines, each with one
+// number and no sign.
+//
 // Not read: a combined diff (`@@@`, what git shows of a conflicted file). A program that shows one gives
 // its conflicts as hunks, one side's lines removed and the other's added, and sets `sides`.
 
@@ -79,7 +82,7 @@ namespace diffview {
 
     // Changes to where things are bump `shape`, which has the view make its rows again. `wants_text`:
     // hidden lines were asked for. `sides`: the lines of the
-    // hunks are two versions to choose from, neither the one before: they are drawn so.
+    // hunks are two versions to choose from, neither the one before: they are drawn so. `plain`: it is a file as it is.
     struct DiffDoc {
         heap: *mut heap::Heap,
         path: list::List(u8, heap::Heap), old_path: list::List(u8, heap::Heap), facts: FileFacts = FileFacts{ .. },
@@ -93,7 +96,7 @@ namespace diffview {
         added: u32 = 0, removed: u32 = 0, most: u32 = 0,
         next_old: u32 = 0, next_new: u32 = 0,       // the numbers of the line read next
         named: bool = false,            // the names are the diff's own: the program gave none
-        shape: u32 = 1, wants_text: bool = false, sides: bool = false,
+        shape: u32 = 1, wants_text: bool = false, sides: bool = false, plain: bool = false,
         picks: LinePicks, marks: DiffMarks, view: DiffView, find: DiffFind,
     }
 
@@ -353,6 +356,7 @@ namespace diffview {
         list::clear{ list = &doc.marks.lines }
         doc.has_text = false
         doc.wants_text = false
+        doc.plain = false
         doc.file_colored = 0
         doc.added = 0
         doc.removed = 0
@@ -502,6 +506,25 @@ namespace diffview {
         doc.file_state = syntax::State{ .. }
         doc.shape = doc.shape +% 1
         return true
+    }
+
+    // The file whose text this is, as it is, in place of anything read before.
+    fn set_plain_text { mut doc: DiffDoc, text: []u8 } -> ! {
+        clear_diff{ &doc }
+        // It has a new side alone, by which the view keeps its place when the file changes.
+        doc.facts.change = FileChange::created
+        try finish_diff{ &doc }
+        _ = try set_new_text{ &doc, text }
+        doc.plain = true
+        open_gap{ &doc, gap = 0, how = GapOpen::all }
+    }
+
+    // Whether there are lines to show.
+    fn has_lines { doc: DiffDoc } -> bool { return doc.lines.len > 0 or (doc.plain and doc.file.len > 0) }
+
+    // How `shape` is for this one: a plain file has no two sides, and is always whole.
+    fn fit_shape { doc: DiffDoc, shape: DiffShape } -> DiffShape {
+        return if doc.plain { DiffShape{ wrap = shape.wrap, whole = true, .. } } else { shape }
     }
 
     // ---- beforehand

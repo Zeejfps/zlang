@@ -1,0 +1,275 @@
+// The working tree as it is on disk, a folder at a time, whatever git says of the files in it.
+//
+//   list_folders     what is in each of some folders, in order, and which of it the ignore rules are for
+//   list_file_names  every file git knows of or would add: to find one by its name
+//   check_new_path   what is wrong with the name of a file that is to be made. Pure
+//   make_entry       makes an empty file, or a folder, with the folders above it
+//
+// A folder's paths are from the repository's top folder, with `/`; the top folder's own is empty. `.git` is left out.
+//
+// Which entries are ignored is asked of `git check-ignore`, once for all folders of a repository: a submodule, or
+// another repository in this one, is asked by its own rules, as git refuses paths in it from outside. It refuses
+// paths past a link too, so nothing there is said to be ignored.
+
+use std::{Fs, Proc, ascii, fs, heap, list, map, slice}
+
+namespace git {
+    enum EntryKind: u8 { folder, file, other }
+
+    // `link`: it is one, and `kind` is what it leads to (`other` where that is gone).
+    struct DiskEntry { name: Span, kind: EntryKind, link: bool, ignored: bool }
+
+    // `entries` `first` to `first + count` are in it: folders first, each sort by name without regard to case.
+    // `there`: it could be read.
+    struct Folder { path: Span, first: u32, count: u32, there: bool }
+
+    struct Folders { text: Text, folders: list::List(Folder, heap::Heap), entries: list::List(DiskEntry, heap::Heap) }
+
+    fn make_folders { heap: *mut heap::Heap } -> Folders { return Folders{ text = make_text{ heap }, folders = list::new(Folder){ realloc = heap::alloc, heap }, entries = list::new(DiskEntry){ realloc = heap::alloc, heap } } }
+
+    fn free_folders { mut folders: Folders } {
+        list::free{ list = &folders.text }
+        list::free{ list = &folders.folders }
+        list::free{ list = &folders.entries }
+    }
+
+    // Whose rules a folder is under: the repository in the folder `path` from the top. `asks`: git can be asked.
+    struct Ruled { path: Span, asks: bool }
+
+    // The top folder, and those of `paths`, a NUL after each: one comes after the folder it is in, if that is among
+    // them.
+    fn list_folders { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, paths: []u8, mut into: Folders } -> ! {
+        let heap = said.heap
+        let mut ruled = list::new(Ruled){ realloc = heap::alloc, heap }
+        defer list::free{ list = &ruled }
+        let mut places = map::make([]u8, u32){ realloc = heap::alloc, heap }
+        defer map::free{ m = &places }
+        try list_folder{ &fs, heap, dir, path = "", under = Ruled{ path = Span{ at = 0, len = 0 }, asks = true }, &into, ruled = &ruled }
+        let mut fields = Fields{ text = paths, .. }
+        while true {
+            let span = next_field{ &fields } ifnull { break }
+            let path = paths[span.at..span.at + span.len]
+            if path.len == 0 { continue }
+            let mut under = list::items{ list = ruled }[0]
+            // The nearest folder above it that was listed.
+            let mut end = path.len
+            while end > 0 {
+                end = find_last_byte{ text = path[..end], byte = '/' } ifnull 0
+                if let at = map::get{ m = places, key = path[..end] } {
+                    under = list::items{ list = ruled }[at]
+                    break
+                }
+            }
+            try list_folder{ &fs, heap, dir, path, under, &into, ruled = &ruled }
+            try map::put{ m = &places, key = path, value = @as(u32, into.folders.len - 1) }
+        }
+        // Each repository once.
+        for r at i in list::items{ list = ruled } {
+            if not r.asks { continue }
+            let mut first = true
+            for before in list::items{ list = ruled }[..i] { if before.asks and view{ text = into.text, span = before.path } == view{ text = into.text, span = r.path } { first = false } }
+            if first { try mark_ignored{ &proc, &fs, &said, dir, folders = &into, ruled = list::items{ list = ruled }, at = i } }
+        }
+    }
+
+    fn list_folder { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, path: []u8, under: Ruled, mut into: Folders, mut ruled: list::List(Ruled, heap::Heap) } -> ! {
+        let mut full = make_text{ heap }
+        defer list::free{ list = &full }
+        if path.len == 0 { _ = try add_text{ text = &full, bytes = dir } } else { try join_path{ dir, path, into = &full } }
+        let own = try add_text{ text = &into.text, bytes = path }
+        let mut rules = under
+        let mut folder = Folder{ path = own, first = @as(u32, into.entries.len), count = 0, there = false }
+        // Past a link git isn't asked.
+        if path.len > 0 { if (fs::get_kind{ &fs, path = list::items{ list = full } } iferr fs::Kind::other) == fs::Kind::link { rules.asks = false } }
+        let found = fs::list_entries{ &fs, heap, realloc = heap::alloc, path = list::items{ list = full } } iferr err{ error } {
+            if error is std::task::cancelled | std::task::deadline_passed | std::alloc::out_of_memory { return error }
+            slice::empty(fs::Entry){}
+        }
+        folder.there = found.len > 0 or fs::get_kind{ &fs, path = list::items{ list = full } } is ok
+        defer if found.len > 0 { fs::free_entries{ heap, realloc = heap::alloc, entries = found } }
+        for e in found {
+            if is_git_folder{ name = e.name } {
+                if path.len > 0 and rules.asks { rules.path = own }
+                continue
+            }
+            let mut entry = DiskEntry{ name = try add_text{ text = &into.text, bytes = e.name }, kind = match e.kind { directory => EntryKind::folder, file => EntryKind::file, link | other => EntryKind::other }, link = e.kind == fs::Kind::link, ignored = false }
+            if entry.link { entry.kind = try follow_link{ &fs, heap, dir = list::items{ list = full }, name = e.name } }
+            try list::push{ list = &into.entries, item = entry }
+        }
+        folder.count = @as(u32, into.entries.len) - folder.first
+        try sort_entries{ heap, text = into.text, entries = list::items{ list = into.entries }[folder.first..] }
+        try list::push{ list = &into.folders, item = folder }
+        try list::push{ list = &ruled, item = rules }
+    }
+
+    fn is_git_folder { name: []u8 } -> bool { return name.len == 4 and starts_with_any_case{ text = name, prefix = ".git" } }
+
+    fn follow_link { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, name: []u8 } -> !EntryKind {
+        let mut path = make_text{ heap }
+        defer list::free{ list = &path }
+        try push_fmt{ into = &path, text = @fmt("{}/{}", trim_separators{ path = dir }, name) }
+        let real = fs::resolve{ &fs, heap, realloc = heap::alloc, path = list::items{ list = path } } iferr err{ error } {
+            if error is std::task::cancelled | std::task::deadline_passed | std::alloc::out_of_memory { return error }
+            return EntryKind::other
+        }
+        defer _ = std::alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = real, count = 0 } iferr {}
+        return match fs::get_kind{ &fs, path = real } iferr fs::Kind::other { directory => EntryKind::folder, file => EntryKind::file, link | other => EntryKind::other }
+    }
+
+    // ---- their order
+
+    fn is_entry_before { text: Text, a: DiskEntry, b: DiskEntry } -> bool {
+        if (a.kind == EntryKind::folder) != (b.kind == EntryKind::folder) { return a.kind == EntryKind::folder }
+        let x = view{ text, span = a.name }
+        let y = view{ text, span = b.name }
+        for i in 0..@min(x.len, y.len) {
+            let p = ascii::to_lower{ c = x[i] }
+            let q = ascii::to_lower{ c = y[i] }
+            if p != q { return p < q }
+        }
+        if x.len != y.len { return x.len < y.len }
+        for c at i in x { if c != y[i] { return c < y[i] } }
+        return false
+    }
+
+    // By merging runs twice as long each time: a folder may have a hundred thousand files.
+    fn sort_entries { heap: *mut heap::Heap, text: Text, entries: []mut DiskEntry } -> ! {
+        let n = entries.len
+        if n < 2 { return }
+        let spare = try std::alloc::make(DiskEntry, heap::Heap){ realloc = heap::alloc, heap, count = n }
+        defer _ = std::alloc::resize(DiskEntry, heap::Heap){ realloc = heap::alloc, heap, mem = spare, count = 0 } iferr {}
+        let mut run: usize = 1
+        while run < n {
+            let mut from: usize = 0
+            while from < n {
+                let mid = @min(from + run, n)
+                let end = @min(mid + run, n)
+                let mut a = from
+                let mut b = mid
+                for k in from..end {
+                    let left = b >= end or (a < mid and not is_entry_before{ text, a = entries[b], b = entries[a] })
+                    spare[k] = if left { entries[a] } else { entries[b] }
+                    if left { a = a + 1 } else { b = b + 1 }
+                }
+                from = end
+            }
+            slice::copy(DiskEntry){ dst = entries, src = spare }
+            run = run * 2
+        }
+    }
+
+    // ---- what is ignored
+
+    // Of all folders that are under the same rules as the one at `at`. A git that can't say leaves them as they are.
+    fn mark_ignored { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, folders: *mut Folders, ruled: []Ruled, at: usize } -> ! {
+        let heap = said.heap
+        let root = view{ text = folders.text, span = ruled[at].path }
+        let mut top = make_text{ heap }
+        defer list::free{ list = &top }
+        if root.len == 0 { _ = try add_text{ text = &top, bytes = dir } } else { try join_path{ dir, path = root, into = &top } }
+        let mut asked = make_text{ heap }
+        defer list::free{ list = &asked }
+        let mut which = list::new(u32){ realloc = heap::alloc, heap }
+        defer list::free{ list = &which }
+        for f at i in list::items{ list = folders.folders } {
+            if not ruled[i].asks or view{ text = folders.text, span = ruled[i].path } != root { continue }
+            let path = view{ text = folders.text, span = f.path }
+            // From that repository's own top.
+            let inner = if root.len == 0 { path } else if path.len > root.len { path[root.len + 1..] } else { "" }
+            for k in f.first..f.first + f.count {
+                let e = list::items{ list = folders.entries }[k]
+                // What begins with a colon would be read as a pattern, and git fail for all of them.
+                if inner.len == 0 and folders.text.items[e.name.at] == ':' { continue }
+                try push_fmt{ into = &asked, text = @fmt("{}{}{}{}\x00", inner, if inner.len > 0 { "/" } else { "" }, view{ text = folders.text, span = e.name }, if e.kind == EntryKind::folder and not e.link { "/" } else { "" }) }
+                try list::push{ list = &which, item = k }
+            }
+        }
+        if which.len == 0 { return }
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+        // `--no-index`: what the rules say, of a file that is tracked too. 1 is that none is ignored. It takes no
+        // literal paths, and reads none of these as a pattern.
+        let end = try run_git{ &proc, &fs, &said, dir = list::items{ list = top }, call = Call{ args = ["check-ignore", "--no-index", "--stdin", "-z", "-v"], stdin = list::items{ list = asked }, literal = false, .. }, &out, most = NO_MOST }
+        if end.code > 1 { return }
+        // SOURCE, LINE, PATTERN and PATH of each that a pattern is for, in the order asked.
+        let mut fields = Fields{ text = list::items{ list = out }, .. }
+        let mut names = Fields{ text = list::items{ list = asked }, .. }
+        let mut next: usize = 0
+        while true {
+            _ = next_field{ &fields } ifnull { break }
+            _ = next_field{ &fields } ifnull { break }
+            let pattern = view{ text = out, span = next_field{ &fields } ifnull { break } }
+            let path = view{ text = out, span = next_field{ &fields } ifnull { break } }
+            while next < which.len {
+                let name = view{ text = asked, span = next_field{ fields = &names } ifnull { return } }
+                next = next + 1
+                if name != path { continue }
+                // One that begins with `!` says that it is not. One that is blank is what a carriage return leaves.
+                list::at{ list = folders.entries, i = @as(usize, list::items{ list = which }[next - 1]) }.ignored = trim{ text = pattern }.len > 0 and pattern[0] != '!'
+                break
+            }
+        }
+    }
+
+    // ---- every file's name
+
+    // Their paths, a NUL after each: those tracked, and those that are not and aren't ignored. One in conflict once.
+    fn list_file_names { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, mut into: Text } -> ! {
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        try run{ &proc, &fs, &said, dir, doing = "list the files", call = Call{ args = ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], .. }, &out }
+        try list::reserve{ list = &into, extra = out.len }
+        let mut fields = Fields{ text = list::items{ list = out }, .. }
+        let mut last: []u8 = ""
+        while true {
+            let name = view{ text = out, span = next_field{ &fields } ifnull { break } }
+            // Its stages are one after the other.
+            if name == last { continue }
+            last = name
+            _ = try add_text{ text = &into, bytes = name }
+            _ = try add_text{ text = &into, bytes = "\x00" }
+        }
+    }
+
+    // ---- making one
+
+    // `incomplete`: it is still being typed. `sign`: a character that Windows has in no name, on any system, as the
+    // repository may be cloned there. `step`: it would leave the folder. `rooted`: it is a full path.
+    enum PathProblem: u8 { none, incomplete, sign, step, rooted }
+
+    fn check_new_path { path: []u8 } -> PathProblem {
+        if path.len == 0 { return PathProblem::incomplete }
+        if path[0] == '/' or path[0] == '\\' or (path.len > 2 and path[1] == ':' and (path[2] == '/' or path[2] == '\\')) { return PathProblem::rooted }
+        for c in path { if c < 0x20 or find_byte{ text = ":*?\"<>|\\", byte = c } != null { return PathProblem::sign } }
+        let mut from: usize = 0
+        let mut problem = PathProblem::none
+        for i in 0..path.len + 1 {
+            if i < path.len and path[i] != '/' { continue }
+            let part = path[from..i]
+            if is_step{ name = part } { return PathProblem::step }
+            if part.len == 0 { problem = PathProblem::incomplete }
+            from = i + 1
+        }
+        return problem
+    }
+
+    // False, and nothing made, where something is at `path` already.
+    fn make_entry { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, path: []u8, folder: bool } -> !bool {
+        if check_new_path{ path } != PathProblem::none { return bad_path }
+        let mut full = make_text{ heap }
+        defer list::free{ list = &full }
+        for i in 0..path.len {
+            if path[i] != '/' { continue }
+            try join_path{ dir, path = path[..i], into = &full }
+            fs::make_dir{ &fs, path = list::items{ list = full } } iferr err{ error } { if not (error is fs::exists) { return error } }
+        }
+        try join_path{ dir, path, into = &full }
+        if folder {
+            fs::make_dir{ &fs, path = list::items{ list = full } } iferr err{ error } { return if error is fs::exists { false } else { error } }
+            return true
+        }
+        let file = fs::open{ &fs, path = list::items{ list = full }, mode = fs::Mode::create } iferr err{ error } { return if error is fs::exists { false } else { error } }
+        try fs::close{ &fs, file }
+        return true
+    }
+}

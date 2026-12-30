@@ -30,6 +30,25 @@ namespace diffview_tests {
         return ui::CodeRole::plain
     }
 
+    // A file as it is has all its lines, whatever the shape, and keeps nothing of a diff read before.
+    #test
+    fn a_plain_file_is_all_its_lines { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut doc = diffview::make_diff_doc{ heap = &h, path = "a.rs", old_path = "" }
+        defer diffview::free_diff_doc{ &doc }
+        try diffview::read_diff_text{ &doc, text = "@@ -1,1 +1,1 @@\n-old\n+new\n" }
+        try diffview::set_plain_text{ &doc, text = "fn a() {}\n\tb\r\nlast" }
+        for shape in [diffview::DiffShape{ .. }, diffview::DiffShape{ split = true, wrap = true, .. }] {
+            try diffview::prepare_diff{ &doc, shape = diffview::fit_shape{ doc, shape } }
+            @expect(&t, doc.view.rows.len == 3 and doc.lines.len == 0 and doc.hunks.len == 0 and diffview::has_lines{ doc })
+            for r at i in list::items{ list = doc.view.rows } { @expect(&t, r.kind == diffview::RowKind::line and diffview::get_line{ doc, line = r.left }.new == @as(u32, i + 1) and r.right == diffview::NO_LINE) }
+            let shown: []u8 = list::items{ list = doc.view.plain[0] }
+            @expect(&t, shown == "fn a() {}\n\tb\nlast")
+        }
+        try diffview::set_plain_text{ &doc, text = "" }
+        @expect(&t, not diffview::has_lines{ doc })
+    }
+
     #test
     fn reads_a_diffs_lines_with_their_numbers { mut t: Test, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }

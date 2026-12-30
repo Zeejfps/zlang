@@ -1,0 +1,84 @@
+// The files of a repository as they are on disk: folders, names, a file read plain, and what is made and thrown away.
+
+use std::{Clock, Fs, Mem, Proc, Test, Threads, heap, list, sync, task}
+
+namespace work_tests {
+    const PLAIN: work::DiffsOf = work::DiffsOf{ source = git::Source::untracked, plain = true, .. }
+
+    fn count_entries { answer: *work::Answer } -> usize { return if answer.* is folders{ folders } { folders.entries.len } else { 0 } }
+
+    fn has_entries { seat: u64, ask: work::Ask, count: usize, work: *mut work::Work } -> bool {
+        return if work::ask{ work, seat, repo = 7, ask } is ready{ data } { count_entries{ answer = data } == count } else { false }
+    }
+
+    #test
+    fn files_as_they_are_on_disk { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-folders" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "src/a.rs", bytes = "// one\n\tlet a = 2;\nfn last() {}\n", message = "first" }
+        try scene::write{ &fs, &s, path = "src/none.txt", bytes = "" }
+        try scene::write{ &fs, &s, path = "src/some.bin", bytes = "a\0b" }
+        let mut work = try work::make{ &proc, &threads, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let woken = try sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, group = &crew, wake = work::ring{ bell = woken, _ } }
+        try work::list_repo{ &work, repo = 7, path = s.dir, under = 0 }
+        work::activate{ &work, repo = 7 }
+        @require(&t, try wait_until{ &threads, &clock, &work, woken, check = is_whole{ repo = 7, _ } })
+
+        // The top folder's `src`, and the three in it.
+        let ask = work::Ask::folders{ paths = "src\x00" }
+        @require(&t, try wait_answer{ &threads, &clock, &work, woken, seat = 1, repo = 7, ask })
+        let ready{ data } = work::ask{ &work, seat = 1, repo = 7, ask } else { return }
+        @expect(&t, count_entries{ answer = data } == 4)
+        @require(&t, try wait_answer{ &threads, &clock, &work, woken, seat = 2, repo = 7, ask = work::Ask::file_names })
+        let ready{ data = names } = work::ask{ &work, seat = 2, repo = 7, ask = work::Ask::file_names } else { return }
+        @expect(&t, names.* is file_names)
+
+        // A file has all its lines, coloured and ready; one with nothing to show says why.
+        let mut view = try make_view{ heap = &h, paths = ["src/a.rs", "src/none.txt", "src/some.bin", "src/gone.txt"] }
+        view.text = true
+        try run_view{ &threads, &clock, &view, &work, woken, of = PLAIN, first = 0, last = 4 }
+        let facts = list::items{ list = view.facts }
+        for plain at i in [work::PlainFile::lines, work::PlainFile::empty, work::PlainFile::binary, work::PlainFile::missing] {
+            let own = facts[i] ifnull { @panic("no facts") }
+            @expect(&t, own.plain == plain)
+        }
+        let doc = list::items{ list = view.docs }[0] ifnull { @panic("no lines") }
+        @expect(&t, doc.plain and doc.file.len == 3 and doc.view.rows.len == 3 and doc.spans.len > 0)
+        let shown: []u8 = list::items{ list = doc.view.plain[0] }
+        @expect(&t, shown == "// one\n\tlet a = 2;\nfn last() {}")
+        // Nothing has changed: it isn't read again. Saved, it is.
+        let calm = work.reads
+        for _ in 0..5 {
+            try frame_view{ &view, &work, of = PLAIN, first = 0, last = 4 }
+            _ = try work::step{ &work, &clock }
+        }
+        @expect(&t, work.reads == calm)
+        try scene::write{ &fs, &s, path = "src/a.rs", bytes = "fn one() {}\n" }
+        _ = try wait_until{ &threads, &clock, &work, woken, check = has_ready{ _ } }
+        try run_view{ &threads, &clock, &view, &work, woken, of = PLAIN, first = 0, last = 4 }
+        let after = list::items{ list = view.docs }[0] ifnull { @panic("no lines") }
+        @expect(&t, after.file.len == 1 and list::items{ list = view.given }[0] == 2)
+
+        // Made, and once only; what is on disk is then read again.
+        let made = work::Action::make_entry{ path = "src/new/b.rs", folder = false }
+        _ = try act{ &work, repo = 7, action = made }
+        _ = try act{ &work, repo = 7, action = made }
+        _ = try act{ &work, repo = 7, action = work::Action::throw_away{ path = "../repo" } }
+        _ = try wait_quiet{ &threads, &clock, &work, woken }
+        let mut first = work::take_report{ &work } ifnull { @panic("no report") }
+        let mut second = work::take_report{ &work } ifnull { @panic("no report") }
+        let mut third = work::take_report{ &work } ifnull { @panic("no report") }
+        @expect(&t, first.outcome is done and second.outcome is not_done and third.outcome is failed)
+        for report in [&first, &second, &third] { work::free_report{ report } }
+        @expect(&t, has_entries{ seat = 1, ask, count = 5, work = &work })
+
+        work::leave_diffs{ &work, seat = VIEW }
+        free_view{ &view }
+        work::quit{ &work, &threads, &clock, group = &crew }
+        work::free{ &work }
+        sync::free{ guarded = woken }
+    }
+}

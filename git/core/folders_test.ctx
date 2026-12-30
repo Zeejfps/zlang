@@ -1,0 +1,86 @@
+// Folders as they are on disk, and what is ignored in them.
+
+use std::{Fs, Mem, Proc, Test, fs, heap, list}
+
+namespace git_folders_tests {
+    // `NAME/` for a folder, `NAME!` for what is ignored, a space between.
+    fn write_folder { heap: *mut heap::Heap, folders: git::Folders, path: []u8 } -> ![]u8 {
+        let mut out = git::make_text{ heap }
+        for f in list::items{ list = folders.folders } {
+            if git::view{ text = folders.text, span = f.path } != path { continue }
+            for e at i in list::items{ list = folders.entries }[f.first..f.first + f.count] {
+                try git::push_fmt{ into = &out, text = @fmt("{}{}{}{}", if i > 0 { " " } else { "" }, git::view{ text = folders.text, span = e.name }, if e.kind == git::EntryKind::folder { "/" } else { "" }, if e.ignored { "!" } else { "" }) }
+            }
+            return try list::take{ list = &out }
+        }
+        return "not listed"
+    }
+
+    #test
+    fn folders_have_what_is_on_disk { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "folders" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        // A rule for what is tracked, one that takes another back, and a line with nothing but a carriage return.
+        try scene::commit{ &proc, &fs, &t, &s, path = "kept.log", bytes = "x\n", message = "a" }
+        try scene::write{ &fs, &s, path = ".gitignore", bytes = "\r\n*.log\n!good.log\nout/\n" }
+        for path in ["b.txt", "A.txt", "good.log", "bad.log", "src/z.rs", "src/é b.rs", "src/deep/one.log", "out/made.txt"] { try scene::write{ &fs, &s, path, bytes = "x\n" } }
+        // Another repository in it, with rules of its own.
+        try scene::write{ &fs, &s, path = "inner/.gitignore", bytes = "*.tmp\n" }
+        for path in ["inner/a.tmp", "inner/a.log", "inner/sub/b.tmp"] { try scene::write{ &fs, &s, path, bytes = "x\n" } }
+        try scene::run_in{ &proc, &fs, &t, &s, dir = try scene::join{ heap = &h, a = s.dir, b = "inner" }, args = ["init", "-q"] }
+
+        let mut folders = git::make_folders{ heap = &h }
+        defer git::free_folders{ &folders }
+        try git::list_folders{ &proc, &fs, said = &s.said, dir = s.dir, paths = "gone\x00inner\x00inner/sub\x00out\x00src\x00src/deep\x00", into = &folders }
+        @expect(&t, folders.folders.len == 7)
+        @expect(&t, try write_folder{ heap = &h, folders, path = "" } == "inner/ out/! src/ .gitignore A.txt b.txt bad.log! good.log kept.log!")
+        @expect(&t, try write_folder{ heap = &h, folders, path = "src" } == "deep/ z.rs é b.rs")
+        @expect(&t, try write_folder{ heap = &h, folders, path = "src/deep" } == "one.log!")
+        @expect(&t, try write_folder{ heap = &h, folders, path = "out" } == "made.txt!")
+        @expect(&t, try write_folder{ heap = &h, folders, path = "inner" } == "sub/ .gitignore a.log a.tmp!")
+        @expect(&t, try write_folder{ heap = &h, folders, path = "inner/sub" } == "b.tmp!")
+        for f in list::items{ list = folders.folders } { @expect(&t, f.there == (git::view{ text = folders.text, span = f.path } != "gone")) }
+    }
+
+    #test
+    fn names_are_of_all_but_the_ignored { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "names" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = ".gitignore", bytes = "*.log\n", message = "a" }
+        try scene::commit{ &proc, &fs, &t, &s, path = "both", bytes = "0\n", message = "b" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "-b", "side"] }
+        try scene::commit{ &proc, &fs, &t, &s, path = "both", bytes = "1\n", message = "c" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+        try scene::commit{ &proc, &fs, &t, &s, path = "both", bytes = "2\n", message = "d" }
+        _ = try scene::try_in{ &proc, &fs, &s, dir = s.dir, args = ["merge", "side"] }
+        try scene::write{ &fs, &s, path = "new é.txt", bytes = "x" }
+        try scene::write{ &fs, &s, path = "a.log", bytes = "x" }
+        let mut names = git::make_text{ heap = &h }
+        try git::list_file_names{ &proc, &fs, said = &s.said, dir = s.dir, into = &names }
+        let text: []u8 = list::items{ list = names }
+        @expect(&t, text == "new é.txt\x00.gitignore\x00both\x00")
+    }
+
+    #test
+    fn a_new_one_is_never_over_another { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "make" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        @expect(&t, try git::make_entry{ &fs, heap = &h, dir = s.dir, path = "a/b/c.txt", folder = false })
+        @expect(&t, (try fs::get_kind{ &fs, path = try scene::join{ heap = &h, a = s.dir, b = "a/b/c.txt" } }) == fs::Kind::file)
+        try scene::write{ &fs, &s, path = "a/b/c.txt", bytes = "mine\n" }
+        @expect(&t, not try git::make_entry{ &fs, heap = &h, dir = s.dir, path = "a/b/c.txt", folder = false })
+        @expect(&t, not try git::make_entry{ &fs, heap = &h, dir = s.dir, path = "a/b", folder = true })
+        let kept: []u8 = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = try scene::join{ heap = &h, a = s.dir, b = "a/b/c.txt" } }
+        @expect(&t, kept == "mine\n")
+        @expect(&t, try git::make_entry{ &fs, heap = &h, dir = s.dir, path = "a/new", folder = true })
+        @expect(&t, git::make_entry{ &fs, heap = &h, dir = s.dir, path = "../out.txt", folder = false } is git::bad_path)
+        for path in ["a.txt", "a/b.txt", "...", ".git x", "é"] { @expect(&t, git::check_new_path{ path } == git::PathProblem::none) }
+        for path in ["", "a/", "a//b"] { @expect(&t, git::check_new_path{ path } == git::PathProblem::incomplete) }
+        for path in ["a:b", "a?", "a\\b", "a\nb"] { @expect(&t, git::check_new_path{ path } == git::PathProblem::sign) }
+        for path in ["..", "a/../b", "./a"] { @expect(&t, git::check_new_path{ path } == git::PathProblem::step) }
+        for path in ["/a", "C:/a", "\\a"] { @expect(&t, git::check_new_path{ path } == git::PathProblem::rooted) }
+    }
+}

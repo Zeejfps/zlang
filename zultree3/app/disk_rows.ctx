@@ -1,0 +1,212 @@
+// The rows of the Files tab: the working tree as it is on disk, folders that are open with what is in them. No
+// window: disk_rows_test.ctx tests it without one.
+//
+//   DiskTree          which folders are open, the rows, and the row the cursor is on
+//   write_wanted      the open folders whose entries are wanted, as work::Ask::folders takes them
+//   make_disk_rows    the rows, from what was read of them
+//   toggle_folder     opens or closes one: seen at once, and what is in it once that has been read
+//   reveal_path       opens all that is above a path
+//   write_open, read_open     the open folders as text, a line each, for the store
+
+use std::{heap, list, map}
+
+namespace zultree3 {
+    // `path` is in the tree's text, its name from `name` on. `dim`: ignored, or hidden by its name. `depth`, `last`
+    // and `continues` are for the lines of the tree, as RefRow's.
+    struct DiskRow { path: git::Span, name: u32, kind: git::EntryKind, link: bool, dim: bool, depth: u32, continues: u64, last: bool, open: bool }
+
+    // `open`: paths in the order of their bytes, so that a folder is before those in it. `of`: the version of what the
+    // rows were made of, 0 to have them made anew. `hides`: what is ignored or hidden isn't shown. `followed`: the file's
+    // tab the cursor went to last. `on_room`: the menu was opened below the rows.
+    struct DiskTree {
+        heap: *mut heap::Heap, text: git::Text, rows: list::List(DiskRow, heap::Heap), open: list::List([]mut u8, heap::Heap), wanted: git::Text, of: u64 = 0,
+        hides: bool = false, cursor: git::Text, reveal: bool = false, y: i32 = 0, followed: u64 = 0, on_room: bool = false,
+    }
+
+    fn make_disk_tree { heap: *mut heap::Heap } -> DiskTree {
+        return DiskTree{ heap, text = git::make_text{ heap }, rows = list::new(DiskRow){ realloc = heap::alloc, heap }, open = list::new([]mut u8){ realloc = heap::alloc, heap }, wanted = git::make_text{ heap }, cursor = git::make_text{ heap }, .. }
+    }
+
+    fn free_disk_tree { mut tree: DiskTree } {
+        for path in list::items{ list = tree.open } { store::free_text{ heap = tree.heap, text = path } }
+        list::free{ list = &tree.open }
+        list::free{ list = &tree.text }
+        list::free{ list = &tree.rows }
+        list::free{ list = &tree.wanted }
+        list::free{ list = &tree.cursor }
+    }
+
+    fn get_disk_path { tree: DiskTree, row: DiskRow } -> []u8 { return git::view{ text = tree.text, span = row.path } }
+
+    // The folder `path` is in, empty for the top.
+    fn get_parent { path: []u8 } -> []u8 { return path[..git::find_last_byte{ text = path, byte = '/' } ifnull 0] }
+
+    fn get_file_name { path: []u8 } -> []u8 { return if let at = git::find_last_byte{ text = path, byte = '/' } { path[at + 1..] } else { path } }
+
+    // Whether `path` is `folder`, or somewhere in it.
+    fn is_at_or_under { path: []u8, folder: []u8 } -> bool { return path == folder or (path.len > folder.len and path[folder.len] == '/' and git::starts_with{ text = path, prefix = folder }) }
+
+    // ---- the open folders
+
+    fn is_text_before { a: []u8, b: []u8 } -> bool {
+        for i in 0..@min(a.len, b.len) { if a[i] != b[i] { return a[i] < b[i] } }
+        return a.len < b.len
+    }
+
+    // Where it is among them, or belongs.
+    fn find_open_at { tree: DiskTree, path: []u8 } -> usize {
+        let open = list::items{ list = tree.open }
+        let mut lo: usize = 0
+        let mut hi = open.len
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if is_text_before{ a = open[mid], b = path } { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
+    }
+
+    fn is_folder_open { tree: DiskTree, path: []u8 } -> bool {
+        let at = find_open_at{ tree, path }
+        if at >= tree.open.len { return false }
+        let own: []u8 = list::items{ list = tree.open }[at]
+        return own == path
+    }
+
+    fn set_folder_open { mut tree: DiskTree, path: []u8, open: bool } -> ! {
+        if path.len == 0 or is_folder_open{ tree, path } == open { return }
+        let at = find_open_at{ tree, path }
+        if not open {
+            store::free_text{ heap = tree.heap, text = list::items{ list = tree.open }[at] }
+            store::drop_at([]mut u8){ list = &tree.open, at }
+            return
+        }
+        try list::reserve{ list = &tree.open, extra = 1 }
+        let own = try store::copy_text{ heap = tree.heap, text = path }
+        try list::push{ list = &tree.open, item = own }
+        let all = list::items{ list = tree.open }
+        let mut i = all.len - 1
+        while i > at {
+            all[i] = all[i - 1]
+            i = i - 1
+        }
+        all[at] = own
+    }
+
+    // One that is in a folder that is closed is not wanted: it is open again with that.
+    fn write_wanted { mut tree: DiskTree } -> ! {
+        list::clear{ list = &tree.wanted }
+        for path in list::items{ list = tree.open } {
+            let mut above = get_parent{ path }
+            let mut seen = true
+            while above.len > 0 and seen {
+                seen = is_folder_open{ tree, path = above }
+                above = get_parent{ path = above }
+            }
+            if not seen { continue }
+            _ = try git::add_text{ text = &tree.wanted, bytes = path }
+            _ = try git::add_text{ text = &tree.wanted, bytes = "\x00" }
+        }
+    }
+
+    // ---- the rows
+
+    fn make_disk_rows { mut tree: DiskTree, folders: git::Folders } -> ! {
+        list::clear{ list = &tree.rows }
+        list::clear{ list = &tree.text }
+        let mut places = map::make([]u8, u32){ realloc = heap::alloc, heap = tree.heap }
+        defer map::free{ m = &places }
+        for f at i in list::items{ list = folders.folders } { try map::put{ m = &places, key = git::view{ text = folders.text, span = f.path }, value = @as(u32, i) } }
+        try add_disk_rows{ &tree, folders, places, path = "", depth = 0, continues = 0 }
+        // Those that are gone are forgotten.
+        let mut i: usize = 0
+        while i < tree.open.len {
+            let path: []u8 = list::items{ list = tree.open }[i]
+            if is_folder_gone{ folders, places, path } { try set_folder_open{ &tree, path, open = false } } else { i = i + 1 }
+        }
+    }
+
+    // Whether the folder it was in was read, and it isn't there.
+    fn is_folder_gone { folders: git::Folders, places: map::Map([]u8, u32, heap::Heap), path: []u8 } -> bool {
+        let f = list::items{ list = folders.folders }[map::get{ m = places, key = get_parent{ path } } ifnull { return false }]
+        if not f.there { return false }
+        for e in list::items{ list = folders.entries }[f.first..f.first + f.count] { if e.kind == git::EntryKind::folder and git::view{ text = folders.text, span = e.name } == get_file_name{ path } { return false } }
+        return true
+    }
+
+    fn is_shown { tree: DiskTree, folders: git::Folders, entry: git::DiskEntry } -> bool { return not (tree.hides and is_dim{ folders, entry }) }
+
+    fn is_dim { folders: git::Folders, entry: git::DiskEntry } -> bool { return entry.ignored or git::starts_with{ text = git::view{ text = folders.text, span = entry.name }, prefix = "." } }
+
+    fn add_disk_rows { mut tree: DiskTree, folders: git::Folders, places: map::Map([]u8, u32, heap::Heap), path: []u8, depth: u32, continues: u64 } -> ! {
+        let f = list::items{ list = folders.folders }[map::get{ m = places, key = path } ifnull { return }]
+        let entries = list::items{ list = folders.entries }[f.first..f.first + f.count]
+        let mut left: usize = 0
+        for e in entries { if is_shown{ tree, folders, entry = e } { left = left + 1 } }
+        for e in entries {
+            if not is_shown{ tree, folders, entry = e } { continue }
+            left = left - 1
+            let at = tree.text.len
+            if path.len > 0 { try git::push_fmt{ into = &tree.text, text = @fmt("{}/", path) } }
+            let name = tree.text.len - at
+            _ = try git::add_text{ text = &tree.text, bytes = git::view{ text = folders.text, span = e.name } }
+            let own = git::Span{ at, len = tree.text.len - at }
+            // Its text may move as rows are added: the folder's own is what the next are looked up by.
+            let key = if let i = map::get{ m = places, key = git::view{ text = tree.text, span = own } } { git::view{ text = folders.text, span = list::items{ list = folders.folders }[i].path } } else { "" }
+            let open = e.kind == git::EntryKind::folder and is_folder_open{ tree, path = git::view{ text = tree.text, span = own } }
+            let last = left == 0
+            try list::push{ list = &tree.rows, item = DiskRow{ path = own, name = @as(u32, name), kind = e.kind, link = e.link, dim = is_dim{ folders, entry = e }, depth, continues, last, open } }
+            if not open or key.len == 0 { continue }
+            try add_disk_rows{ &tree, folders, places, path = key, depth = depth + 1, continues = if depth == 0 or last or depth > 64 { continues } else { continues | (@as(u64, 1) << @as(u64, depth - 1)) } }
+        }
+    }
+
+    fn find_disk_row { tree: DiskTree, path: []u8 } -> ?usize {
+        if path.len == 0 { return null }
+        for r at i in list::items{ list = tree.rows } { if get_disk_path{ tree, row = r } == path { return i } }
+        return null
+    }
+
+    // The row at `at` is a folder's. Closed, what was in it goes now; opened, that comes when it has been read.
+    fn toggle_folder { mut tree: DiskTree, at: usize } -> ! {
+        let rows = list::items{ list = tree.rows }
+        let row = rows[at]
+        try set_folder_open{ &tree, path = get_disk_path{ tree, row }, open = not row.open }
+        rows[at].open = not row.open
+        if row.open {
+            let mut end = at + 1
+            while end < rows.len and rows[end].depth > row.depth { end = end + 1 }
+            for i in end..rows.len { rows[at + 1 + i - end] = rows[i] }
+            tree.rows.len = rows.len - (end - at - 1)
+        }
+        tree.of = 0
+    }
+
+    fn set_disk_cursor { mut tree: DiskTree, path: []u8 } { set_text{ into = &tree.cursor, text = path } }
+
+    // Everything above `path` opened, and the cursor on it, in view once it is there.
+    fn reveal_path { mut tree: DiskTree, path: []u8 } -> ! {
+        for c at i in path { if c == '/' { try set_folder_open{ &tree, path = path[..i], open = true } } }
+        set_disk_cursor{ &tree, path }
+        tree.reveal = true
+        tree.of = 0
+    }
+
+    // ---- as text
+
+    // One with a line break in its name isn't kept.
+    fn write_open { tree: DiskTree, mut into: git::Text } -> ! {
+        for path in list::items{ list = tree.open } {
+            if git::find_byte{ text = path, byte = '\n' } != null { continue }
+            try git::push_fmt{ &into, text = @fmt("{}{}", if into.len > 0 { "\n" } else { "" }, path) }
+        }
+    }
+
+    fn read_open { mut tree: DiskTree, text: []u8 } -> ! {
+        let mut at: usize = 0
+        while at < text.len {
+            let len = git::find_byte{ text = text[at..], byte = '\n' } ifnull (text.len - at)
+            try set_folder_open{ &tree, path = text[at..at + len], open = true }
+            at = at + len + 1
+        }
+    }
+}

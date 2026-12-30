@@ -128,6 +128,15 @@ namespace work {
             stage{ paths } => { try git::stage{ &proc, &fs, &said, dir, paths } }
             unstage{ paths, base } => { try git::unstage{ &proc, &fs, &said, dir, paths, base } }
             discard{ paths } => { return Outcome::discarded{ how = try git::discard{ &proc, &fs, &said, dir, paths, away = throw_away{ heap, _ }, tell = land } } }
+            make_entry{ path, folder } => { return say_done{ yes = try git::make_entry{ &fs, heap, dir, path, folder } } }
+            throw_away{ path } => {
+                let mut full = git::make_text{ heap }
+                defer list::free{ list = &full }
+                // Never the top folder itself, nor what is above it.
+                if git::check_new_path{ path } == git::PathProblem::step or path.len == 0 { return git::bad_path }
+                try git::join_path{ dir, path, into = &full }
+                try trash::throw_away{ &proc, &fs, heap, path = list::items{ list = full } }
+            }
             move_part{ part, how } => { return Outcome::part_moved{ how = try git::move_part{ &proc, &fs, &said, dir, part, how } } }
             commit{ message, options } => { return Outcome::committed{ how = try git::commit{ &proc, &fs, &said, dir, message, options } } }
             create_branch{ name, start, checkout } => { return Outcome::switched{ how = try git::create_branch{ &proc, &fs, &said, dir, name, start, checkout } } }

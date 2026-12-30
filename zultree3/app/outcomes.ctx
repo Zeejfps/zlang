@@ -36,7 +36,7 @@ namespace zultree3 {
         match report.outcome {
             would_lose => { return End::asks }
             failed{ fault } => { return describe_fault{ lang, report, fault } }
-            done => { return match report.action { fetch => End::done{ text = tr::done_fetch{ lang } }, clear_leftover => End::done{ text = tr::done_leftovers{ lang } }, else => End::quiet } }
+            done => { return match report.action { fetch => End::done{ text = tr::done_fetch{ lang } }, clear_leftover => End::done{ text = tr::done_leftovers{ lang } }, throw_away => End::done{ text = tr::done_trash{ lang } }, else => End::quiet } }
             not_done => { return describe_not_done{ lang, action = report.action, words } }
             // Where kept, the notice of the stash tells of it (Report.aside).
             aside_kept{ how } => {
@@ -209,6 +209,7 @@ namespace zultree3 {
             stage_submodule => End::quiet,
             deinit_submodule => make_wrong{ line = tr::folder_changed{ lang }, words },
             clear_leftover => make_wrong{ line = tr::leftover_gone{ lang }, words },
+            make_entry => make_wrong{ line = tr::disk_name_taken{ lang }, words },
             // It was none of the manager's any more.
             sign_out => End::quiet,
             else => make_wrong{ line = tr::failed_other{ lang }, words },
@@ -429,6 +430,7 @@ namespace zultree3 {
             add_worktree => tr::failed_worktree{ lang }, remove_worktree => tr::failed_remove_worktree{ lang }, prune_worktrees => tr::failed_prune{ lang }, unlock_worktree => tr::failed_unlock{ lang },
             add_submodule => tr::failed_module{ lang }, update_submodules => tr::failed_modules{ lang }, remove_submodule => tr::failed_remove_module{ lang },
             write_profile => tr::failed_identity{ lang }, clear_leftover => tr::failed_leftovers{ lang },
+            make_entry => tr::failed_make{ lang }, throw_away => tr::failed_trash{ lang },
             create_stash => tr::failed_stash{ lang }, apply_stash | pop_stash => tr::failed_apply{ lang },
             else => tr::failed_other{ lang },
         }
