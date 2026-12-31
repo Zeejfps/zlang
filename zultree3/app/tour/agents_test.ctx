@@ -1,0 +1,35 @@
+// The Agents panel over term's fake shell, which says of itself what Claude Code and Codex say. No test runs either, nor looks at the
+// user's sessions.
+
+use std::{Clock, Fs, Mem, Proc, Test, Threads, fs, heap, test}
+
+namespace tour_tests {
+    #test
+    fn lists_the_agents { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let app = test::program{ &t, name = "zultree3" } ifnull { return }
+        let shell = test::program{ &t, name = "faketerm" } ifnull {
+            test::skip{ &t, why = "it needs the shell that ctxc test builds for it" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let root = demo::make_demo{ &proc, &fs, &mem, &threads, heap = &h, folder = try name_folder{ &proc, &clock, heap = &h, name = "agents" } } iferr err{ error } {
+            if error is std::proc::not_found {
+                test::skip{ &t, why = "needs git on PATH" }
+                return
+            }
+            return error
+        }
+        let mut d = demo::Demo{ heap = &h, root, said = git::make_said{ heap = &h, names = store::GIT_NAMES } }
+        d.said.env = try demo::make_env{ d, when = demo::NOW }
+        // Codex's list of names, by which a session's id is known.
+        let codex = try store::join_texts{ heap = &h, texts = [root, "/codex"] }
+        try fs::make_dir{ &fs, path = codex }
+        try demo::write{ &fs, d, path = "codex/session_index.jsonl", bytes = "{\"id\":\"01a2c7b9-7c83-7042-aab4-85e1dd2a0795\",\"thread_name\":\"Fix the tides\"}\n" }
+        for tour in [
+            Tour{ name = "agents", script = "agents.txt", more = ["--shell", shell, "--codex", codex, "--theme", "dark"], .. },
+            // Again, over what the first left.
+            Tour{ name = "agents", data = "kept", script = "agents_again.txt", more = ["--shell", shell, "--codex", codex, "--theme", "light", "--scale", "1.5", "--size", "1100x760"], .. },
+        ] { try finish{ &t, &proc, &fs, &d, run = try start{ &t, &proc, &fs, d, app, tour } } }
+        demo::remove_tree{ &fs, d, dir = root }
+    }
+}

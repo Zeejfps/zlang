@@ -1,0 +1,66 @@
+// The agents' rules without a window.
+
+use std::{Mem, Test, heap, list}
+
+namespace zultree3_tests {
+    fn read_name { title: []u8 } -> []u8 { return zultree3::read_task{ title, maker = agents::Maker::claude } }
+
+    // As recorded from Claude Code 2.1.358 and Codex 0.180.
+    #test
+    fn a_title_names_the_task { mut t: Test } {
+        @expect(&t, read_name{ title = "◐ Write probe.txt file" } == "Write probe.txt file")
+        @expect(&t, read_name{ title = "Create probe.txt file" } == "Create probe.txt file")
+        for title in ["✳ Claude Code", "Claude Code", "claude", "", "C:\\Users\\a\\.local\\bin\\claude.exe"] { @expect(&t, read_name{ title } == "") }
+        for case in [["⠼ Reply hi | work2", "Reply hi"], ["a | b | work2", "a | b"], ["work2", ""], ["⠼ work2", ""], ["", ""]] {
+            @expect(&t, zultree3::read_task{ title = case[0], maker = agents::Maker::codex } == case[1])
+        }
+    }
+
+    #test
+    fn it_is_finished_until_it_is_seen { mut t: Test } {
+        let none = term::Activity::none
+        let nothing = agents::State::unknown
+        // By what the program says.
+        @expect(&t, zultree3::pick_state{ was = zultree3::AgentState::idle, said = term::Activity::working, file = nothing, seen = false } == zultree3::AgentState::working)
+        @expect(&t, zultree3::pick_state{ was = zultree3::AgentState::working, said = term::Activity::done, file = agents::State::busy, seen = false } == zultree3::AgentState::finished)
+        @expect(&t, zultree3::pick_state{ was = zultree3::AgentState::finished, said = term::Activity::done, file = nothing, seen = false } == zultree3::AgentState::finished)
+        @expect(&t, zultree3::pick_state{ was = zultree3::AgentState::finished, said = term::Activity::done, file = nothing, seen = true } == zultree3::AgentState::idle)
+        @expect(&t, zultree3::pick_state{ was = zultree3::AgentState::idle, said = term::Activity::idle, file = nothing, seen = false } == zultree3::AgentState::idle)
+        // By its file, where it says nothing.
+        @expect(&t, zultree3::pick_state{ was = zultree3::AgentState::working, said = none, file = agents::State::waiting, seen = true } == zultree3::AgentState::needs)
+        @expect(&t, zultree3::pick_state{ was = zultree3::AgentState::needs, said = none, file = agents::State::busy, seen = false } == zultree3::AgentState::working)
+        @expect(&t, zultree3::pick_state{ was = zultree3::AgentState::working, said = none, file = agents::State::idle, seen = false } == zultree3::AgentState::finished)
+        @expect(&t, zultree3::pick_state{ was = zultree3::AgentState::working, said = none, file = agents::State::idle, seen = true } == zultree3::AgentState::idle)
+    }
+
+    #test
+    fn what_is_kept_comes_back { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let heap = &h
+        // A part too many.
+        @expect(&t, zultree3::read_left{ heap, line = "claude\t8316a77b-4bbc-4c73-9362-79a63d37fd49\t1\ta\tb\tc\td", repo = 3 } == null)
+        let left = zultree3::Left{ maker = agents::Maker::claude, id = zultree3::make_text_of{ heap, text = "8316a77b-4bbc-4c73-9362-79a63d37fd49" }, name = zultree3::make_text_of{ heap, text = "Fix the\ttab\n" }, folder = zultree3::make_text_of{ heap, text = "G:\\Dev\\a" }, place = zultree3::make_text_of{ heap, text = "" }, repo = 3, since = 1798646082 }
+        let mut out = git::make_text{ heap }
+        zultree3::write_left{ into = &out, left }
+        let text = list::items{ list = out }
+        let own = zultree3::read_left{ heap, line = text[..text.len - 1], repo = 3 }
+        @require(&t, own != null)
+        let name: []u8 = list::items{ list = own.name }
+        let folder: []u8 = list::items{ list = own.folder }
+        @expect(&t, name == "Fix the tab " and folder == "G:\\Dev\\a" and own.place.len == 0 and own.since == 1798646082)
+        // What would be a command and no id.
+        @expect(&t, zultree3::read_left{ heap, line = "claude\tabc; rm -rf ~\t1\tx\ty\tz", repo = 3 } == null)
+        @expect(&t, zultree3::read_left{ heap, line = "vim\t8316a77b-4bbc-4c73-9362-79a63d37fd49\t1\tx\ty\tz", repo = 3 } == null)
+    }
+
+    #test
+    fn a_path_is_told_from_its_folder_on { mut t: Test } {
+        let folder = "G:/Dev/a"
+        for case in [["approve Write: G:\\Dev\\a\\src\\x.ctx", "approve Write: src\\x.ctx"], ["g:/dev/A/x", "x"], ["Editing G:/Dev/a-two/x", "Editing G:/Dev/a-two/x"], ["Run tests?", "Run tests?"], ["cd G:/Dev/a", "cd G:/Dev/a"], ["", ""]] {
+            let text = case[0]
+            let cut = zultree3::find_own_path{ text, folder, windows = true } ifnull { zultree3::Cut{ from = 0, to = 0 } }
+            let end = case[1].len - cut.from
+            @expect(&t, text[..cut.from] == case[1][..cut.from] and text[cut.to..] == case[1][case[1].len - end..])
+        }
+    }
+}

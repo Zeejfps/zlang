@@ -1,21 +1,29 @@
-# 0 the group 1 it; unfolded: 2 a 3 b 4 c, and the worktrees 5 gone 6 old
+# 0 the group 1 it, a heading; 2 its own folder, unfolded: 3 a 4 b 5 c, and the worktrees 6 gone 7 old. What the worktrees share is in
+# the menu of the heading, which Up goes to.
 frames 5
-click "repos/#1"
+click "repos/#2"
 frames 2
 key right
 frames 4
-text "repos/#6/name" old
+text "repos/#7/name" old
+expect "repos/#6/name" disabled
 expect "repos/#5/name" disabled
-expect "repos/#4/name" disabled
 shot {shot}-rows.png
-click "repos/#1"
+click "repos/#2"
+frames 2
+key menu
+frames 3
+shot {shot}-folder-menu.png
+key escape
+frames 2
+key up
 frames 2
 key menu
 frames 3
 shot {shot}-menu.png
 click "repo menu/prune worktrees"
 frames 5
-text "repos/#5/name" old
+text "repos/#6/name" old
 key menu
 frames 2
 click "repo menu/new worktree"
@@ -28,8 +36,10 @@ text "add worktree/worktree name" it-feature-tides
 shot {shot}-add.png
 key enter
 frames 8
-text "repos/#5/name" it-feature-tides
-# The same again: the branch is there, and so is the folder.
+text "repos/#6/name" "feature/tides"
+# The same again: the branch is there, and so is the folder. The dialog left the cursor on the active checkout.
+key up
+frames 2
 key menu
 frames 2
 click "repo menu/new worktree"
@@ -49,7 +59,7 @@ text "add worktree/status" "There is a branch of that name already."
 key escape
 frames 3
 # Another name for the old one, and back.
-click "repos/#6"
+click "repos/#7"
 frames 5
 text "status branch" old
 key f2
@@ -58,13 +68,13 @@ key a ctrl
 type "ancient"
 key enter
 frames 3
-text "repos/#6/name" ancient
+text "repos/#7/name" ancient
 key menu
 frames 3
 shot {shot}-tree-menu.png
 click "repo menu/reset name"
 frames 3
-text "repos/#6/name" old
+text "repos/#7/name" old
 # Locked, with a file of its own, and ignored ones.
 key delete
 frames 6
@@ -84,4 +94,4 @@ click "remove worktree/worktree force"
 click "remove worktree/go"
 frames 8
 text "status repo" it
-expect "repos/#5/name"
+expect "repos/#6/name"

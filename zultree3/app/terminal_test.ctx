@@ -36,7 +36,7 @@ namespace zultree3_tests {
         let mut store = try store::load{ &fs, &mem, heap, dir = "no/such/folder", ungrouped = zultree3_tests::name_first{ _ } }
         for name in ["a", "b"] { _ = try store::add_repo{ &store, name, path = name, group = 0, under = 0, windows = false } }
         let work = try work::make{ &proc, &threads, heap, options = work::Options{ .. } }
-        return zultree3::make_app{ heap, store, work, terminals = try zultree3::make_terminals{ &threads, heap }, windows = false, lang = l10n::pick_tag{ tag = "en" } }
+        return zultree3::make_app{ heap, store, work, terminals = try zultree3::make_terminals{ &threads, heap }, known = try agents::make{ &threads, heap, windows = false }, windows = false, lang = l10n::pick_tag{ tag = "en" } }
     }
 
     fn get_tab { app: zultree3::App, at: usize } -> u64 { return list::items{ list = app.terminals.all }[at].tab }
@@ -164,17 +164,17 @@ namespace zultree3_tests {
         let all = list::items{ list = app.terminals.all }
         let one = all[0].tab
         let two = all[1].tab
-        for folded in [false, true] {
+        for within in [zultree3::Within::none, zultree3::Within::modules, zultree3::Within::all] {
             // The newer one is in front.
-            @expect(&t, zultree3::find_shell{ app, repo = below, folded } == one and zultree3::find_shell{ app, repo = other, folded } == null)
-            @expect(&t, zultree3::find_shell{ app, repo = top, folded } == (if folded { one } else { null }))
+            @expect(&t, zultree3::find_shell{ app, repo = below, within } == one and zultree3::find_shell{ app, repo = other, within } == null)
+            @expect(&t, zultree3::find_shell{ app, repo = top, within } == (if within == zultree3::Within::all { one } else { null }))
         }
         _ = ui::show_dock_tab{ layout = &app.tabs.layout, tab = one }
-        @expect(&t, zultree3::find_shell{ app, repo = below, folded = false } == two)
+        @expect(&t, zultree3::find_shell{ app, repo = below, within = zultree3::Within::none } == two)
         all[1].state = term::State::exited{ code = 0 }
-        @expect(&t, zultree3::find_shell{ app, repo = below, folded = false } == one)
+        @expect(&t, zultree3::find_shell{ app, repo = below, within = zultree3::Within::none } == one)
         all[0].state = term::State::exited{ code = 0 }
-        for folded in [false, true] { @expect(&t, zultree3::find_shell{ app, repo = below, folded } == null and zultree3::find_shell{ app, repo = top, folded } == null) }
+        for within in [zultree3::Within::none, zultree3::Within::modules, zultree3::Within::all] { @expect(&t, zultree3::find_shell{ app, repo = below, within } == null and zultree3::find_shell{ app, repo = top, within } == null) }
     }
 
     // The next run has no trace of them.

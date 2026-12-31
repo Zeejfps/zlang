@@ -1,0 +1,239 @@
+// std's HTTP client against tests/helpers/http_server_peer.py: requests on connections of its
+// own (`connect`), then `fetch`, each result a line. Memory goes through a counting allocator,
+// so that what a fetch leaves behind, or a failed one, shows at the end.
+
+use std::{Args, Fs, Io, Mem, Net, Proc, arena, counting, fs, heap, http, io, proc, task, tls, url, utf8}
+
+type Counted = counting::Counting(heap::Heap)
+
+struct Ports { plain: u16, other: u16, tls: u16 }
+
+fn read_ports { mut proc: Proc, out: proc::Pipe } -> !Ports {
+    let mut all: [3]u32
+    let mut k: usize = 0
+    let mut c: [1]u8
+    while try proc::read{ &proc, pipe = out, into = c[..] } == 1 {
+        if c[0] == '\n' { break }
+        if c[0] == ' ' { k = k + 1 }
+        if c[0] >= '0' and c[0] <= '9' { all[k] = all[k] * 10 + @as(u32, c[0] - '0') }
+    }
+    return Ports{ plain = @trunc(u16, all[0]), other = @trunc(u16, all[1]), tls = @trunc(u16, all[2]) }
+}
+
+// "SCHEME://127.0.0.1:PORT/PATH" in `into`.
+fn write_url { into: []mut u8, scheme: []u8, port: u16, path: []u8 } -> []u8 {
+    let mut a = arena::new{ buf = into }
+    let mut b = utf8::builder(arena::Arena){ realloc = arena::alloc, heap = &a }
+    try! utf8::push_fmt{ &b, text = @fmt("{}://127.0.0.1:{}{}", scheme, port, path) }
+    return utf8::view{ b }.bytes
+}
+
+// ---- connections
+
+// Sends `request` and reads its response, printing both the head and the body.
+fn exchange { mut io: Io, mut net: Net, mut client: http::Client, what: []u8, request: http::Request } -> ! {
+    try http::send_request{ &net, conn = &client.conn, request }
+    try answer{ &io, &net, &client, what }
+}
+
+fn answer { mut io: Io, mut net: Net, mut client: http::Client, what: []u8 } -> ! {
+    let mut fields: [20]http::Header
+    let mut headers = fields[..]
+    let r = try http::read_response{ &net, conn = &client.conn, &headers }
+    let mut body: [256]u8
+    let mut n: usize = 0
+    while true {
+        let got = try http::read_body{ &net, conn = &client.conn, into = body[n..] }
+        if got == 0 { break }
+        n = n + got
+    }
+    io::print_fmt{ &io, text = @fmt("{}: {} '{}', keep-alive {}\n", what, r.status, body[..n], r.keep_alive) }
+}
+
+fn say_error { mut io: Io, what: []u8, error: error } {
+    io::print_fmt{ &io, text = @fmt("{}: {}\n", what, error) }
+}
+
+// One connection's requests: `run` with a client connected to the plain port.
+fn with_client { mut io: Io, mut net: Net, ports: Ports, what: []u8, run: &fn{ mut io: Io, mut net: Net, mut client: http::Client, what: []u8, host: []u8 } -> ! } {
+    let mut text: [64]u8
+    let to = try! url::parse{ text = write_url{ into = text[..], scheme = "http", port = ports.plain, path = "/" } }
+    let mut buffer: [http::CLIENT_BUFFER]u8
+    let mut client: http::Client
+    http::connect{ &net, &client, to, config = null, buffer = buffer[..] } iferr err{ error } { return say_error{ &io, what, error } }
+    defer http::close{ &net, &client }
+    run{ &io, &net, &client, what, host = to.authority ifnull { "" } } iferr err{ error } { say_error{ &io, what, error } }
+}
+
+// Every kind of framing, on one connection.
+fn keep_alive { mut io: Io, mut net: Net, mut client: http::Client, what: []u8, host: []u8 } -> ! {
+    for path in ["/fixed", "/chunked", "/204", "/304", "/early"] {
+        try exchange{ &io, &net, &client, what = path, request = http::Request{ target = path, host, .. } }
+    }
+    try exchange{ &io, &net, &client, what = "HEAD", request = http::Request{ method = "HEAD", target = "/fixed", host, .. } }
+    try exchange{ &io, &net, &client, what = "only a query", request = http::Request{ target = "?x", host, .. } }
+    try exchange{ &io, &net, &client, what = "bytes", request = http::Request{ method = "POST", target = "/echo", host, body = http::Body::bytes{ bytes = "some bytes" }, .. } }
+    try exchange{ &io, &net, &client, what = "POST without a body", request = http::Request{ method = "POST", target = "/echo", host, .. } }
+    let headers = [http::Header{ name = "X-Mine", value = "1" }]
+    try http::send_request{ &net, conn = &client.conn, request = http::Request{ method = "PUT", target = "/echo", host, headers = headers[..], body = http::Body::chunked, .. } }
+    try http::write_body{ &net, conn = &client.conn, bytes = "in " }
+    try http::write_body{ &net, conn = &client.conn, bytes = "chunks" }
+    try http::finish_body{ &net, conn = &client.conn }
+    try answer{ &io, &net, &client, what = "chunks" }
+    try http::send_request{ &net, conn = &client.conn, request = http::Request{ method = "PUT", target = "/echo", host, body = http::Body::length{ n = 8 }, .. } }
+    try http::write_body{ &net, conn = &client.conn, bytes = "a length" }
+    try http::finish_body{ &net, conn = &client.conn }
+    try answer{ &io, &net, &client, what = "length" }
+    try exchange{ &io, &net, &client, what = "asked to close", request = http::Request{ target = "/fixed", host, close = true, .. } }
+    try exchange{ &io, &net, &client, what = "after it", request = http::Request{ target = "/fixed", host, .. } }
+}
+
+// `path` once, then another request on the same connection.
+fn then_another { path: []u8, mut io: Io, mut net: Net, mut client: http::Client, what: []u8, host: []u8 } -> ! {
+    try exchange{ &io, &net, &client, what, request = http::Request{ target = path, host, .. } }
+    try exchange{ &io, &net, &client, what = "then", request = http::Request{ target = "/fixed", host, .. } }
+}
+
+// An answer that comes before the body is all sent, from a server that doesn't read it.
+fn refused_early { mut io: Io, mut net: Net, mut client: http::Client, what: []u8, host: []u8 } -> ! {
+    try http::send_request{ &net, conn = &client.conn, request = http::Request{ method = "PUT", target = "/refuse", host, body = http::Body::length{ n = 1000 }, .. } }
+    try http::write_body{ &net, conn = &client.conn, bytes = "the first of it" }
+    try answer{ &io, &net, &client, what }
+}
+
+// The same from one that closes at once: the send fails, and the response is there or was
+// destroyed by the reset, as the system had it.
+fn slammed { mut io: Io, mut net: Net, mut client: http::Client, what: []u8, host: []u8 } -> ! {
+    try http::send_request{ &net, conn = &client.conn, request = http::Request{ method = "PUT", target = "/slam", host, body = http::Body::chunked, .. } }
+    let some: [65536]u8
+    let mut failed = false
+    for _ in 0..1000 {
+        http::write_body{ &net, conn = &client.conn, bytes = some[..] } iferr {
+            failed = true
+            break
+        }
+    }
+    let mut fields: [20]http::Header
+    let mut headers = fields[..]
+    let r = http::read_response{ &net, conn = &client.conn, &headers }
+    let told = match r {
+        ok{ value } => { value.status == 413 and not value.keep_alive }
+        err{ error } => { error is http::no_response }
+    }
+    io::print_fmt{ &io, text = @fmt("{}: the send failed {}, then 413 or no_response {}\n", what, failed, told) }
+}
+
+fn upgraded { mut io: Io, mut net: Net, mut client: http::Client, what: []u8, host: []u8 } -> ! {
+    try http::send_request{ &net, conn = &client.conn, request = http::Request{ target = "/upgrade", host, .. } }
+    let mut fields: [20]http::Header
+    let mut headers = fields[..]
+    let r = try http::read_response{ &net, conn = &client.conn, &headers }
+    let taken = http::take_over{ conn = &client.conn }
+    let mut n = taken.received
+    while n < 5 {
+        let got = try http::receive_from{ &net, stream = taken.stream, into = taken.buffer[n..] }
+        if got == 0 { break }
+        n = n + got
+    }
+    io::print_fmt{ &io, text = @fmt("{}: {} '{}'\n", what, r.status, taken.buffer[..n]) }
+}
+
+// ---- fetch
+
+fn fetch { mut io: Io, mut net: Net, mut counted: Counted, what: []u8, at: []u8, options: http::FetchOptions } {
+    let got = http::fetch{ &net, heap = &counted, realloc = counting::alloc(heap::Heap), url = at, options } iferr err{ error } { return say_error{ &io, what, error } }
+    defer http::free_fetched{ heap = &counted, realloc = counting::alloc(heap::Heap), fetched = got }
+    let mut body: []u8 = got.body
+    if body.len > 200 { body = "(long)" }
+    // The path alone: ports change.
+    let to = try! url::parse{ text = got.url }
+    io::print_fmt{ &io, text = @fmt("{}: {} {}{}{} {} '{}'\n", what, got.status, to.target, if to.fragment != null { "#" } else { "" }, to.fragment ifnull { "" }, got.body.len, body) }
+}
+
+fn fetches { mut io: Io, mut net: Net, mut counted: Counted, ports: Ports, ca: []u8 } -> ! {
+    let mut text: [256]u8
+    for path in ["/fixed", "/chunked", "/until-close", "/big", "/204", "/1.0", "/missing", "/nowhere", "/cut", "/cut-head", "/nothing"] {
+        fetch{ &io, &net, &counted, what = "fetch", at = write_url{ into = text[..], scheme = "http", port = ports.plain, path }, options = http::FetchOptions{ .. } }
+    }
+    for limit in [999999, 1000000] {
+        fetch{ &io, &net, &counted, what = "a limit", at = write_url{ into = text[..], scheme = "http", port = ports.plain, path = "/big" }, options = http::FetchOptions{ limit, .. } }
+    }
+    fetch{ &io, &net, &counted, what = "a length's limit", at = write_url{ into = text[..], scheme = "http", port = ports.plain, path = "/fixed" }, options = http::FetchOptions{ limit = 4, .. } }
+
+    // Each status with each method: what the second request was.
+    let headers = [
+        http::Header{ name = "Authorization", value = "secret" }, http::Header{ name = "Content-Type", value = "text/plain" }, http::Header{ name = "X-Mine", value = "1" },
+    ]
+    for path in ["/to/301?/echo", "/to/302?/echo", "/to/303?/echo", "/to/307?/echo", "/to/308?/echo"] {
+        for method in ["GET", "POST", "PUT"] {
+            let body = if method == "GET" { "" } else { "body" }
+            fetch{ &io, &net, &counted, what = path[4..7], at = write_url{ into = text[..], scheme = "http", port = ports.plain, path }, options = http::FetchOptions{ method, headers = headers[..], body, .. } }
+        }
+    }
+    fetch{ &io, &net, &counted, what = "303 to HEAD", at = write_url{ into = text[..], scheme = "http", port = ports.plain, path = "/to/303?/fixed" }, options = http::FetchOptions{ method = "HEAD", .. } }
+    let gone = http::FetchOptions{ headers = headers[..], .. }
+    fetch{ &io, &net, &counted, what = "another origin", at = write_url{ into = text[..], scheme = "http", port = ports.plain, path = "/to/302?http://127.0.0.1:PORT_B/echo" }, options = gone }
+    fetch{ &io, &net, &counted, what = "there and back", at = write_url{ into = text[..], scheme = "http", port = ports.plain, path = "/to/302?http://127.0.0.1:PORT_B/to/302?http://127.0.0.1:PORT_A/echo" }, options = gone }
+    fetch{ &io, &net, &counted, what = "a fragment", at = write_url{ into = text[..], scheme = "http", port = ports.plain, path = "/to/302?../echo#part" }, options = http::FetchOptions{ .. } }
+    fetch{ &io, &net, &counted, what = "its own fragment", at = write_url{ into = text[..], scheme = "http", port = ports.plain, path = "/to/302?/echo%23own#part" }, options = http::FetchOptions{ .. } }
+    fetch{ &io, &net, &counted, what = "one followed", at = write_url{ into = text[..], scheme = "http", port = ports.plain, path = "/to/302?/to/302?/echo" }, options = http::FetchOptions{ redirects = 1, .. } }
+    fetch{ &io, &net, &counted, what = "none followed", at = write_url{ into = text[..], scheme = "http", port = ports.plain, path = "/to/302?/echo" }, options = http::FetchOptions{ redirects = 0, .. } }
+    fetch{ &io, &net, &counted, what = "another scheme", at = write_url{ into = text[..], scheme = "http", port = ports.plain, path = "/to/302?ftp://h/" }, options = http::FetchOptions{ .. } }
+    fetch{ &io, &net, &counted, what = "ws", at = write_url{ into = text[..], scheme = "ws", port = ports.plain, path = "/fixed" }, options = http::FetchOptions{ .. } }
+    fetch{ &io, &net, &counted, what = "no URL", at = "http://a b/", options = http::FetchOptions{ .. } }
+
+    // TLS, trusting the test's CA, and not.
+    let config = try tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::roots{ pem = ca }, .. } }
+    defer tls::free_client_config{ &net, config }
+    let trusting = http::FetchOptions{ tls = config, .. }
+    for path in ["/fixed", "/big", "/to/302?/echo", "/to/302?http://127.0.0.1:PORT_A/echo"] {
+        fetch{ &io, &net, &counted, what = "https", at = write_url{ into = text[..], scheme = "https", port = ports.tls, path }, options = trusting }
+    }
+    fetch{ &io, &net, &counted, what = "https, the system's roots", at = write_url{ into = text[..], scheme = "https", port = ports.tls, path = "/fixed" }, options = http::FetchOptions{ .. } }
+
+    // A server that would speak HTTP/2, since the config offers it.
+    for name in ["http/1.1", "h2"] {
+        let offering = try tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::roots{ pem = ca }, protocols = [name], .. } }
+        defer tls::free_client_config{ &net, config = offering }
+        fetch{ &io, &net, &counted, what = name, at = write_url{ into = text[..], scheme = "https", port = ports.tls, path = "/fixed" }, options = http::FetchOptions{ tls = offering, .. } }
+    }
+
+    let hanging = write_url{ into = text[..], scheme = "http", port = ports.plain, path = "/hang" }
+    let r = task::run_within{ cancel = &net, nanoseconds = 200000000, run = hang{ &net, &counted, at = hanging, _ } }
+    if r is err{ error } { say_error{ &io, what = "a deadline", error } }
+}
+
+fn hang { mut net: Net, mut counted: Counted, at: []u8 } -> ! {
+    let got = try http::fetch{ &net, heap = &counted, realloc = counting::alloc(heap::Heap), url = at, options = http::FetchOptions{ .. } }
+    http::free_fetched{ heap = &counted, realloc = counting::alloc(heap::Heap), fetched = got }
+}
+
+fn main { mut io: Io, mut net: Net, mut proc: Proc, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
+    let options = proc::Options{ stdin = proc::Stdio::pipe, stdout = proc::Stdio::pipe, .. }
+    let mut child = proc::spawn{ &proc, argv = ["python", args[0], args[1]], options } iferr { return 1 }
+    let out = child.stdout ifnull { return 2 }
+    let ports = read_ports{ &proc, out } iferr { return 3 }
+
+    with_client{ &io, &net, ports, what = "keep-alive", run = keep_alive }
+    with_client{ &io, &net, ports, what = "closed when idle", run = then_another{ path = "/idle", _ } }
+    with_client{ &io, &net, ports, what = "bytes unasked for", run = then_another{ path = "/extra", _ } }
+    with_client{ &io, &net, ports, what = "until the close", run = then_another{ path = "/until-close", _ } }
+    with_client{ &io, &net, ports, what = "HTTP/1.0", run = then_another{ path = "/1.0", _ } }
+    with_client{ &io, &net, ports, what = "refused early", run = refused_early }
+    with_client{ &io, &net, ports, what = "slammed", run = slammed }
+    with_client{ &io, &net, ports, what = "upgrade", run = upgraded }
+
+    let mut h = heap::new{ &mem }
+    let mut counted = counting::new{ realloc = heap::alloc, heap = &h }
+    let mut path: [1024]u8
+    let mut a = arena::new{ buf = path[..] }
+    let mut b = utf8::builder(arena::Arena){ realloc = arena::alloc, heap = &a }
+    utf8::push_fmt{ &b, text = @fmt("{}/ca.pem", args[1]) } iferr { return 4 }
+    let ca = fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = utf8::view{ b }.bytes } iferr { return 5 }
+    fetches{ &io, &net, &counted, ports, ca } iferr err{ error } { say_error{ &io, what = "fetches", error } }
+    io::print_fmt{ &io, text = @fmt("left allocated: {}\n", counted.blocks) }
+
+    // The peer ends with its standard input.
+    proc::close{ &proc, pipe = &child.stdin }
+    return proc::wait{ &proc, &child } iferr { 6 }
+}

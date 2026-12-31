@@ -152,6 +152,19 @@ namespace std {
             return try exit_code{ &proc, id = terminal.child.id }
         }
 
+        // The lock is for `host`, which is_attached finds.
+        fn pty_has_process { mut proc: Proc, terminal: *mut Terminal, id: u32 } -> bool {
+            let process = open_process{ &proc, access = LOOK, inherit = 0, id }
+            if process == 0 { return false }
+            defer _ = close_handle{ &proc, handle = process }
+            let mut inside: i32 = 0
+            if IsProcessInJob{ &proc, process, job = terminal.child.group, &inside } == 0 or inside == 0 { return false }
+            if WaitForSingleObject{ &proc, handle = process, ms = 0 } == 0 { return false }
+            mutex_lock{ mutex = &terminal.lock }
+            defer mutex_unlock{ mutex = &terminal.lock }
+            return is_attached{ &proc, terminal, process }
+        }
+
         // The output's pipe is closed first, so that nothing waits for it to be read: not the host, nor
         // ClosePseudoConsole, which before 11 24H2 waits for the host. Then the programs on the console are
         // told (CTRL_CLOSE_EVENT), given the rest of `grace`, and ended. The others in the job go on, as

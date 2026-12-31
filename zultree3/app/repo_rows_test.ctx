@@ -23,16 +23,17 @@ namespace zultree3_tests {
         return List{ store, work, maps, a, b, c, d, e }
     }
 
-    // `[Work] a b+ .x c [Maps] d [Rest] e`: a dot for each level, + and - for what unfolds.
+    // `[Work] a <b> .b+ .x c [Maps] d [Rest] e`: a dot for each level, + and - for what unfolds, <> a repo's heading.
     fn write_rows { heap: *mut heap::Heap, l: List, insides: []zultree3::Inside } -> ![]u8 {
         let mut rows = list::new(zultree3::Row){ realloc = heap::alloc, heap }
-        try zultree3::make_rows{ store = l.store, insides, windows = false, into = &rows }
+        try zultree3::make_rows{ store = l.store, insides, windows = false, all = false, into = &rows }
         let mut out = git::make_text{ heap }
         for r at i in list::items{ list = rows } {
             if i > 0 { try git::push_fmt{ into = &out, text = @fmt(" ") } }
             for _ in 0..zultree3::get_place{ row = r }.depth { try git::push_fmt{ into = &out, text = @fmt(".") } }
             match r {
                 group{ name, folded } => { try git::push_fmt{ into = &out, text = @fmt("[{}{}]", name, if folded { "+" } else { "" }) } }
+                heading{ id, fold } => { try git::push_fmt{ into = &out, text = @fmt("<{}{}>", zultree3_name{ l, id, _ }, if fold == zultree3::Fold::folded { "+" } else { "" }) } }
                 repo{ id, fold } => { try git::push_fmt{ into = &out, text = @fmt("{}{}", zultree3_name{ l, id, _ }, match fold { none => "", folded => "+", open => "-" }) } }
                 inside{ inside } => { try git::push_fmt{ into = &out, text = @fmt("({})", zultree3::get_folder_name{ path = inside.path }) } }
             }
@@ -51,18 +52,27 @@ namespace zultree3_tests {
         let mut l = try make_list{ &fs, &mem, heap = &h }
         let none: []zultree3::Inside = []
         @expect(&t, try write_rows{ heap = &h, l, insides = none } == "[Work] a b c [Maps] d [Rest] e")
+        // With submodules alone it is one row, as without any.
+        let modules: [1]zultree3::Inside = [zultree3::Inside{ under = l.b, submodule = true, path = "/r/b/sub", branch = "", .. }]
+        @expect(&t, try write_rows{ heap = &h, l, insides = modules[..] } == "[Work] a b+ c [Maps] d [Rest] e")
+        // With worktrees its own folder is one of them, and the submodules are in that.
         let insides: [3]zultree3::Inside = [
-            zultree3::Inside{ under = l.b, submodule = true, path = "/r/b/sub", branch = "", .. },
+            modules[0],
             zultree3::Inside{ under = l.b, submodule = false, path = "/r/b-fix", branch = "fix", .. },
             zultree3::Inside{ under = l.b, submodule = false, path = "/r/b-docs", branch = "docs", .. },
         ]
-        @expect(&t, try write_rows{ heap = &h, l, insides = insides[..] } == "[Work] a b+ c [Maps] d [Rest] e")
+        @expect(&t, try write_rows{ heap = &h, l, insides = insides[..] } == "[Work] a <b> .b+ .(b-fix) .(b-docs) c [Maps] d [Rest] e")
         try store::set_note{ store = &l.store, repo = l.b, key = zultree3::UNFOLDED, value = "1" }
-        @expect(&t, try write_rows{ heap = &h, l, insides = insides[..] } == "[Work] a b- .(sub) .(b-fix) .(b-docs) c [Maps] d [Rest] e")
-        // One that is opened is a repo, in the same place; one that git no longer has comes last.
+        @expect(&t, try write_rows{ heap = &h, l, insides = modules[..] } == "[Work] a b- .(sub) c [Maps] d [Rest] e")
+        @expect(&t, try write_rows{ heap = &h, l, insides = insides[..] } == "[Work] a <b> .b- ..(sub) .(b-fix) .(b-docs) c [Maps] d [Rest] e")
+        // One that is opened is a repo, in the same place; one that git no longer has comes last, among those it was of by its folder.
         _ = try store::add_repo{ store = &l.store, name = "fix", path = "/r/b-fix", group = 0, under = l.b, windows = false }
         _ = try store::add_repo{ store = &l.store, name = "old", path = "/r/b-old", group = 0, under = l.b, windows = false }
-        @expect(&t, try write_rows{ heap = &h, l, insides = insides[..] } == "[Work] a b- .(sub) .fix .(b-docs) .old c [Maps] d [Rest] e")
+        _ = try store::add_repo{ store = &l.store, name = "lost", path = "/r/b/lost", group = 0, under = l.b, windows = false }
+        @expect(&t, try write_rows{ heap = &h, l, insides = insides[..] } == "[Work] a <b> .b- ..(sub) ..lost .fix .(b-docs) .old c [Maps] d [Rest] e")
+        // Folded it is its heading alone.
+        try store::set_note{ store = &l.store, repo = l.b, key = zultree3::CHECKOUTS_FOLDED, value = "1" }
+        @expect(&t, try write_rows{ heap = &h, l, insides = insides[..] } == "[Work] a <b+> c [Maps] d [Rest] e")
         try store::fold_group{ store = &l.store, group = l.work, folded = true }
         @expect(&t, try write_rows{ heap = &h, l, insides = insides[..] } == "[Work+] [Maps] d [Rest] e")
     }
@@ -89,20 +99,20 @@ namespace zultree3_tests {
         ] {
             let mut own = try make_list{ &fs, &mem, heap = &h }
             let mut rows = list::new(zultree3::Row){ realloc = heap::alloc, heap = &h }
-            try zultree3::make_rows{ store = own.store, insides = none, windows = false, into = &rows }
+            try zultree3::make_rows{ store = own.store, insides = none, windows = false, all = false, into = &rows }
             let landing = zultree3::find_landing{ store = own.store, rows = list::items{ list = rows }, dragged = zultree3::Dragged::repo{ id = case.drag }, at = case.at, lower = case.lower }
             if let found = landing { try zultree3::do_move{ store = &own.store, move = found.move } }
             let got = if landing == null { "" } else { try write_rows{ heap = &h, l = own, insides = none } }
             @expect(&t, got == case.want)
         }
-        // Over what is in a repo it goes after the repo, past all of that.
+        // Over what is in a repo, 2 its heading 3 its folder 4 the worktree, it goes after the repo, past all of that.
         try store::set_note{ store = &l.store, repo = l.b, key = zultree3::UNFOLDED, value = "1" }
         let insides: [1]zultree3::Inside = [zultree3::Inside{ under = l.b, submodule = false, path = "/r/b-fix", branch = "", .. }]
         let mut rows = list::new(zultree3::Row){ realloc = heap::alloc, heap = &h }
-        try zultree3::make_rows{ store = l.store, insides = insides[..], windows = false, into = &rows }
-        let found = zultree3::find_landing{ store = l.store, rows = list::items{ list = rows }, dragged = zultree3::Dragged::repo{ id = l.a }, at = 3, lower = false }
+        try zultree3::make_rows{ store = l.store, insides = insides[..], windows = false, all = false, into = &rows }
+        let found = zultree3::find_landing{ store = l.store, rows = list::items{ list = rows }, dragged = zultree3::Dragged::repo{ id = l.a }, at = 4, lower = false }
         @require(&t, found != null)
-        @expect(&t, found.at == 3 and found.below and found.move == zultree3::Move::repo{ id = l.a, group = l.work, before = l.c })
+        @expect(&t, found.at == 4 and found.below and found.move == zultree3::Move::repo{ id = l.a, group = l.work, before = l.c })
     }
 
     struct Case { drag: u64, at: ?usize, lower: bool, want: []u8 }
@@ -113,7 +123,7 @@ namespace zultree3_tests {
         let l = try make_list{ &fs, &mem, heap = &h }
         let none: []zultree3::Inside = []
         let mut rows = list::new(zultree3::Row){ realloc = heap::alloc, heap = &h }
-        try zultree3::make_rows{ store = l.store, insides = none, windows = false, into = &rows }
+        try zultree3::make_rows{ store = l.store, insides = none, windows = false, all = false, into = &rows }
         let all = list::items{ list = rows }
         let maps = zultree3::Dragged::group{ id = l.maps }
         let work = zultree3::Dragged::group{ id = l.work }
@@ -128,4 +138,16 @@ namespace zultree3_tests {
             @expect(&t, last.move == zultree3::Move::group{ id = l.work, before = 0 })
         }
     }
+    #test
+    fn a_folder_named_after_its_branch_isnt_told { mut t: Test } {
+        for case in [
+            FolderCase{ folder = "harbor-feature-tides", branch = "feature/tides", want = true },
+            FolderCase{ folder = "Tides", branch = "tides", want = true },
+            FolderCase{ folder = "quarry-fix", branch = "fix/drill", want = false },
+            FolderCase{ folder = "riptides", branch = "tides", want = false },
+            FolderCase{ folder = "x", branch = "tides", want = false },
+        ] { @expect(&t, zultree3::is_named_after{ folder = case.folder, branch = case.branch } == case.want) }
+    }
+
+    struct FolderCase { folder: []u8, branch: []u8, want: bool }
 }

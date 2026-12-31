@@ -486,4 +486,47 @@ namespace term_tests {
         // One session's emulator alone is more than this.
         @expect(&t, live[1] < live[0] + 300000)
     }
+
+    fn has_activity { activity: term::Activity, v: View } -> bool { return term::get_status{ session = v.s }.activity == activity }
+
+    // A program asks whether it may say how it is, gets the answer whole, also through ConPTY, and what it says is told.
+    #test
+    fn hears_how_its_program_is { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock, mut library: vt::Library } -> ! {
+        let bell = try sync::make(u64){ &threads, value = 0 }
+        let mut world = try make_world{ &t, &mem, &threads }
+        let mut crew = task::Group{ .. }
+        defer term::quit{ terminals = &world.terminals, &threads, group = &crew }
+        try term::start{ &threads, terminals = &world.terminals, group = &crew, wake = ring{ bell, _ } }
+        let ask = "say=\\e]7501;?\\e\\\\"
+        let blocked = "say=\\e]7501;state=blocked:app=codex:kind=question:msg=UnVuIHRlc3RzPw==\\a"
+        let mut v = try open_fake{ &proc, &fs, &threads, &clock, &library, &world, &crew, steps = ["id", "raw", ask, "read=10", blocked, "read=1", "exit=0"] }
+        // ESC and the backslash as the fake program writes bytes that aren't letters.
+        try wait_until{ &threads, bell, &v, ready = shows_text{ text = "]7501;?", _ } }
+        try wait_until{ &threads, bell, &v, ready = has_activity{ activity = term::Activity::blocked, _ } }
+        let status = term::get_status{ session = v.s }
+        @expect(&t, status.app == "codex" and status.message == "Run tests?" and status.blocked == term::Blocked::question)
+        let id = find_id{ v }
+        @expect(&t, id != 0 and term::has_process{ &proc, session = v.s, id })
+        @expect(&t, not term::has_process{ &proc, session = v.s, id = 0 })
+        type_text{ s = v.s, text = "x" }
+        try wait_until{ &threads, bell, &v, ready = has_ended{ _ } }
+        try wait_until{ &threads, bell, &v, ready = has_activity{ activity = term::Activity::none, _ } }
+        @expect(&t, not term::has_process{ &proc, session = v.s, id })
+    }
+
+    // The number after "id " on the screen.
+    fn find_id { v: View } -> u32 {
+        let mut h = v.clipboard.heap.*
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ &b }
+        write_screen{ s = v.s, into = &b }
+        let text = utf8::view{ b }.bytes
+        let mut id: u32 = 0
+        let mut at: usize = 3
+        while at < text.len and text[at] >= '0' and text[at] <= '9' {
+            id = id * 10 + @as(u32, text[at] - '0')
+            at = at + 1
+        }
+        return id
+    }
 }

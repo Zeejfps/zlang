@@ -7,7 +7,7 @@ text "staged" "4 of 8 files staged"
 # One line of a file git doesn't have: it is staged in part.
 click "tree files/#5"
 frames 5
-move 800 224
+move 850 224
 frames 1
 down
 frames 1
@@ -88,7 +88,7 @@ click "amend"
 frames 5
 text "staged" "4 of 8 files staged"
 # The menu of the room below the rows: folded, a folder stands for what is in it.
-move 580 700
+move 630 700
 frames 1
 down 1
 up 1

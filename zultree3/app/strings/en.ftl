@@ -33,6 +33,7 @@ sync-push = { $count ->
 command-refresh = Refresh
 command-reveal = Open folder
 command-new-terminal = New Terminal
+command-new-agent = New Agent…
 command-terminal = Open System Terminal
 command-web = Open in browser
 command-copy-path = Copy Path
@@ -59,6 +60,8 @@ tab-branches = Branches
 tab-history = History
 tab-changes = Changes
 tab-files = Files
+tab-agents = Agents
+tab-todos = Todo
 dock-empty = Every tab is closed
 dock-empty-hint = Bring them back from the View menu.
 
@@ -346,6 +349,12 @@ remove-title = Remove from the list
 remove-body = Take “{ $name }” off the list?
 remove-note = Its files stay on disk.
 remove-terminal = A shell is still running here. Removing the repository ends it.
+# Said after the above, or alone; of a submodule that is removed too.
+# @arg count: i64
+remove-todos = { $count ->
+    [one] A todo that isn't done goes with it.
+   *[other] { $count } todos that aren't done go with it.
+}
 init-title = Not a repository
 init-body = This folder is no Git repository. Make one here?
 init-note = The files in it stay as they are.
@@ -1181,6 +1190,63 @@ paste-body = This shell has not asked for bracketed paste, so it will run every 
 paste-first = First line: { $line }
 paste-run = Run Every Line
 paste-flatten = Paste as One Line
+
+## The Agents tab: Claude Code and Codex in the terminals.
+agent-new = New agent
+agent-program = Agent
+agent-start-in = Start in
+agent-start = Start
+agent-new-here = New agent in this folder
+agent-only-needing = Show only agents that need you
+agent-none = No agents are running
+agent-none-hint = Start one with the button above, or run claude or codex in a terminal.
+agent-none-needing = No agent needs you
+# How an agent is.
+agent-needs = Needs you
+agent-working = Working
+agent-finished = Finished
+agent-failed = Failed
+agent-idle = Idle
+agent-left = Not running
+# What it waits for, where it doesn't say it itself.
+agent-asks-permission = Waiting for your permission
+agent-asks-question = Has a question for you
+agent-asks-sign-in = Needs you to sign in
+agent-waits = Waiting for a prompt
+# It works in another worktree than the one it was started in.
+# @arg place: []u8
+agent-elsewhere = Started in { $place }, editing here
+# One that ran when the app was closed last: under its name, and in its menu.
+agent-resume = Click to resume
+agent-resume-item = Resume
+agent-forget = Remove from list
+agent-show-changes = Show its changes
+# In the menu of a repo or a worktree.
+agent-folder-changes = Show changes
+# The system's notification.
+# @arg name: []u8
+agent-alert = { $name } needs you
+# In the status bar.
+# @arg count: i64
+agent-count-needing = { $count ->
+    [one] 1 agent needs you
+   *[other] { $count } agents need you
+}
+
+## The Todo tab: what is to be done in a repo.
+todo-new = Add a todo
+todo-add = Add
+todo-none = Nothing to do
+todo-none-hint = Write one above and press Enter.
+todo-done = Mark as done
+todo-not-done = Mark as not done
+todo-edit = Edit
+todo-up = Move up
+todo-down = Move down
+todo-delete = Delete
+todo-clear = Clear done
+# @arg count: i64
+todo-done-count = Done ({ $count })
 
 ## The Files tab: the working tree as it is on disk, its menu and its dialogs.
 disk-show-ignored = Show ignored and hidden files

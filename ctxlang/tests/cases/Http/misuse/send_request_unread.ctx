@@ -1,0 +1,16 @@
+// send_request panics while the last response's body is unread: whether to read a body nobody
+// wants, or close the connection instead, is the program's choice.
+
+use std::{Net, http, net}
+
+fn main { mut net: Net } {
+    let mut buf: [64]u8
+    let mut conn = http::open{ stream = http::Stream::plain{ socket = net::Socket{ id = 0 } }, buffer = buf[..] }
+    conn.reading = http::Framing::length{ n = 5 }
+    _ = http::send_request{ &net, &conn, request = http::Request{ host = "h", .. } }
+}
+
+//# panic: std/http.ctx:919:45: panic: http::send_request: the last response's body is unread: read or discard it first
+//# path:
+//|   at std::http::send_request (std/http.ctx:919:45)
+//|   at main (send_request_unread.ctx:10:27)

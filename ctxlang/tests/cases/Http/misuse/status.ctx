@@ -12,7 +12,7 @@ fn main { mut io: Io } {
 
 //# stdout:
 //| 17 bytes
-//# panic: std/http.ctx:423:47: panic: http::write_response_head: a status is 100 to 599
+//# panic: std/http.ctx:448:47: panic: http::write_response_head: a status is 100 to 599
 //# path:
-//|   at std::http::write_response_head (std/http.ctx:423:47)
+//|   at std::http::write_response_head (std/http.ctx:448:47)
 //|   at main (status.ctx:10:34)

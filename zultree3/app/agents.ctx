@@ -1,0 +1,401 @@
+// The agents: Claude Code and Codex, each in a terminal (terminals.ctx). The panel that lists them is agents_panel.ctx.
+//
+//   follow_agents     the host's, each turn: which terminals have one, and how each is
+//   find_tree         the repo and the worktree it is listed under: the one it works in, which needn't be where it was started
+//   see_agent         the user has looked at it
+//   start_agent       a new one, or one of before again, in a terminal of its own
+//   Left              one that ran when the app last ended, to be gone on with; kept in the store with its repo
+//
+// What is known of one comes from two places. The program itself says how it is, in its terminal (term::get_status), with a
+// word on what it does. Claude Code asks first whether it may, and on Windows the answer is at times too late for it; so
+// its own file of the session (../agents) says the same without that word, and its id and name besides. Where in the
+// repos it works is told by what it did last (agents::find_place). Nothing of the user's settings for either is touched.
+
+use std::{Proc, heap, list, utf8}
+
+namespace zultree3 {
+    // `finished`: with what it was asked, and the user hasn't looked since. `failed`: it says it couldn't go on.
+    enum AgentState: u8 { idle, working, needs, finished, failed }
+
+    // `id`: its session's, "" while that isn't known. `line`: what it does, waits for or did, in its own words, "" for none.
+    // `place`: the folder of the worktree it works in, "" for the terminal's own. `since`: when it came to be so, unix seconds.
+    struct Agent { maker: agents::Maker, state: AgentState = AgentState::idle, blocked: term::Blocked = term::Blocked::other, id: git::Text, name: git::Text, line: git::Text, place: git::Text, since: u64 = 0 }
+
+    struct Left { maker: agents::Maker, id: git::Text, name: git::Text, folder: git::Text, place: git::Text, repo: u64, since: u64 }
+
+    struct AgentsPanel {
+        known: agents::Agents,
+        lefts: list::List(Left, heap::Heap),
+        only: bool = false,                     // only those that need the user
+        menu: u64 = 0,                          // the row its menu is open on: a tab, or a left one's number from the top
+        roots: u64 = 0,                         // the roots that were given, hashed
+        focused: bool = true,                   // a window of the app has the keyboard
+    }
+
+    const LEFT_KEY: []u8 = "agents"
+
+    fn make_agents_panel { heap: *mut heap::Heap, known: agents::Agents } -> AgentsPanel {
+        return AgentsPanel{ known, lefts = list::new(Left){ realloc = heap::alloc, heap }, .. }
+    }
+
+    fn make_agent { heap: *mut heap::Heap, maker: agents::Maker, now: u64 } -> Agent {
+        return Agent{ maker, id = git::make_text{ heap }, name = git::make_text{ heap }, line = git::make_text{ heap }, place = git::make_text{ heap }, since = now, .. }
+    }
+
+    fn free_agent { agent: Agent } {
+        let mut own = agent
+        list::free{ list = &own.id }
+        list::free{ list = &own.name }
+        list::free{ list = &own.line }
+        list::free{ list = &own.place }
+    }
+
+    // Whether it became another.
+    fn change_text { mut into: git::Text, text: []u8 } -> bool {
+        if list::items{ list = into } == text { return false }
+        set_text{ &into, text }
+        return true
+    }
+
+    // ---- how each is
+
+    // Whether anything that is shown changed.
+    fn follow_agents { mut proc: Proc, mut app: App } -> bool {
+        if app.terminals.all.len == 0 {
+            _ = agents::take{ agents = &app.agents.known }
+            return false
+        }
+        // Their texts were Work's, which has gone on since.
+        collect_insides{ &app } iferr {}
+        give_roots{ &app }
+        _ = agents::take{ agents = &app.agents.known }
+        let mut changed = false
+        for t in list::items{ list = app.terminals.all } { if follow_agent{ &proc, &app, t } { changed = true } }
+        if changed { keep_agents{ &app } }
+        return changed
+    }
+
+    // The folders an agent may work in: the repos', and those of the worktrees and submodules that git tells of.
+    fn give_roots { mut app: App } {
+        let mut hash: u64 = 1
+        for i in 0..store::count_repos{ store = app.store } { hash = hash *% 31 +% @hash(store::get_repo{ store = app.store, at = i }.path) }
+        for x in list::items{ list = app.repos.insides } { hash = hash *% 31 +% @hash(x.path) }
+        if hash == app.agents.roots { return }
+        app.agents.roots = hash
+        let mut roots = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &roots }
+        for i in 0..store::count_repos{ store = app.store } { list::push{ list = &roots, item = store::get_repo{ store = app.store, at = i }.path } iferr {} }
+        for x in list::items{ list = app.repos.insides } { if store::find_repo_by_path{ store = app.store, path = x.path, windows = app.windows } == null { list::push{ list = &roots, item = x.path } iferr {} } }
+        agents::set_roots{ agents = app.agents.known, roots = list::items{ list = roots } }
+    }
+
+    // The Claude Code session that runs in the terminal; null for none.
+    fn find_session { mut proc: Proc, app: App, t: *mut Terminal } -> ?agents::Session {
+        let s = t.session ifnull { return null }
+        if not is_live{ terminal = t.* } { return null }
+        let all = list::items{ list = app.agents.known.seen.sessions }
+        for x in all { if x.process == t.process { return x } }
+        t.process = 0
+        for x in all {
+            if not term::has_process{ &proc, session = s, id = x.process } { continue }
+            t.process = x.process
+            return x
+        }
+        return null
+    }
+
+    fn follow_agent { mut proc: Proc, mut app: App, t: *mut Terminal } -> bool {
+        let s = t.session ifnull { return drop_agent{ t } }
+        let status = term::get_status{ session = s }
+        let session = find_session{ &proc, app, t }
+        if session == null and (status.activity == term::Activity::none or not is_live{ terminal = t.* }) { return drop_agent{ t } }
+        let maker = if session == null and status.app == "codex" { agents::Maker::codex } else { agents::Maker::claude }
+        // Another program that knows the protocol is no agent: a build may.
+        if session == null and maker == agents::Maker::claude and status.app != "claude-code" { return drop_agent{ t } }
+        let mut changed = false
+        if t.agent == null {
+            t.agent = make_agent{ heap = app.heap, maker, now = app.now }
+            changed = true
+        }
+        let mut a = t.agent ifnull { return changed }
+        a.maker = maker
+        let next = pick_state{ was = a.state, said = status.activity, file = if let x = session { x.state } else { agents::State::unknown }, seen = is_seen{ app, tab = t.tab } }
+        if next != a.state {
+            // That it was looked at is no news of the agent's.
+            if not (a.state == AgentState::finished and next == AgentState::idle) { a.since = app.now }
+            a.state = next
+            changed = true
+        }
+        let blocked = if status.activity == term::Activity::blocked { status.blocked } else if let x = session { if agents::view{ text = x.wants } == "permission prompt" { term::Blocked::permission } else { term::Blocked::other } } else { term::Blocked::other }
+        if blocked != a.blocked {
+            a.blocked = blocked
+            changed = true
+        }
+        if change_text{ into = &a.line, text = status.message } { changed = true }
+
+        let title = read_task{ title = term::get_title{ session = s }, maker }
+        let mut name = title
+        if let x = session { if x.named { name = agents::view{ text = x.name } } }
+        if name.len == 0 { name = status.task }
+        if change_text{ into = &a.name, text = name } { changed = true }
+        // Resumed, it is the one it was before it says so.
+        let id = if let x = session { agents::view{ text = x.id } } else if maker == agents::Maker::codex and title.len > 0 { agents::find_named{ agents = app.agents.known, name = title } } else { "" }
+        if id.len > 0 and change_text{ into = &a.id, text = id } { changed = true }
+        let place = agents::find_place{ agents = app.agents.known, id = list::items{ list = a.id } }
+        if place.len > 0 and change_text{ into = &a.place, text = place } { changed = true }
+        t.agent = a
+        if a.id.len > 0 { drop_resumed{ t } }
+        return changed
+    }
+
+    fn drop_agent { t: *mut Terminal } -> bool {
+        let a = t.agent ifnull { return false }
+        free_agent{ agent = a }
+        t.agent = null
+        return true
+    }
+
+    // What the program says goes before what its file does. Of one that has stopped it is known only that it has: it finished, if it
+    // had begun, until the user has seen it.
+    fn pick_state { was: AgentState, said: term::Activity, file: agents::State, seen: bool } -> AgentState {
+        let now = match said {
+            none => match file { busy => AgentState::working, waiting => AgentState::needs, idle | unknown => AgentState::idle },
+            idle => AgentState::idle, working => AgentState::working, blocked => AgentState::needs, done => AgentState::idle, failed => AgentState::failed,
+        }
+        if now != AgentState::idle or seen { return now }
+        return if was == AgentState::idle { AgentState::idle } else { AgentState::finished }
+    }
+
+    // What the program calls its task, out of its title: without the sign before it that turns or says how it is, and without the
+    // folder that Codex has after it. "" where the title is only the program's name or the folder.
+    fn read_task { title: []u8, maker: agents::Maker } -> []u8 {
+        // Windows' console has the program's path for one until the program gives its own.
+        if trim_title{ title } != title { return "" }
+        let mut text = title
+        let mut at: usize = 0
+        while at < text.len and text[at] >= 0x80 { at = at + 1 }
+        if at > 0 and at < text.len and text[at] == ' ' { text = text[at + 1..] }
+        match maker {
+            claude => { return if text == "Claude Code" or text == "claude" { "" } else { text } }
+            codex => {
+                let mut end = text.len
+                while end > 3 { if text[end - 3..end] == " | " { return text[..end - 3] }; end = end - 1 }
+                return ""
+            }
+        }
+    }
+
+    // Whether the user looks at the tab: it is in front in its group, and a window of the app is in use.
+    fn is_seen { app: App, tab: u64 } -> bool { return app.agents.focused and find_shown_root{ app, tab } != null }
+
+    fn count_needing { app: App } -> i64 {
+        let mut count: i64 = 0
+        for t in list::items{ list = app.terminals.all } { if let a = t.agent { if a.state == AgentState::needs { count = count + 1 } } }
+        return count
+    }
+
+    // ---- where each is listed
+
+    // A repo that is in no other, and one of the folders with its files: its own, or a worktree's or a submodule's. `order`: where it
+    // comes among those. `repo`: its number in the list, 0 for one that wasn't opened.
+    struct Tree { top: u64, order: usize, repo: u64, path: []u8 }
+
+    // `path` "" for the folder of `repo` itself.
+    fn find_tree { app: App, repo: u64, path: []u8 } -> ?Tree {
+        if path.len > 0 {
+            if let id = store::find_repo_by_path{ store = app.store, path, windows = app.windows } { return find_tree{ app, repo = id, path = "" } }
+            for x at i in list::items{ list = app.repos.insides } { if git::is_same_path{ a = x.path, b = path, windows = app.windows } { return Tree{ top = find_top_repo{ app, repo = x.under }, order = i + 1, repo = 0, path = x.path } } }
+        }
+        let own = store::find_repo{ store = app.store, repo } ifnull { return null }
+        if own.under == 0 { return Tree{ top = own.id, order = 0, repo = own.id, path = own.path } }
+        let mut order = app.repos.insides.len + 1
+        for x at i in list::items{ list = app.repos.insides } { if git::is_same_path{ a = x.path, b = own.path, windows = app.windows } { order = i + 1 } }
+        return Tree{ top = find_top_repo{ app, repo }, order, repo = own.id, path = own.path }
+    }
+
+    fn find_top_repo { app: App, repo: u64 } -> u64 {
+        let mut at = repo
+        for _ in 0..DEEPEST {
+            let r = store::find_repo{ store = app.store, repo = at } ifnull { return at }
+            if r.under == 0 { return at }
+            at = r.under
+        }
+        return at
+    }
+
+    fn find_agent_tree { app: App, t: *Terminal } -> ?Tree {
+        let a = t.agent ifnull { return null }
+        if a.place.len > 0 { return find_tree{ app, repo = t.repo, path = list::items{ list = a.place } } }
+        return find_tree{ app, repo = t.repo, path = list::items{ list = t.folder } }
+    }
+
+    // Of the agents of a folder the one a mark on its row stands for: what needs the user first. `within`: those of the folders in it too.
+    fn find_marked_agent { app: App, path: []u8, repo: u64, within: Within } -> ?*mut Terminal {
+        let mut best: ?*mut Terminal = null
+        let mut most: u8 = 0
+        for t in list::items{ list = app.terminals.all } {
+            let a = t.agent ifnull { continue }
+            let tree = find_agent_tree{ app, t } ifnull { continue }
+            if not git::is_same_path{ a = tree.path, b = path, windows = app.windows } and not is_held{ app, path = tree.path, repo, within } { continue }
+            let rank: u8 = match a.state { needs => 5, failed => 4, finished => 3, working => 2, idle => 1 }
+            if rank > most {
+                best = t
+                most = rank
+            }
+        }
+        return best
+    }
+
+    // ---- what is done with them
+
+    // Its terminal, and with it the folder it works in, so that Changes, History and Branches are of what it does.
+    fn go_to_agent { mut app: App, tab: u64 } {
+        if let t = find_terminal{ app, tab } { if let tree = find_agent_tree{ app, t } { switch_to{ &app, tree } } }
+        // After that, which brings History or Changes to the front as that repo was left.
+        show_panel{ tabs = &app.tabs, tab }
+        note_change{ &app }
+    }
+
+    // Makes the folder the active repo; one that wasn't opened is, for that.
+    fn switch_to { mut app: App, tree: Tree } { if tree.repo != 0 { pick_repo{ &app, repo = tree.repo } } else { list_folder{ &app, path = tree.path, under = tree.top } } }
+
+    // A terminal of its own, whose shell is given the program's name as if typed: so what is left once it ends is a shell. `resumes`: the
+    // session that it goes on with.
+    fn start_agent { mut app: App, maker: agents::Maker, repo: u64, folder: []u8, resumes: ?Left } {
+        let count = app.terminals.all.len
+        new_terminal{ &app, repo, folder }
+        if app.terminals.all.len == count {
+            if let l = resumes { list::push{ list = &app.agents.lefts, item = l } iferr { free_left{ left = l } } }
+            return
+        }
+        let t = list::items{ list = app.terminals.all }[count]
+        let id: []u8 = if let l = resumes { list::items{ list = l.id } } else { "" }
+        let words = match maker {
+            claude => if id.len > 0 { ["claude --resume ", id] } else { ["claude", ""] },
+            codex => if id.len > 0 { ["codex resume ", id] } else { ["codex", ""] },
+        }
+        for w in words { _ = git::add_text{ text = &t.typed, bytes = w } iferr {} }
+        t.resumed = resumes
+        keep_agents{ &app }
+    }
+
+    // What is to be typed waits for the shell by itself.
+    fn type_first { t: *mut Terminal, s: term::Session } {
+        if t.typed.len == 0 { return }
+        let text = list::items{ list = t.typed }
+        for c at i in text { term::send_key{ session = s, key = vt::KeyPress{ text = text[i..i + 1], letter = @as(u32, c), .. } } }
+        term::send_key{ session = s, key = vt::KeyPress{ key = vt::Key::enter, .. } }
+        list::clear{ list = &t.typed }
+    }
+
+    // ---- those of before
+
+    fn free_left { left: Left } {
+        let mut own = left
+        list::free{ list = &own.id }
+        list::free{ list = &own.name }
+        list::free{ list = &own.folder }
+        list::free{ list = &own.place }
+    }
+
+    fn drop_resumed { t: *mut Terminal } {
+        let l = t.resumed ifnull { return }
+        free_left{ left = l }
+        t.resumed = null
+    }
+
+    // Goes on with the one at `at`. Its repo may be gone from its folder, or the folder itself.
+    fn resume_left { mut app: App, at: usize } {
+        let l = list::items{ list = app.agents.lefts }[at]
+        if let tree = find_left_tree{ app, left = l } { switch_to{ &app, tree } }
+        store::drop_at(Left){ list = &app.agents.lefts, at }
+        start_agent{ &app, maker = l.maker, repo = l.repo, folder = list::items{ list = l.folder }, resumes = l }
+        note_change{ &app }
+    }
+
+    fn forget_left { mut app: App, at: usize } {
+        free_left{ left = list::items{ list = app.agents.lefts }[at] }
+        store::drop_at(Left){ list = &app.agents.lefts, at }
+        keep_agents{ &app }
+        note_change{ &app }
+    }
+
+    // Those of a repo that is gone from the list.
+    fn drop_lefts_of { mut app: App, repo: u64 } {
+        let mut i: usize = 0
+        while i < app.agents.lefts.len {
+            if list::items{ list = app.agents.lefts }[i].repo != repo {
+                i = i + 1
+                continue
+            }
+            free_left{ left = list::items{ list = app.agents.lefts }[i] }
+            store::drop_at(Left){ list = &app.agents.lefts, at = i }
+        }
+    }
+
+    // Writes with each repo the agents that can be gone on with: those that run, and those of before that weren't gone on with. A line
+    // each, its parts with a tab between them. What ended by itself, or with its tab, isn't among them.
+    fn keep_agents { mut app: App } {
+        for i in 0..store::count_repos{ store = app.store } {
+            let repo = store::get_repo{ store = app.store, at = i }.id
+            let mut out = git::make_text{ heap = app.heap }
+            defer list::free{ list = &out }
+            for l in list::items{ list = app.agents.lefts } { if l.repo == repo { write_left{ into = &out, left = l } } }
+            for t in list::items{ list = app.terminals.all } {
+                if t.repo != repo { continue }
+                if let l = t.resumed {
+                    write_left{ into = &out, left = l }
+                    continue
+                }
+                let a = t.agent ifnull { continue }
+                if a.id.len == 0 { continue }
+                write_left{ into = &out, left = Left{ maker = a.maker, id = a.id, name = if t.given.len > 0 { t.given } else { a.name }, folder = t.folder, place = a.place, repo, since = a.since } }
+            }
+            let text = list::items{ list = out }
+            let no_text: []u8 = ""
+            if text != (store::get_note{ store = app.store, repo, key = LEFT_KEY } ifnull { no_text }) { store::set_note{ store = &app.store, repo, key = LEFT_KEY, value = text } iferr {} }
+        }
+    }
+
+    fn write_left { mut into: git::Text, left: Left } {
+        git::push_fmt{ &into, text = @fmt("{}\t{}\t{}", if left.maker == agents::Maker::claude { "claude" } else { "codex" }, list::items{ list = left.id }, left.since) } iferr { return }
+        for part in [left.name, left.folder, left.place] {
+            _ = git::add_text{ text = &into, bytes = "\t" } iferr { return }
+            for c in list::items{ list = part } { list::push{ list = &into, item = if c < 0x20 { ' ' } else { c } } iferr { return } }
+        }
+        _ = git::add_text{ text = &into, bytes = "\n" } iferr {}
+    }
+
+    // At the start: none of them runs now.
+    fn read_lefts { mut app: App } {
+        for i in 0..store::count_repos{ store = app.store } {
+            let repo = store::get_repo{ store = app.store, at = i }.id
+            let note = store::get_note{ store = app.store, repo, key = LEFT_KEY } ifnull { continue }
+            let mut at: usize = 0
+            while at < note.len {
+                let mut end = at
+                while end < note.len and note[end] != '\n' { end = end + 1 }
+                if let l = read_left{ heap = app.heap, line = note[at..end], repo } { list::push{ list = &app.agents.lefts, item = l } iferr { free_left{ left = l } } }
+                at = end + 1
+            }
+        }
+    }
+
+    // Null for a line that isn't one: its id is given to a shell, and so is nothing that isn't an id.
+    fn read_left { heap: *mut heap::Heap, line: []u8, repo: u64 } -> ?Left {
+        let mut parts: [6][]u8 = [""; 6]
+        let mut count: usize = 0
+        let mut from: usize = 0
+        for i in 0..line.len + 1 {
+            if i < line.len and line[i] != '\t' { continue }
+            if count == parts.len { return null }
+            parts[count] = line[from..i]
+            count = count + 1
+            from = i + 1
+        }
+        if count != parts.len or not agents::is_id{ text = parts[1] } { return null }
+        let maker = if parts[0] == "claude" { agents::Maker::claude } else if parts[0] == "codex" { agents::Maker::codex } else { return null }
+        let since = utf8::parse_u64{ s = utf8::of{ chars = parts[2] } } ifnull { return null }
+        return Left{ maker, id = make_text_of{ heap, text = parts[1] }, name = make_text_of{ heap, text = parts[3] }, folder = make_text_of{ heap, text = parts[4] }, place = make_text_of{ heap, text = parts[5] }, repo, since }
+    }
+}

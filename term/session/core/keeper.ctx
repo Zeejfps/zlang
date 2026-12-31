@@ -66,6 +66,7 @@ namespace term {
             serve{ &threads, &clock, s, &k }
             return
         }
+        share_pty{ s, pty }
         run_program{ &proc, &threads, &clock, s, &k, pty } iferr err{ error } {
             // There were no threads for its tasks.
             k.over = true
@@ -73,6 +74,8 @@ namespace term {
         }
         // Its tasks have ended with their handles.
         close_out{ s }
+        share_pty{ s, pty = null }
+        end_status{ s }
         pty::close{ &proc, pty }
         // What it left on the screen stays, until the window lets it go.
         serve{ &threads, &clock, s, &k }
@@ -96,6 +99,21 @@ namespace term {
     fn is_folder { mut fs: Fs, path: []u8 } -> bool {
         let kind = fs::get_kind{ &fs, path } iferr { return false }
         return kind == fs::Kind::directory or kind == fs::Kind::link
+    }
+
+    fn share_pty { s: *mut Inside, pty: ?pty::Pty } {
+        mutex::lock{ mutex = &s.lock }
+        s.pty = pty
+        mutex::unlock{ mutex = &s.lock }
+    }
+
+    // Its program has ended, and with it whatever it said of itself.
+    fn end_status { s: *mut Inside } {
+        enter{ s }
+        let any = forget{ reports = &s.reports, id = "", ended = true }
+        let first = any and tell_status{ s }
+        leave{ s }
+        if first { wake{ door = s.door } }
     }
 
     fn close_out { s: *mut Inside } {

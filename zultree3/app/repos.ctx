@@ -1,6 +1,7 @@
 // The Repos tab: the list of groups and repos (repo_rows.ctx), under its title and Add.
 //
-// A click on a repo makes it the active one, on a group's heading folds it. Keys, while the list has
+// A repo with worktrees is a heading, and under it all its checkouts, its own folder the first; one without is a single row.
+// A click on a checkout makes it the active one, on a heading folds it. Keys, while the list has
 // them: up and down move the cursor, Enter opens what it is on, left and right fold and unfold,
 // F2 renames in place, Delete asks to remove, the Menu key opens the row's menu. A repo or a group
 // is dragged to its place; Escape puts it back.
@@ -12,7 +13,7 @@ namespace zultree3 {
     const GROUP_DRAG: []u8 = "repo group"
     const NAME_MOST: usize = 256
     const REPO_MENU: []u8 = "repo menu"
-    const NO_ROW: u64 = 6
+    const NO_ROW: u64 = 2
     // A repo's row begins so much further in than its group's heading.
     const REPO_INDENT: f32 = 10.0
     // The room of a row's arrow, in Repos and in Branches.
@@ -52,7 +53,7 @@ namespace zultree3 {
                         not_initialised => InsideState::not_initialised, conflicted => InsideState::conflicted,
                         there{ drift } => if drift.moved { InsideState::moved } else if drift.changed or drift.untracked { InsideState::changed } else { InsideState::fine },
                     }
-                    try list::push{ list = &app.repos.insides, item = Inside{ under = r.id, submodule = true, path, branch = "", state, name = git::view{ text = subs.text, span = s.path }, url = git::view{ text = subs.text, span = s.url } } }
+                    try list::push{ list = &app.repos.insides, item = Inside{ under = r.id, submodule = true, path, branch = "", commit = null, state, name = git::view{ text = subs.text, span = s.path }, url = git::view{ text = subs.text, span = s.url } } }
                 }
             }
             if r.under != 0 { continue }
@@ -61,7 +62,8 @@ namespace zultree3 {
                 let path = git::view{ text = trees.text, span = w.path }
                 if w.main or git::is_same_path{ a = path, b = r.path, windows = app.windows } { continue }
                 let branch = if w.checkout is branch{ name } { git::view{ text = trees.text, span = name } } else { "" }
-                try list::push{ list = &app.repos.insides, item = Inside{ under = r.id, submodule = false, path, branch, state = if w.prunable != null { InsideState::missing } else if w.locked != null { InsideState::locked } else { InsideState::fine }, .. } }
+                let commit: ?git::Oid = if w.checkout is detached{ commit = own } { own } else { null }
+                try list::push{ list = &app.repos.insides, item = Inside{ under = r.id, submodule = false, path, branch, commit, state = if w.prunable != null { InsideState::missing } else if w.locked != null { InsideState::locked } else { InsideState::fine }, .. } }
             }
         }
     }
@@ -91,7 +93,13 @@ namespace zultree3 {
             ui::end{ &ui, scope = row }
         }
         collect_insides{ &app } iferr {}
-        make_rows{ store = app.store, insides = list::items{ list = app.repos.insides }, windows = app.windows, into = &app.repos.rows } iferr {}
+        make_rows{ store = app.store, insides = list::items{ list = app.repos.insides }, windows = app.windows, all = false, into = &app.repos.rows } iferr {}
+        // The name of a repo is its heading's, where it has one.
+        let named = app.repos.rename.key
+        if named != 0 and named % 4 == 0 and find_row{ rows = list::items{ list = app.repos.rows }, key = make_heading_key{ repo = named / 4 } } != null {
+            app.repos.rename.key = make_heading_key{ repo = named / 4 }
+            app.repos.cursor = app.repos.rename.key
+        }
         show_rows{ &ui, &app }
         ui::end{ &ui, scope = panel }
     }
@@ -116,8 +124,8 @@ namespace zultree3 {
         let rows = list::items{ list = app.repos.rows }
         let mut list = begin_lines{ &ui, name = "repos", count = rows.len }
         // The cursor is a row's key: the rows may have changed since.
-        let active = make_repo_key{ repo = app.store.active }
-        if not list.focused and app.repos.menu == 0 and find_row{ rows, key = active } != null { app.repos.cursor = active }
+        let active = find_shown_key{ app, repo = app.store.active }
+        if not list.focused and app.repos.menu == 0 and active != 0 { app.repos.cursor = active }
         if list.picked >= 0 { app.repos.cursor = get_row_key{ row = rows[list.picked] } }
         let mut ask = RowAsk{ .. }
         if app.repos.reveal {
@@ -126,7 +134,7 @@ namespace zultree3 {
         }
         if list.focused { take_row_keys{ &ui, &app, list, &ask } }
         let landing = follow_row_drag{ &ui, &app, list }
-        for i in list.first..list.last { show_row{ &ui, &app, list, index = i, landing, &ask } }
+        for i in list.first..list.last { show_row{ &ui, &app, list, index = i, active, landing, &ask } }
         ui::end{ &ui, scope = list.scope }
         if let row = ask.folded { toggle_fold{ &app, row } }
         if let row = ask.opened { open_row{ &app, row } }
@@ -140,6 +148,19 @@ namespace zultree3 {
             }
         }
         show_row_menu{ &ui, &app, target }
+    }
+
+    // The row that stands for the repo: its own, or that of what it is folded away in. 0 for none.
+    fn find_shown_key { app: App, repo: u64 } -> u64 {
+        let rows = list::items{ list = app.repos.rows }
+        let mut at = repo
+        for _ in 0..DEEPEST {
+            let r = store::find_repo{ store = app.store, repo = at } ifnull { return 0 }
+            for key in [make_repo_key{ repo = at }, make_heading_key{ repo = at }] { if find_row{ rows, key } != null { return key } }
+            if r.under == 0 { return 0 }
+            at = r.under
+        }
+        return 0
     }
 
     fn reveal_row { mut ui: ui::Ui, list: ui::List, at: usize } {
@@ -189,7 +210,7 @@ namespace zultree3 {
             if ui::take_first_shortcut{ &ui, shortcuts = [get_keys{ app, command = Command::remove }] } != null { remove_inside{ &app, inside } }
             return
         }
-        if row is repo{ id } { take_keys{ &ui, &app, reach = Reach::repos, repo = id } }
+        if row is heading{ id } | repo{ id } { take_keys{ &ui, &app, reach = Reach::repos, repo = id } }
         _ = list
     }
 
@@ -199,12 +220,13 @@ namespace zultree3 {
     }
 
     fn get_fold { row: Row } -> Fold {
-        return match row { group{ folded } => if folded { Fold::folded } else { Fold::open }, repo{ fold } => fold, else => Fold::none }
+        return match row { group{ folded } => if folded { Fold::folded } else { Fold::open }, heading{ fold } | repo{ fold } => fold, else => Fold::none }
     }
 
     fn toggle_fold { mut app: App, row: Row } {
         match row {
             group{ id, folded } => { store::fold_group{ store = &app.store, group = id, folded = not folded } iferr {} }
+            heading{ id, fold } => { store::set_note{ store = &app.store, repo = id, key = CHECKOUTS_FOLDED, value = if fold == Fold::open { "1" } else { "" } } iferr {} }
             repo{ id, fold } => { if fold != Fold::none { store::set_note{ store = &app.store, repo = id, key = UNFOLDED, value = if fold == Fold::folded { "1" } else { "" } } iferr {} } }
             else => {}
         }
@@ -213,7 +235,7 @@ namespace zultree3 {
 
     fn open_row { mut app: App, row: Row } {
         match row {
-            group => { toggle_fold{ &app, row } }
+            group | heading => { toggle_fold{ &app, row } }
             repo{ id } => { pick_repo{ &app, repo = id } }
             inside{ inside } => { if is_usable{ inside } { list_folder{ &app, path = inside.path, under = inside.under } } }
         }
@@ -222,7 +244,7 @@ namespace zultree3 {
 
     // ---- a row
 
-    fn show_row { mut ui: ui::Ui, mut app: App, list: ui::List, index: u32, landing: ?Landing, mut ask: RowAsk } {
+    fn show_row { mut ui: ui::Ui, mut app: App, list: ui::List, index: u32, active: u64, landing: ?Landing, mut ask: RowAsk } {
         let t = ui.theme
         let row = list::items{ list = app.repos.rows }[index]
         let key = get_row_key{ row }
@@ -253,16 +275,21 @@ namespace zultree3 {
                     }
                 }
             }
+            heading{ id, fold } => {
+                on_arrow = add_branching{ &ui, left = REPO_INDENT, depth = 0, continues = 0, last = false, fold }
+                to_shell = show_repo_heading{ &ui, &app, list, repo = id, renaming, folded = fold == Fold::folded }
+            }
             repo{ id, fold, place } => {
                 on_arrow = add_branching{ &ui, left = REPO_INDENT, depth = place.depth, continues = place.continues, last = place.last, fold }
                 to_shell = show_repo_row{ &ui, &app, list, repo = id, place, renaming, folded = fold == Fold::folded }
             }
             inside{ inside, place } => {
                 _ = add_branching{ &ui, left = REPO_INDENT, depth = place.depth, continues = place.continues, last = place.last, fold = Fold::none }
-                show_inside_row{ &ui, inside }
+                show_inside_row{ &ui, app, inside }
+                if let t = find_marked_agent{ app, path = inside.path, repo = 0, within = Within::none } { if add_agent_mark{ &ui, t } { to_shell = t.tab } }
             }
         }
-        if row is repo{ id } { if id == app.store.active { mark_active{ &ui, height = list.row } } }
+        if key == active { mark_active{ &ui, height = list.row } }
         if let l = landing { if l.at == index { mark_landing{ &ui, id = el.id, l, height = list.row, indent = if row is group or l.into { 0.0 } else { 8.0 } } } }
         // Its tooltip, but while a menu or a drag is on.
         if not renaming and not ui::is_dragging{ &ui } { add_row_tip{ &ui, app, row, anchor = el.id } }
@@ -334,35 +361,80 @@ namespace zultree3 {
         let gone = facts.place is missing | not_repository
         let active = repo == app.store.active
         let ink = if gone { t.text_disabled } else if active { t.text } else { t.text_muted }
-        if place.depth == 0 { show_repo_icon{ &ui, &app, repo, size = t.font_size + 1.0, color = ink, gone } } else { ui::add_icon{ &ui, icon = get_inside_icon{ app, repo = facts.repo }, size = t.font_size + 1.0, color = ink } }
+        let alone = place.depth == 0
+        if alone { show_repo_icon{ &ui, &app, repo, size = t.font_size + 1.0, color = ink, gone } } else { ui::add_icon{ &ui, icon = get_checkout_icon{ app, repo, path = facts.repo.path }, size = t.font_size + 1.0, color = ink } }
         if renaming {
             show_rename{ &ui, &app, list }
             return null
         }
         let id = ui::make_id{ ui, name = "name" }
-        let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, .. } }
-        ui::add_text{ &ui, text = facts.repo.name, style = ui::TextStyle{ color = if gone { t.text_disabled } else { t.text }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
-        ui::end{ &ui, scope = slot }
+        // One with a single checkout has its branch beside its name.
+        let own = if alone { CheckoutName{ name = facts.repo.name, more = if gone { "" } else { get_head_words{ &ui, facts } } } } else { write_checkout{ &ui, app, repo, path = facts.repo.path } }
+        add_checkout_name{ &ui, own, ink = if gone { t.text_disabled } else { t.text }, muted = if gone { t.text_disabled } else { t.text_muted }, size = t.font_size }
         // For scripts, which know a row by its place.
-        ui::describe_text{ &ui, id, role = ui::Role::label, label = "name", value = 0.0, flags = if active { ui::NODE_SELECTED } else { 0 }, text = facts.repo.name }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "name", value = 0.0, flags = if active { ui::NODE_SELECTED } else { 0 }, text = own.name }
         add_mark{ &ui, mark = find_mark{ app, facts } }
-        let tab = find_shell{ app, repo, folded } ifnull { return null }
-        return if add_shell_button{ &ui } { tab } else { null }
+        return add_terminal_mark{ &ui, app, repo, path = facts.repo.path, within = if folded { Within::modules } else { Within::none } }
+    }
+
+    // The row of a repo with worktrees. Folded it stands for all of them: for the worst of their marks, and for what runs in them.
+    fn show_repo_heading { mut ui: ui::Ui, mut app: App, list: ui::List, repo: u64, renaming: bool, folded: bool } -> ?u64 {
+        let t = ui.theme
+        let r = store::find_repo{ store = app.store, repo } ifnull { return null }
+        show_repo_icon{ &ui, &app, repo, size = t.font_size + 1.0, color = if find_top_repo{ app, repo = app.store.active } == repo { t.text } else { t.text_muted }, gone = false }
+        if renaming {
+            show_rename{ &ui, &app, list }
+            return null
+        }
+        add_checkout_name{ &ui, own = CheckoutName{ name = r.name, .. }, ink = t.text, muted = t.text_muted, size = t.font_size }
+        let id = ui::make_id{ ui, name = "name" }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "name", value = 0.0, flags = 0, text = r.name }
+        if not folded { return null }
+        let mut mark = RepoMark::none
+        for i in 0..store::count_repos{ store = app.store } {
+            let own = store::get_repo{ store = app.store, at = i }.id
+            if find_top_repo{ app, repo = own } != repo { continue }
+            if let facts = get_facts{ app, repo = own } {
+                let found = find_mark{ app, facts }
+                if found == RepoMark::failed or mark == RepoMark::none { mark = found }
+            }
+        }
+        add_mark{ &ui, mark }
+        return add_terminal_mark{ &ui, app, repo, path = r.path, within = Within::all }
+    }
+
+    // At a row's end: how an agent in it is, or that a shell runs there. The terminal to go to, where that was clicked.
+    fn add_terminal_mark { mut ui: ui::Ui, app: App, repo: u64, path: []u8, within: Within } -> ?u64 {
+        let t = ui.theme
+        // An agent's mark goes before that of a shell.
+        if let t = find_marked_agent{ app, path, repo, within } { return if add_agent_mark{ &ui, t } { t.tab } else { null } }
+        let tab = find_shell{ app, repo, within } ifnull { return null }
+        return if add_shell_button{ &ui, look = AgentLook{ icon = ui::lucide::square_terminal, color = t.text_muted, .. }, tip = tr::repo_has_shell{ lang = ui.lang } } { tab } else { null }
     }
 
     // At the row's end: a shell runs in the repo, and a click goes to its terminal. Whether it was clicked, which
     // isn't the row's then.
-    fn add_shell_button { mut ui: ui::Ui } -> bool {
+    fn add_shell_button { mut ui: ui::Ui, look: AgentLook, tip: []u8 } -> bool {
         let t = ui.theme
         let id = ui::make_id{ ui, name = "shell" }
         let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
         let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 20.0 }, height = ui::GROW, align_x = ui::Align::center, align_y = ui::Align::center, .. } }
-        ui::add_icon{ &ui, icon = ui::lucide::square_terminal, size = t.font_size, color = if it.hovered { t.text } else { t.text_muted } }
+        let mut own = look
+        if it.hovered { own.color = t.text }
+        add_look{ &ui, look = own, size = t.font_size }
         ui::end{ &ui, scope = el }
-        let tip = tr::repo_has_shell{ lang = ui.lang }
         ui::describe_text{ &ui, id, role = ui::Role::button, label = "shell", value = 0.0, flags = 0, text = tip }
         ui::add_tooltip{ &ui, anchor = id, text = tip }
         return it.clicked
+    }
+
+    // How an agent in the repo is, in place of the terminal's icon.
+    fn add_agent_mark { mut ui: ui::Ui, t: *Terminal } -> bool {
+        let a = t.agent ifnull { return false }
+        let look = get_agent_look{ theme = ui.theme, state = a.state }
+        ui::write_fmt{ &ui, text = @fmt("{}: {}", get_agent_name{ t }, get_state_words{ lang = ui.lang, state = a.state }) }
+        let tip = ui::take_text{ &ui }
+        return add_shell_button{ &ui, look, tip }
     }
 
     enum RepoMark: u8 { none, failed, busy }
@@ -392,28 +464,24 @@ namespace zultree3 {
     // The branch, or where a detached HEAD is; nothing while it isn't known.
     fn get_head_words { mut ui: ui::Ui, facts: Facts } -> []u8 {
         if not facts.detached { return facts.branch }
-        let commit = facts.commit ifnull { return "" }
+        return write_head_at{ &ui, commit = facts.commit ifnull { return "" } }
+    }
+
+    fn write_head_at { mut ui: ui::Ui, commit: git::Oid } -> []u8 {
         let mut hex: [git::HEX_MOST]u8
         let lang = ui.lang
         ui::write_fmt{ &ui, text = tr::head_at{ lang, commit = git::format_oid{ oid = commit, into = hex[..] }[..7], _ } }
         return ui::take_text{ &ui }
     }
 
-    fn get_inside_icon { app: App, repo: store::Repo } -> ui::Icon {
-        let found = find_inside{ insides = list::items{ list = app.repos.insides }, windows = app.windows, repo } ifnull { return ui::lucide::folder }
-        return if found.submodule { ui::lucide::package } else { ui::lucide::git_branch }
-    }
-
-    fn show_inside_row { mut ui: ui::Ui, inside: Inside } {
+    fn show_inside_row { mut ui: ui::Ui, app: App, inside: Inside } {
         let t = ui.theme
         let usable = is_usable{ inside }
-        let name = get_folder_name{ path = inside.path }
+        let own = write_checkout{ &ui, app, repo = 0, path = inside.path }
         ui::add_icon{ &ui, icon = if inside.submodule { ui::lucide::package } else { ui::lucide::git_branch }, size = t.font_size + 1.0, color = if usable { t.text_muted } else { t.text_disabled } }
-        let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, .. } }
-        ui::add_text{ &ui, text = name, style = ui::TextStyle{ color = if usable { t.text } else { t.text_disabled }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
-        ui::end{ &ui, scope = slot }
+        add_checkout_name{ &ui, own, ink = if usable { t.text } else { t.text_disabled }, muted = if usable { t.text_muted } else { t.text_disabled }, size = t.font_size }
         let id = ui::make_id{ ui, name = "name" }
-        ui::describe_text{ &ui, id, role = ui::Role::label, label = "name", value = @as(f32, @as(u8, inside.state)), flags = if usable { 0 } else { ui::NODE_DISABLED }, text = name }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "name", value = @as(f32, @as(u8, inside.state)), flags = if usable { 0 } else { ui::NODE_DISABLED }, text = own.name }
         // As an opened one has it, which knows more of itself.
         add_mark{ &ui, mark = if inside.state == InsideState::conflicted { RepoMark::failed } else { RepoMark::none } }
     }
@@ -426,7 +494,7 @@ namespace zultree3 {
         let mut path: []u8 = ""
         let mut state = InsideState::fine
         match row {
-            repo{ id } => { if let r = store::find_repo{ store = app.store, repo = id } {
+            heading{ id } | repo{ id } => { if let r = store::find_repo{ store = app.store, repo = id } {
                 path = r.path
                 if r.under != 0 { if let x = find_inside{ insides = list::items{ list = app.repos.insides }, windows = app.windows, repo = r } { state = x.state } }
             } }
@@ -437,9 +505,16 @@ namespace zultree3 {
             else => { return }
         }
         let lang = ui.lang
+        let folder = path
         let words = match state { fine | changed => "", missing => tr::worktree_missing{ lang }, locked => tr::worktree_is_locked{ lang }, not_initialised => tr::module_not_initialised{ lang }, conflicted => tr::module_conflicted{ lang }, moved => tr::module_out_of_date{ lang } }
         if words.len > 0 {
             ui::write_fmt{ &ui, text = @fmt("{}\n{}", path, words) }
+            path = ui::take_text{ &ui }
+        }
+        // A long branch is cut in its row.
+        if path.len > 0 and get_place{ row }.depth > 0 {
+            let own = match row { repo{ id } => write_checkout{ &ui, app, repo = id, path = folder }, else => write_checkout{ &ui, app, repo = 0, path = folder } }
+            ui::write_fmt{ &ui, text = @fmt("{}\n{}", own.name, path) }
             path = ui::take_text{ &ui }
         }
         if path.len > 0 { ui::add_tooltip{ &ui, anchor, text = path } }
@@ -452,8 +527,8 @@ namespace zultree3 {
         let t = ui.theme
         let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
         match row {
-            repo{ id = repo, place } => {
-                if place.depth > 0 { return }
+            heading{ id = repo } | repo{ id = repo } => {
+                if get_place{ row }.depth > 0 { return }
                 let ghost = ui::begin_drag{ &ui, it, payload = ui::Payload{ kind = REPO_DRAG, value = @as(i64, repo) } }
                 if ghost.open {
                     ui::add_icon{ &ui, icon = ui::lucide::folder_git_2, size = t.font_size, color = if let rgb = get_folder_color{ store = app.store, repo } { paint{ hex = rgb } } else { t.text_muted } }
@@ -513,10 +588,17 @@ namespace zultree3 {
             ui::paint_rect{ &ui, rect = ui::Rect{ x = 0, y = 0, w = rect.w, h = height }, style = ui::RectStyle{ border = ui::stroke{ width = two }, border_color = ui::color_sides{ color = t.focus_ring }, radius = ui::round{ radius = ui::to_pixels_f32{ ui, length = t.radius } }, .. } }
             return
         }
-        let y = if l.below { height - two } else { 0 }
+        mark_edge{ &ui, width = rect.w, height, below = l.below, indent }
+    }
+
+    // The line, over the element that is open, which is `width` by `height` pixels.
+    fn mark_edge { mut ui: ui::Ui, width: i32, height: i32, below: bool, indent: f32 } {
+        let t = ui.theme
+        let two = ui::to_pixels{ ui, length = 2.0 }
+        let y = if below { height - two } else { 0 }
         let x = ui::to_pixels{ ui, length = indent }
-        ui::paint_rect{ &ui, rect = ui::Rect{ x, y, w = rect.w - x, h = two }, style = ui::RectStyle{ fill = t.focus_ring, .. } }
-        ui::paint_rect{ &ui, rect = ui::Rect{ x, y = if l.below { height - 3 * two } else { 0 }, w = 3 * two, h = 3 * two }, style = ui::RectStyle{ fill = t.focus_ring, radius = ui::round{ radius = @as(f32, 3 * two) * 0.5 }, .. } }
+        ui::paint_rect{ &ui, rect = ui::Rect{ x, y, w = width - x, h = two }, style = ui::RectStyle{ fill = t.focus_ring, .. } }
+        ui::paint_rect{ &ui, rect = ui::Rect{ x, y = if below { height - 3 * two } else { 0 }, w = 3 * two, h = 3 * two }, style = ui::RectStyle{ fill = t.focus_ring, radius = ui::round{ radius = @as(f32, 3 * two) * 0.5 }, .. } }
     }
 
     // ---- renaming in place
@@ -545,9 +627,11 @@ namespace zultree3 {
         let mut at = store::find_repo{ store = app.store, repo } ifnull { return }
         for _ in 0..DEEPEST {
             if at.under == 0 { break }
-            store::set_note{ store = &app.store, repo = at.under, key = UNFOLDED, value = "1" } iferr {}
+            if is_module{ store = app.store, insides = list::items{ list = app.repos.insides }, windows = app.windows, repo = at } { store::set_note{ store = &app.store, repo = at.under, key = UNFOLDED, value = "1" } iferr {} }
             at = store::find_repo{ store = app.store, repo = at.under } ifnull { return }
         }
+        // Only what is in it needs its checkouts shown: its own name is its heading's.
+        if at.id != repo { store::set_note{ store = &app.store, repo = at.id, key = CHECKOUTS_FOLDED, value = "" } iferr {} }
         if at.group != 0 { store::fold_group{ store = &app.store, group = at.group, folded = false } iferr {} }
     }
 
@@ -606,7 +690,8 @@ namespace zultree3 {
             let rows = list::items{ list = app.repos.rows }
             let found: ?Row = if let at = find_row{ rows, key = app.repos.menu } { rows[at] } else { null }
             if let row = found { match row {
-                repo{ id, place } => { add_repo_items{ &ui, &app, repo = id, own = place.depth == 0 } }
+                heading{ id } => { add_repo_items{ &ui, &app, repo = id, part = RepoPart::shared } }
+                repo{ id } => { add_repo_items{ &ui, &app, repo = id, part = find_part{ app, row } } }
                 inside{ inside } => { add_inside_items{ &ui, &app, inside, repo = 0 } }
                 group{ id, name } => {
                     add_adding_menu{ &ui, &app, group = id }
@@ -651,26 +736,46 @@ namespace zultree3 {
         }
     }
 
-    // `own`: it is no worktree or submodule of another.
-    fn add_repo_items { mut ui: ui::Ui, mut app: App, repo: u64, own: bool } {
+    // What a repo's menu is of. With worktrees its heading has what they share and its own folder's row what is that folder's; without,
+    // its one row has both. `nested`: a worktree or a submodule.
+    enum RepoPart: u8 { whole, shared, folder, nested }
+
+    fn find_part { app: App, row: Row } -> RepoPart {
+        let repo{ id, place } = row else { return RepoPart::shared }
+        if place.depth == 0 { return RepoPart::whole }
+        let r = store::find_repo{ store = app.store, repo = id } ifnull { return RepoPart::nested }
+        return if r.under == 0 { RepoPart::folder } else { RepoPart::nested }
+    }
+
+    fn add_repo_items { mut ui: ui::Ui, mut app: App, repo: u64, part: RepoPart } {
         let lang = ui.lang
         let found = store::find_repo{ store = app.store, repo } ifnull { return }
-        if not own { if let inside = find_inside{ insides = list::items{ list = app.repos.insides }, windows = app.windows, repo = found } {
+        if part == RepoPart::nested { if let inside = find_inside{ insides = list::items{ list = app.repos.insides }, windows = app.windows, repo = found } {
             add_inside_items{ &ui, &app, inside, repo }
             return
         } }
         // One that git has no more is only to be taken off the list.
-        for command in [Command::rename, Command::remove, Command::copy_path, Command::reveal] { add_command_item{ &ui, &app, command, repo } }
-        if ui::add_menu_item{ &ui, label = tr::files_open_terminal{ lang = ui.lang }, opts = ui::Opts{ id = "open terminal", icon = ui::lucide::square_terminal, enabled = can_use{ app, command = Command::new_terminal, repo }, .. } } { new_terminal{ &app, repo, folder = "" } }
-        add_command_item{ &ui, &app, command = Command::web, repo }
-        if not own { return }
+        let shared = part != RepoPart::folder
+        let folder = part != RepoPart::shared
+        if shared { for command in [Command::rename, Command::remove] { add_command_item{ &ui, &app, command, repo } } }
+        if folder {
+            for command in [Command::copy_path, Command::reveal] { add_command_item{ &ui, &app, command, repo } }
+            if ui::add_menu_item{ &ui, label = tr::files_open_terminal{ lang = ui.lang }, opts = ui::Opts{ id = "open terminal", icon = ui::lucide::square_terminal, enabled = can_use{ app, command = Command::new_terminal, repo }, .. } } { new_terminal{ &app, repo, folder = "" } }
+        }
+        // The heading of one with worktrees has it too, for the repo's own folder.
+        add_new_here{ &ui, &app, repo, folder = found.path, enabled = can_use{ app, command = Command::new_terminal, repo } }
+        if shared { add_command_item{ &ui, &app, command = Command::web, repo } }
+        if part == RepoPart::nested { return }
         let facts = get_facts{ app, repo } ifnull { return }
         let there = facts.place is there
-        ui::add_menu_separator{ &ui }
-        if ui::add_menu_item{ &ui, label = tr::repo_customize{ lang }, opts = ui::Opts{ id = "customize icon", icon = ui::lucide::folder_git_2, .. } } { open_customize{ &app, repo } }
-        ui::add_menu_separator{ &ui }
-        if ui::add_menu_item{ &ui, label = tr::repo_new_worktree{ lang }, opts = ui::Opts{ id = "new worktree", icon = ui::lucide::git_branch, enabled = there and not facts.unborn, .. } } { open_add_worktree{ &app, repo } }
-        if ui::add_menu_item{ &ui, label = tr::repo_prune{ lang }, opts = ui::Opts{ id = "prune worktrees", icon = ui::lucide::trash, enabled = there and has_prunable{ app, repo }, .. } } { act{ &app, repo, action = work::Action::prune_worktrees } }
+        if shared {
+            ui::add_menu_separator{ &ui }
+            if ui::add_menu_item{ &ui, label = tr::repo_customize{ lang }, opts = ui::Opts{ id = "customize icon", icon = ui::lucide::folder_git_2, .. } } { open_customize{ &app, repo } }
+            ui::add_menu_separator{ &ui }
+            if ui::add_menu_item{ &ui, label = tr::repo_new_worktree{ lang }, opts = ui::Opts{ id = "new worktree", icon = ui::lucide::git_branch, enabled = there and not facts.unborn, .. } } { open_add_worktree{ &app, repo } }
+            if ui::add_menu_item{ &ui, label = tr::repo_prune{ lang }, opts = ui::Opts{ id = "prune worktrees", icon = ui::lucide::trash, enabled = there and has_prunable{ app, repo }, .. } } { act{ &app, repo, action = work::Action::prune_worktrees } }
+        }
+        if not folder { return }
         ui::add_menu_separator{ &ui }
         if ui::add_menu_item{ &ui, label = tr::repo_add_module{ lang }, opts = ui::Opts{ id = "add submodule", icon = ui::lucide::package, enabled = there and not has_no_files{ app, repo }, .. } } { open_add_module{ &app, repo } }
         if ui::add_menu_item{ &ui, label = tr::repo_update_modules{ lang }, opts = ui::Opts{ id = "update submodules", icon = ui::lucide::arrow_down_to_line, enabled = there and has_modules{ app, repo }, .. } } { open_update_modules{ &app, repo, path = "" } }
@@ -706,6 +811,7 @@ namespace zultree3 {
         }
         if ui::add_menu_item{ &ui, label = tr::command_reveal{ lang }, opts = ui::Opts{ id = "open nested folder", icon = ui::lucide::folder_open, enabled = inside.state != InsideState::missing, .. } } { wish_for_path{ &app, kind = WishKind::reveal, repo = inside.under, path = inside.path, url = "" } }
         if ui::add_menu_item{ &ui, label = tr::files_open_terminal{ lang }, opts = ui::Opts{ id = "open nested terminal", icon = ui::lucide::square_terminal, enabled = inside.state != InsideState::missing, .. } } { new_terminal{ &app, repo = if repo != 0 { repo } else { inside.under }, folder = inside.path } }
+        add_new_here{ &ui, &app, repo = if repo != 0 { repo } else { inside.under }, folder = inside.path, enabled = inside.state != InsideState::missing }
         if ui::add_menu_item{ &ui, label = tr::command_web{ lang }, opts = ui::Opts{ id = "open nested page", icon = ui::lucide::globe, enabled = usable, .. } } { wish_for_path{ &app, kind = WishKind::web, repo = if repo != 0 { repo } else { inside.under }, path = inside.path, url = if repo == 0 { inside.url } else { "" } } }
         if inside.submodule {
             if ui::add_menu_item{ &ui, label = tr::module_update{ lang }, opts = ui::Opts{ id = "update submodule", icon = ui::lucide::arrow_down_to_line, .. } } { open_update_modules{ &app, repo = inside.under, path = inside.name } }

@@ -1,0 +1,132 @@
+// The dialog that starts an agent: which program, and in which checkout of the repos of the list. The active repo is
+// picked as it opens, and the program is the one that was started last. Up and down pick another from the list, which has the keys; Enter and a
+// double click start it.
+
+use std::{heap, list}
+
+namespace zultree3 {
+    // The program started last, kept for the window by the word it is started with.
+    const MAKER_KEY: []u8 = "agent maker"
+
+    // The rows of the Repos panel as if none was folded, without the groups' and what can't be worked in: a folder that is gone, and a
+    // submodule that wasn't opened. A repo's heading is there to be read only.
+    fn list_starts { app: App, mut into: list::List(Row, heap::Heap) } -> ! {
+        let mut all = list::new(Row){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &all }
+        try make_rows{ store = app.store, insides = list::items{ list = app.repos.insides }, windows = app.windows, all = true, into = &all }
+        for row in list::items{ list = all } {
+            let fits = match row {
+                group => false,
+                heading => true,
+                repo{ id } => if let state = work::get_state{ work = app.work, repo = id } { not (state.place is missing) } else { false },
+                inside{ inside } => not inside.submodule and is_usable{ inside },
+            }
+            if fits { try list::push{ list = &into, item = row } }
+        }
+    }
+
+    // The folder an agent is started in from the row; null for a heading.
+    fn get_start_folder { app: App, row: Row } -> ?[]u8 {
+        return match row {
+            repo{ id } => if let r = store::find_repo{ store = app.store, repo = id } { r.path } else { null },
+            inside{ inside } => inside.path,
+            else => null,
+        }
+    }
+
+    // The next row from `at` that one can be started from, or `at` where there is none.
+    fn find_next_start { app: App, rows: []Row, at: ?usize, down: bool } -> ?usize {
+        let mut i = at ifnull { return find_next_start{ app, rows, at = 0, down = true } ifnull 0 }
+        while if down { i + 1 < rows.len } else { i > 0 } {
+            i = if down { i + 1 } else { i - 1 }
+            if get_start_folder{ app, row = rows[i] } != null { return i }
+        }
+        return at
+    }
+
+    fn open_new_agent { mut app: App } {
+        if not open_form{ &app, kind = DialogKind::new_agent, title = tr::agent_new{ lang = app.lang } } { return }
+        let f = &app.dialog.form
+        if let r = store::find_repo{ store = app.store, repo = app.store.active } { set_text{ into = &f.more, text = r.path } }
+        if let last = store::get_note{ store = app.store, repo = 0, key = MAKER_KEY } { for maker at i in MAKERS { if get_maker_word{ maker } == last { f.choice = @as(i32, i) } } }
+    }
+
+    fn show_new_agent { mut ui: ui::Ui, mut app: App } {
+        let t = ui.theme
+        let lang = ui.lang
+        let f = &app.dialog.form
+        let frame = begin_still_frame{ &ui, name = "start agent", title = tr::agent_new{ lang }, size = FrameSize{ width = 440.0, height = 460.0 }, busy = false }
+        let mut entered = false
+        add_form_label{ &ui, label = tr::agent_program{ lang } }
+        let mut names: [MAKER_COUNT][]u8 = [""; MAKER_COUNT]
+        for maker at i in MAKERS { names[i] = get_maker_name{ maker } }
+        _ = ui::add_combo{ &ui, label = "agent program", value = &f.choice, items = names[..], opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+        add_form_label{ &ui, label = tr::agent_start_in{ lang } }
+
+        collect_insides{ &app } iferr {}
+        let mut starts = list::new(Row){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &starts }
+        list_starts{ app, into = &starts } iferr {}
+        let rows = list::items{ list = starts }
+        let mut at: ?usize = null
+        for row at i in rows { if let folder = get_start_folder{ app, row } { if git::is_same_path{ a = folder, b = see_text{ text = f.more }, windows = app.windows } { at = i } } }
+        let mut to = at
+        let region = ui::make_id{ ui, name = "agent repos" }
+        let fresh = take_fresh{ &app }
+        if fresh { ui::set_focus{ &ui, id = region } }
+        // From the row that is picked, which the list's own cursor isn't on as the dialog opens.
+        if ui::is_focused{ ui, id = region } and rows.len > 0 {
+            if ui::take_key{ &ui, key = ui::Key::enter, mods = 0 } { entered = true }
+            if ui::take_key{ &ui, key = ui::Key::down, mods = 0 } { to = find_next_start{ app, rows, at, down = true } }
+            if ui::take_key{ &ui, key = ui::Key::up, mods = 0 } { to = find_next_start{ app, rows, at, down = false } }
+        }
+        let shown = ui::begin_list{ &ui, id = "agent repos", count = @saturate(u32, rows.len), row_height = t.row_height, opts = ui::Opts{ .. } }
+        if shown.picked >= 0 { if get_start_folder{ app, row = rows[shown.picked] } != null { to = @as(usize, shown.picked) } }
+        for i in shown.first..shown.last {
+            let own = rows[i]
+            let folder = get_start_folder{ app, row = own }
+            let row = ui::begin_list_row{ &ui, list = shown, index = i, selected = if let picked = at { picked == i } else { false } }
+            if folder != null {
+                if row.clicked { to = @as(usize, i) }
+                if row.activated { entered = true }
+            }
+            let depth = get_place{ row = own }.depth
+            let repo = match own { heading{ id } | repo{ id } => id, else => @as(u64, 0) }
+            add_room{ &ui, pixels = ui::to_pixels{ ui, length = 16.0 * @as(f32, depth) } }
+            let mut name = CheckoutName{ name = get_repo_name{ app, repo }, .. }
+            if depth == 0 {
+                show_repo_icon{ &ui, &app, repo, size = t.font_size + 1.0, color = t.text_muted, gone = false }
+                if folder != null { if let facts = get_facts{ app, repo } { name.more = get_head_words{ &ui, facts } } }
+            } else if let path = folder {
+                ui::add_icon{ &ui, icon = get_checkout_icon{ app, repo, path }, size = t.font_size + 1.0, color = t.text_muted }
+                name = write_checkout{ &ui, app, repo, path }
+            }
+            add_checkout_name{ &ui, own = name, ink = if folder != null { t.text } else { t.text_muted }, muted = t.text_muted, size = t.font_size }
+            let id = ui::make_id{ ui, name = "name" }
+            ui::describe_text{ &ui, id, role = ui::Role::label, label = "name", value = 0.0, flags = if row.selected { ui::NODE_SELECTED } else { 0 }, text = name.name }
+            if let path = folder { ui::add_tooltip{ &ui, anchor = row.id, text = path } }
+            ui::end{ &ui, scope = row.scope }
+        }
+        ui::end{ &ui, scope = shown.scope }
+        if to != at or fresh {
+            if let own = to {
+                set_text{ into = &f.more, text = get_start_folder{ app, row = rows[own] } ifnull "" }
+                reveal_row{ &ui, list = shown, at = own }
+                ui::set_animating{ &ui }
+            }
+        }
+
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::agent_start{ lang }, can_go = to != null, plain = true, entered, .. } }
+        if pressed == Pressed::go {
+            let row = rows[to ifnull { return }]
+            let folder = get_start_folder{ app, row } ifnull { return }
+            let repo = match row { repo{ id } => id, inside{ inside } => inside.under, else => { return } }
+            let maker = MAKERS[@clamp(f.choice, 0, @as(i32, MAKERS.len) - 1)]
+            store::set_note{ store = &app.store, repo = 0, key = MAKER_KEY, value = get_maker_word{ maker } } iferr {}
+            close_dialog{ &app }
+            start_agent{ &app, maker, repo, folder, resumes = null }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+}

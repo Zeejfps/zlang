@@ -2,7 +2,7 @@
 // without one.
 //
 //   make_rows       the rows, from the store and from what is known inside each repo (Inside)
-//   make_repo_key, make_group_key, get_row_key      a row's own number, which lasts
+//   make_repo_key, make_group_key, make_heading_key, get_row_key      a row's own number, which lasts
 //   find_landing    what letting go of a dragged repo or group over a row would do, and where the
 //                   mark of it is; null where it would change nothing
 //   do_move         does it
@@ -15,8 +15,8 @@ namespace zultree3 {
     enum InsideState: u8 { fine, missing, locked, not_initialised, conflicted, moved, changed }
 
     // A worktree or a submodule of the repo `under`, as git tells of it. Its texts are Work's. `name` is a
-    // submodule's path in the repository, and `url` its remote's.
-    struct Inside { under: u64, submodule: bool, path: []u8, branch: []u8, state: InsideState = InsideState::fine, name: []u8 = "", url: []u8 = "" }
+    // submodule's path in the repository, and `url` its remote's; `commit` is where a worktree on no branch is.
+    struct Inside { under: u64, submodule: bool, path: []u8, branch: []u8, commit: ?git::Oid = null, state: InsideState = InsideState::fine, name: []u8 = "", url: []u8 = "" }
 
     // Whether it can be gone to.
     fn is_usable { inside: Inside } -> bool { return inside.state != InsideState::missing and inside.state != InsideState::not_initialised }
@@ -27,44 +27,63 @@ namespace zultree3 {
     // Where a row is in the tree. Bit k of `continues`: a line goes on past it, k + 1 levels deep.
     struct Place { depth: u32 = 0, last: bool = false, continues: u64 = 0 }
 
+    // `heading` is a repo that has worktrees: its checkouts are under it, its own folder, which is a `repo`, the first of them.
     // `inside` is a worktree or a submodule that isn't opened yet; one that is is a `repo`.
     union Row {
         group{ id: u64, name: []u8, folded: bool },
+        heading{ id: u64, fold: Fold },
         repo{ id: u64, fold: Fold, place: Place },
         inside{ inside: Inside, place: Place },
     }
 
     fn make_repo_key { repo: u64 } -> u64 { return repo * 4 }
     fn make_group_key { group: u64 } -> u64 { return group * 4 + 1 }
+    fn make_heading_key { repo: u64 } -> u64 { return repo * 4 + 2 }
 
     fn get_row_key { row: Row } -> u64 {
         return match row {
             group{ id } => make_group_key{ group = id },
+            heading{ id } => make_heading_key{ repo = id },
             repo{ id } => make_repo_key{ repo = id },
             inside{ inside } => @hash(inside.path) | 3,
         }
     }
 
-    // The key that something of the repo is unfolded under, in the store.
+    // The key that a checkout's submodules are unfolded under, in the store.
     const UNFOLDED: []u8 = "unfolded"
 
     fn is_unfolded { store: store::Store, repo: u64 } -> bool { return store::get_note{ store, repo, key = UNFOLDED } != null }
 
-    // Fills `into`: every group's heading, and the repos in it unless it is folded.
-    fn make_rows { store: store::Store, insides: []Inside, windows: bool, mut into: list::List(Row, heap::Heap) } -> ! {
+    // The key that a repo's checkouts are folded away under. Without it they are shown, as work goes on in each of them.
+    const CHECKOUTS_FOLDED: []u8 = "checkouts folded"
+
+    fn are_checkouts_folded { store: store::Store, repo: u64 } -> bool { return store::get_note{ store, repo, key = CHECKOUTS_FOLDED } != null }
+
+    // Fills `into`: every group's heading, and the repos in it unless it is folded. `all`: as if nothing was.
+    fn make_rows { store: store::Store, insides: []Inside, windows: bool, all: bool, mut into: list::List(Row, heap::Heap) } -> ! {
         list::clear{ list = &into }
         for g in 0..store::count_groups{ store } {
             let group = store::get_group{ store, at = g }
             try list::push{ list = &into, item = Row::group{ id = group.id, name = group.name, folded = group.folded } }
-            if not group.folded { try add_repos{ store, insides, windows, group = group.id, &into } }
+            if all or not group.folded { try add_repos{ store, insides, windows, all, group = group.id, &into } }
         }
     }
 
-    fn add_repos { store: store::Store, insides: []Inside, windows: bool, group: u64, mut into: list::List(Row, heap::Heap) } -> ! {
+    fn add_repos { store: store::Store, insides: []Inside, windows: bool, all: bool, group: u64, mut into: list::List(Row, heap::Heap) } -> ! {
         for i in 0..store::count_repos{ store } {
             let r = store::get_repo{ store, at = i }
             if r.under != 0 or r.group != group { continue }
-            try add_repo_row{ store, insides, windows, repo = r, place = Place{ .. }, &into }
+            // One with worktrees is a heading, and its own folder the first of the checkouts under it.
+            let trees = count_parts{ store, insides, windows, repo = r, trees = true }
+            if trees == 0 {
+                try add_repo_row{ store, insides, windows, all, repo = r, place = Place{ .. }, &into }
+                continue
+            }
+            let open = all or not are_checkouts_folded{ store, repo = r.id }
+            try list::push{ list = &into, item = Row::heading{ id = r.id, fold = if open { Fold::open } else { Fold::folded } } }
+            if not open { continue }
+            try add_repo_row{ store, insides, windows, all, repo = r, place = Place{ depth = 1, .. }, &into }
+            try add_parts{ store, insides, windows, all, repo = r, trees = true, depth = 1, continues = 0, count = trees, &into }
         }
     }
 
@@ -81,40 +100,64 @@ namespace zultree3 {
     // Deeper than this nothing is shown, as a file could have two repos under each other.
     const DEEPEST: u32 = 8
 
-    // A repo and, if it is unfolded, what is in it: what git tells of, in its order, then the opened
-    // ones that git no longer has.
-    fn add_repo_row { store: store::Store, insides: []Inside, windows: bool, repo: store::Repo, place: Place, mut into: list::List(Row, heap::Heap) } -> ! {
+    // Whether an opened one is a submodule. Of one that git doesn't tell of, or not yet, its place says so: in the repo's folder.
+    fn is_module { store: store::Store, insides: []Inside, windows: bool, repo: store::Repo } -> bool {
+        if let x = find_inside{ insides, windows, repo } { return x.submodule }
+        let over = store::find_repo{ store, repo = repo.under } ifnull { return false }
+        return is_in_folder{ path = repo.path, folder = over.path, windows }
+    }
+
+    // Whether the opened `part` is one of the `repo`'s worktrees, or, without `trees`, of its submodules. Only a repo that is in no
+    // other has worktrees.
+    fn is_part { store: store::Store, insides: []Inside, windows: bool, repo: store::Repo, part: store::Repo, trees: bool } -> bool {
+        if part.under != repo.id { return false }
+        return if repo.under != 0 { not trees } else { is_module{ store, insides, windows, repo = part } != trees }
+    }
+
+    fn count_parts { store: store::Store, insides: []Inside, windows: bool, repo: store::Repo, trees: bool } -> usize {
         let mut count: usize = 0
-        for x in insides { if x.under == repo.id { count = count + 1 } }
+        for x in insides { if x.under == repo.id and x.submodule != trees { count = count + 1 } }
         for i in 0..store::count_repos{ store } {
             let r = store::get_repo{ store, at = i }
-            if r.under == repo.id and find_inside{ insides, windows, repo = r } == null { count = count + 1 }
+            if is_part{ store, insides, windows, repo, part = r, trees } and find_inside{ insides, windows, repo = r } == null { count = count + 1 }
         }
-        let open = is_unfolded{ store, repo = repo.id }
+        return count
+    }
+
+    // A checkout and, if it is unfolded, the submodules in it.
+    fn add_repo_row { store: store::Store, insides: []Inside, windows: bool, all: bool, repo: store::Repo, place: Place, mut into: list::List(Row, heap::Heap) } -> ! {
+        let count = count_parts{ store, insides, windows, repo, trees = false }
+        let open = all or is_unfolded{ store, repo = repo.id }
         try list::push{ list = &into, item = Row::repo{ id = repo.id, fold = if count == 0 { Fold::none } else if open { Fold::open } else { Fold::folded }, place } }
         if not open or place.depth >= DEEPEST { return }
-        let mut at: usize = 0
         // The line of this level goes on past what is under the repo when the repo isn't the last.
         let through = if place.depth > 0 and not place.last { place.continues | (@as(u64, 1) << (place.depth - 1)) } else { place.continues }
+        try add_parts{ store, insides, windows, all, repo, trees = false, depth = place.depth + 1, continues = through, count, &into }
+    }
+
+    // The worktrees or the submodules of the repo, which are `count`: what git tells of, in its order, then the opened ones that git
+    // no longer has.
+    fn add_parts { store: store::Store, insides: []Inside, windows: bool, all: bool, repo: store::Repo, trees: bool, depth: u32, continues: u64, count: usize, mut into: list::List(Row, heap::Heap) } -> ! {
+        let mut at: usize = 0
         for x in insides {
-            if x.under != repo.id { continue }
+            if x.under != repo.id or x.submodule == trees { continue }
             at = at + 1
-            let below = Place{ depth = place.depth + 1, last = at == count, continues = through }
+            let place = Place{ depth, last = at == count, continues }
             if let id = store::find_repo_by_path{ store, path = x.path, windows } {
                 if let opened = store::find_repo{ store, repo = id } {
                     if opened.under == repo.id {
-                        try add_repo_row{ store, insides, windows, repo = opened, place = below, &into }
+                        try add_repo_row{ store, insides, windows, all, repo = opened, place, &into }
                         continue
                     }
                 }
             }
-            try list::push{ list = &into, item = Row::inside{ inside = x, place = below } }
+            try list::push{ list = &into, item = Row::inside{ inside = x, place } }
         }
         for i in 0..store::count_repos{ store } {
             let r = store::get_repo{ store, at = i }
-            if r.under != repo.id or find_inside{ insides, windows, repo = r } != null { continue }
+            if not is_part{ store, insides, windows, repo, part = r, trees } or find_inside{ insides, windows, repo = r } != null { continue }
             at = at + 1
-            try add_repo_row{ store, insides, windows, repo = r, place = Place{ depth = place.depth + 1, last = at == count, continues = through }, &into }
+            try add_repo_row{ store, insides, windows, all, repo = r, place = Place{ depth, last = at == count, continues }, &into }
         }
     }
 
@@ -158,12 +201,12 @@ namespace zultree3 {
             group{ id = group, folded } => {
                 return Landing{ move = Move::repo{ id, group, before = if folded { 0 } else { find_first{ store, group } } }, at = i, below = true, into = true }
             }
-            repo | inside => {}
+            heading | repo | inside => {}
         }
         // What is under a repo counts as the repo's lower half.
         let mut top = i
         while top > 0 and get_place{ row = rows[top] }.depth > 0 { top = top - 1 }
-        let repo{ id = over } = rows[top] else { return null }
+        let over = match rows[top] { heading{ id = own } | repo{ id = own } => own, else => { return null } }
         let group = (store::find_repo{ store, repo = over } ifnull { return null }).group
         if top == i and not lower { return Landing{ move = Move::repo{ id, group, before = over }, at = top, below = false, .. } }
         let mut end = top

@@ -33,7 +33,7 @@ frames 4
 click "fold files"
 frames 4
 shot {shot}-opened.png
-click "repos/#6"
+click "repos/#9"
 frames 4
 move 640 500
 wheel -40

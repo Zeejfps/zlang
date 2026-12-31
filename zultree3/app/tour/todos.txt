@@ -1,0 +1,163 @@
+# Rows of Repos: 0 the group, 1 it, a heading, 2 its own folder, 3 the worktree old, and the submodules.
+await "status branch" main
+wait 2
+# The keys go to its field first, and hide it from there.
+key digit_7 alt
+frames 4
+expect "new todo" focused
+expect "add todo" disabled
+shot {shot}-none.png
+key digit_7 alt
+frames 4
+key digit_7 alt
+frames 4
+expect "new todo" focused
+type "Water the plants"
+key enter
+frames 4
+expect "new todo" focused
+text "new todo" ""
+type "Ask the harbour master whether the lantern may stay lit through the night, and write down what he says"
+key enter
+frames 4
+type "Paint the door"
+frames 2
+expect "add todo" enabled
+shot {shot}-add.png
+click "add todo"
+frames 4
+expect "new todo" focused
+text "new todo" ""
+expect "add todo" disabled
+type "   "
+frames 2
+expect "add todo" disabled
+key enter
+frames 4
+shot {shot}-three.png
+text "new todo" ""
+text "todo 3" "Water the plants"
+# Done by its box, and taken back in the place it had.
+click "todo 3/done"
+frames 3
+text "done todos" "Done (1)"
+click "done todos"
+frames 3
+expect "done todos" open
+expect "todo 3" checked
+shot {shot}-done.png
+click "todo 3/done"
+frames 3
+expect "todo 3" unchecked
+# By the keys: to the next, moved, done, and the next has the keyboard then.
+click "todo 3"
+frames 2
+key down
+frames 2
+expect "todo 4" focused
+key up alt
+frames 2
+key up
+frames 2
+expect "todo 4" focused
+key down
+frames 2
+expect "todo 3" focused
+key space
+frames 3
+expect "todo 3" checked
+expect "todo 5" focused
+# The new one's field is clicked by where it is: all of it is the text's, which has no name.
+# Changed in its place: Escape keeps it as it was, Enter what was written, and so does a click elsewhere.
+key f2
+frames 3
+expect "todo 5/edit" focused
+text "todo 5/edit" "Paint the door"
+type " red"
+shot {shot}-edit.png
+key escape
+frames 3
+text "todo 5" "Paint the door"
+expect "todo 5" focused
+key enter
+frames 3
+type " green"
+key enter
+frames 3
+text "todo 5" "Paint the door green"
+click "todo 5"
+down 0 2
+up
+frames 3
+expect "todo 5/edit" focused
+type "!"
+frames 1
+move 400 85
+down
+up
+frames 2
+frames 4
+text "todo 5" "Paint the door green!"
+# Dragged over the one above it, which then is under it.
+drag "todo 5" 0 -70
+frames 3
+click "todo 5"
+frames 2
+key down
+frames 2
+expect "todo 4" focused
+# The menu.
+key menu
+frames 3
+shot {shot}-menu.png
+click "todo menu/todo up"
+frames 3
+click "todo 4"
+frames 2
+key down
+frames 2
+expect "todo 5" focused
+key delete
+frames 3
+expect "todo 4" focused
+# What isn't added yet stays with the list. A worktree has the repo's list, a submodule its own.
+move 400 85
+down
+up
+frames 2
+type "half a"
+frames 2
+click "repos/#3"
+frames 6
+text "status branch" old
+text "new todo" "half a"
+expect "todo 4"
+click "repos/#2/fold"
+frames 6
+click "repos/#3"
+frames 20
+text "new todo" ""
+type "x"
+shot {shot}-module.png
+move 400 85
+down
+up
+frames 2
+key a ctrl
+type "Of the submodule"
+key enter
+frames 3
+click "repos/#2"
+frames 6
+text "new todo" "half a"
+# What goes with the repo is said. It is left.
+click "repos/#2"
+frames 3
+key delete
+frames 4
+text "remove repo/status" "2 todos that aren't done go with it."
+shot {shot}-remove.png
+click "remove repo/cancel"
+frames 3
+click "clear done"
+frames 3

@@ -16,7 +16,7 @@ doesn't have goes in a menu, or is asked of the owner first.
 ├───────────────────────────────────────────────────────────────────┤
 │ Repos    │ Branches │ History | Changes | (opened)                 │
 │          │ | Files  │                                              │
-│          │          │                                              │
+│          │ | Todo   │                                              │
 │          │          │                                              │
 ├ status bar: repo, branch, operation, identity ─────────────────────┤
 ```
@@ -35,10 +35,12 @@ Each panel exists once, hides when closed, and comes back from the View menu or 
 
 | Tab | Shows |
 |---|---|
-| Repos | groups of repos; under a repo its worktrees and submodules; one mark a row: working, or an error; and at its end a terminal's icon while a shell runs in it, which a click goes to |
+| Repos | groups of repos; one with worktrees is a heading over all its checkouts, its own folder the first of them, each by its branch, with its folder beside it where that says something else; without, one row, its branch beside its name; submodules under the checkout they are in; one mark a row: working, or an error; and at its end a terminal's icon while a shell runs in it, or how its agent is, which a click goes to |
 | Branches | its toolbar: Fetch, Pull, Push, New branch; the branch you are on; Local, Remote and Stashes as trees, folders by `/`, ahead and behind counts |
 | History | the commit graph, refs, subject, author, hash, date; search; and beside it, or in a narrow or tall tab under it, the commit picked |
 | Files | its toolbar: find a file, show ignored and hidden files; the working tree as it is on disk, a folder at a time |
+| Agents | its toolbar: New agent, Show only agents that need you; Claude Code and Codex in the terminals, under the repo and the worktree each works in: how it is, its task, and what it does (AGENTS_PANEL.md) |
+| Todo | a field and a button that add one; what is to be done in the repo, checked off by its box, changed in its place and dragged to order; those that are done under a heading that folds, with Clear done |
 | Changes | its toolbar: Stash, Discard all; submodules that need something; the files' tree and beside it the files with their diffs; and the commit box, or in its place the operation in progress |
 
 ### The files of a change
@@ -119,6 +121,9 @@ in it shows with the next change elsewhere, or by Refresh.
 **Worktrees and submodules**: list, add, remove, prune, unlock; add, update, deinit; a submodule's
 changed commit in a diff.
 
+**Todos**: a list for each repo, which its worktrees share and a submodule has its own of; kept in the app's store, so nothing of it is
+in the repository. Alt+7 goes to the field for a new one.
+
 **Identity profiles**: named profiles (name, email, SSH key, GitHub account), matched by the remote's
 host and owner or pinned to a repo; the status bar shows the one in use. Several GitHub accounts are
 signed in at once, through Git Credential Manager, which keeps the tokens; a profile has a name alone.
@@ -129,13 +134,12 @@ Not part of this: editing files, language servers, and the updater. For want of 
 declarations in a file, as GitBench's tree and path bar do. A file in UTF-16 counts as binary, as it does in a diff.
 
 GitBench's AI and review features stay out for good: review and walkthroughs, marking files as viewed,
-generated commit messages, the assistant and agent chat, pairing.
+generated commit messages, the assistant and agent chat, pairing. The agents that run in the terminals are only listed.
 
 ## A base to extend
 
 This is a plain Git client that new panels are added to. A new panel is a tab, its own file and its
-commands; nothing else changes. The terminal is the likely next one, then perhaps better ways of
-working with agents.
+commands; nothing else changes. The terminal, the Agents panel and Todo came so.
 
 ## Rules
 
@@ -158,6 +162,7 @@ working with agents.
 zultree3/
   store/      repos, groups, profiles and settings on disk, and what zultree3 calls its own there; no UI
   work/       runs git's work on tasks, holds what is known of each repo, watches for changes; no UI
+  agents/     what Claude Code and Codex leave on disk of their sessions, watched and read; no UI
   app/        the desktop app
   demo/       makes the demonstration repositories
 ```
@@ -174,7 +179,7 @@ trash/        moving a file to the system's trash
 
 They name nothing of zultree3, which gives them its names: `store::GIT_NAMES` for git, `term::Options` for a terminal.
 
-`work/` is the only one that starts tasks. `app/` never calls `git/` itself: it asks `work/` and
+`work/` starts all tasks of git's, and `agents/` those that watch the agents' folders. `app/` never calls `git/` itself: it asks `work/` and
 draws what `work/` holds.
 
 Changes outside `zultree3/`:
@@ -214,6 +219,7 @@ Each step ends with its tests passing and one local commit on the branch `zultre
 - [x] Changes and History, each whole in its own tab, made of one view of the files of a change; the Commit and Diff
       panels are gone.
 - [x] The Files tab, and files in tabs of their own.
+- [x] The Agents panel (AGENTS_PANEL.md).
 - [ ] 12. Shortcuts dialog, and a pass over the whole app on real repos: looks, speed, keyboard.
 - [ ] 13. Linux: the tests and the window. Then the Mac: how to build and run it there, for the owner to
       try, and what that finds.

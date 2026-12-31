@@ -41,18 +41,47 @@ namespace term {
             let piece = bytes[at..@min(at + PIECE, bytes.len)]
             at = at + piece.len
             enter_last{ s }
+            // An answer about the program's state is wanted soon, so it goes before what the emulator says to the same bytes.
+            let heard = hear{ reports = &s.reports, bytes = piece }
+            if heard.asked { answer_status{ s } }
+            let restated = heard.changed and tell_status{ s }
             vt::write{ terminal = s.emulator, bytes = piece }
             let held = note_hold{ &clock, s, piece }
             let told = collect{ s, typed = false }
             mutex::unlock{ mutex = &s.screen }
-            if held or told.ring {
+            if held or told.ring or heard.asked {
                 mutex::lock{ mutex = &s.lock }
                 ring{ s }
                 mutex::unlock{ mutex = &s.lock }
             }
-            if told.wake { wake{ door = s.door } }
+            if told.wake or restated { wake{ door = s.door } }
         }
         tell_frame{ s }
+    }
+
+    fn answer_status { s: *mut Inside } {
+        mutex::lock{ mutex = &s.lock }
+        defer mutex::unlock{ mutex = &s.lock }
+        if s.out_open and s.out.len <= EXTRA_MOST { write_answer{ into = &s.out, conpty = s.conpty } }
+    }
+
+    // Puts what there is to show of the reports into the news. Whether the window is to be woken. Under `screen`.
+    fn tell_status { s: *mut Inside } -> bool {
+        mutex::lock{ mutex = &s.lock }
+        defer mutex::unlock{ mutex = &s.lock }
+        let n = &s.news
+        let mut texts: [3][]u8 = ["", "", ""]
+        n.status = Activity::none
+        n.blocked = Blocked::other
+        if let r = find_urgent{ reports = s.reports } {
+            n.status = r.state
+            n.blocked = r.blocked
+            texts = [find_app{ reports = s.reports, record = r }, view{ text = r.title }, view{ text = r.message }]
+        }
+        set_text{ text = &n.app, bytes = texts[0] }
+        set_text{ text = &n.task, bytes = texts[1] }
+        set_text{ text = &n.message, bytes = texts[2] }
+        return tell_news{ s }
     }
 
     // Keeps held_since, and says whether an update began that the keeper is to end if the program doesn't. One that was

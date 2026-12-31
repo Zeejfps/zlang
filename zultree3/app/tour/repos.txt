@@ -1,4 +1,5 @@
-# The Repos tab: rows are 0 [Work] 1 harbor 2 lantern 3 orchard 4 quarry 5 [Maps] 6 atlas 7 [Ungrouped] 8 blank 9 gone.
+# The Repos tab: rows are 0 [Work] 1 harbor 2 lantern 3 orchard 4 quarry, a heading with 5 main 6 docs 7 fix/drill, 8 [Maps] 9 atlas
+# 10 [Ungrouped] 11 blank 12 gone. With quarry folded 5 is [Maps].
 frames 4
 text "status repo" harbor
 text "status branch" main
@@ -7,11 +8,15 @@ text "repos/#1/name" harbor
 click "repos/#4/fold"
 frames 3
 text "status repo" harbor
-value "repos/#4/fold" 1
-text "repos/#6/name" quarry-docs
+value "repos/#4/fold" 0
+text "repos/#6/name" atlas
 click "repos/#4/fold"
 frames 3
-value "repos/#4/fold" 0
+value "repos/#4/fold" 1
+text "repos/#5/name" main
+text "repos/#6/name" docs
+text "repos/#7/name" "fix/drill"
+shot {shot}-trees.png
 click "repos/#0/fold"
 frames 3
 value "repos/#0/fold" 0
@@ -22,10 +27,10 @@ text "repos/#1/name" harbor
 click "repos/#3"
 frames 3
 text "status repo" orchard
-click "repos/#4"
+click "repos/#5"
 frames 3
 text "status repo" quarry
-# Unfolded by the keys: 5 pebble 6 quarry-docs 7 quarry-fix. One is opened with Enter.
+# Its submodule, unfolded by the keys: 6 pebble 7 docs 8 fix/drill. One is opened with Enter.
 key right
 frames 2
 key down
@@ -36,11 +41,13 @@ key enter
 frames 3
 text "status repo" quarry-docs
 text "status branch" docs
-text "repos/#6/name" quarry-docs
+text "repos/#7/name" docs
+# To the heading, which then folds.
 key left
 frames 1
 key left
 frames 2
+shot {shot}-folded.png
 text "repos/#6/name" atlas
 # Renamed in place, and left as it was.
 key f2
@@ -118,7 +125,7 @@ expect "file.new"
 key escape
 frames 2
 # A new group, from the menu of the room below the rows, its name typed at once.
-move 80 700
+move 80 400
 frames 1
 down 1
 up 1
@@ -131,7 +138,7 @@ frames 1
 key enter
 frames 3
 # Every group folded, and unfolded.
-move 80 700
+move 80 400
 frames 1
 down 1
 up 1

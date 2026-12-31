@@ -5,11 +5,11 @@ type "say=say=a\nsay=b\ndone\x2e\n"
 key enter
 await "terminal 1" "done."
 hold
-move 493 92
+move 543 92
 frames 1
 down
 frames 1
-move 543 108
+move 593 108
 frames 2
 up
 frames 2

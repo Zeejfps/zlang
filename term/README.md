@@ -57,6 +57,7 @@ What else a shell gets and doesn't get is at the top of `session/core/shell.ctx`
   its start, frees it, once the window has closed it and its other tasks have ended.
 - The tasks wake the window through one task, which has a copy of `wake`.
 - A frame is taken only when something changed; an idle terminal draws nothing.
+- What a program says of its own state (OSC 7501, which Claude Code and Codex send) is told as `status` (`session/core/status.ctx`).
 - What a program draws between "begin" and "end" of an update is shown whole, or after 150 ms.
 
 ## Tests

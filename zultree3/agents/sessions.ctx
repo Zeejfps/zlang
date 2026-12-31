@@ -1,0 +1,149 @@
+// The running Claude Code sessions, and the names of Codex's.
+
+use std::{Fs, arena, fs, heap, json, list, sync, watch}
+
+namespace agents {
+    #json_gen::codec
+    struct SessionFile { pid: u32, sessionId: []u8, kind: []u8 = "", name: []u8 = "", nameSource: []u8 = "", status: []u8 = "", waitingFor: []u8 = "" }
+
+    #json_gen::codec
+    struct NameLine { id: []u8, thread_name: []u8 }
+
+    fn watch_sessions { mut fs: Fs, board: sync::Guarded(Board), heap: Shared, wake: &thread fn{}, dir: []u8 } -> ! {
+        let heap = sync::take{ owned = heap }
+        let mut path = join{ heap, parts = [dir, "/sessions"] }
+        defer list::free{ list = &path }
+        // The first session makes the folder.
+        if not is_folder{ &fs, path = view{ text = path } } {
+            let above = try watch::open{ &fs, path = dir, options = watch::Options{ .. } }
+            defer watch::close{ &fs, watch = above }
+            while not is_folder{ &fs, path = view{ text = path } } { _ = try watch::read{ &fs, watch = above } }
+        }
+        let opened = try watch::open{ &fs, path = view{ text = path }, options = watch::Options{ .. } }
+        defer watch::close{ &fs, watch = opened }
+        while true {
+            if read_sessions{ &fs, board, heap, dir = view{ text = path } } { wake{} }
+            _ = try watch::read{ &fs, watch = opened }
+        }
+    }
+
+    // All of them anew: there are as many as run. Whether they are others than before.
+    fn read_sessions { mut fs: Fs, board: sync::Guarded(Board), heap: *mut heap::Heap, dir: []u8 } -> bool {
+        let mut fresh = make_known{ heap }
+        let mut h = heap.*
+        let names = fs::list{ &fs, heap = &h, realloc = heap::alloc, path = dir } iferr { return false }
+        for name in names {
+            if name.len < 6 or name[name.len - 5..] != ".json" { continue }
+            let mut path = join{ heap, parts = [dir, "/", name] }
+            defer list::free{ list = &path }
+            let text = fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = view{ text = path } } iferr { continue }
+            // One that is being written is read when that is done.
+            if let s = read_session{ heap, text } { list::push{ list = &fresh.sessions, item = s } iferr { free_session{ session = s } } }
+            free_bytes{ heap, bytes = text }
+        }
+        fs::list_free{ heap = &h, realloc = heap::alloc, names }
+        let changed = sync::with{ guarded = board, run = put_sessions{ fresh = &fresh, _ } }
+        free_known{ known = &fresh }
+        return changed
+    }
+
+    fn free_bytes { heap: *mut heap::Heap, bytes: []mut u8 } { if bytes.len > 0 { _ = heap::alloc{ heap, mem = bytes, new = 0, align = 1 } } }
+
+    // Null for what is no session, and for one without a window.
+    fn read_session { heap: *mut heap::Heap, text: []u8 } -> ?Session {
+        let pages = std::alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = 4 * text.len + 65536 } iferr { return null }
+        defer free_bytes{ heap, bytes = pages }
+        let mut scratch = arena::new{ buf = pages }
+        let mut reader = json::Reader{ input = text, .. }
+        let f = read_session_file{ &reader, heap = &scratch, realloc = arena::alloc } iferr { return null }
+        if f.kind != "interactive" or not is_id{ text = f.sessionId } { return null }
+        let state = if f.status == "idle" { State::idle } else if f.status == "busy" { State::busy } else if f.status == "waiting" { State::waiting } else { State::unknown }
+        return Session{ id = make_text{ heap, bytes = f.sessionId }, process = f.pid, name = make_text{ heap, bytes = f.name }, named = f.name.len > 0 and f.nameSource != "derived", state, wants = make_text{ heap, bytes = if state == State::waiting { f.waitingFor } else { "" } } }
+    }
+
+    fn put_sessions { mut value: Board, mut fresh: Known } -> bool {
+        let old = list::items{ list = value.known.sessions }
+        let new = list::items{ list = fresh.sessions }
+        let mut same = old.len == new.len
+        for s at i in new { if same { same = is_same_session{ a = s, b = old[i] } } }
+        if same { return false }
+        let was = value.known.sessions
+        value.known.sessions = fresh.sessions
+        fresh.sessions = was
+        value.count = value.count + 1
+        return true
+    }
+
+    fn is_same_session { a: Session, b: Session } -> bool {
+        return a.process == b.process and a.state == b.state and a.named == b.named and view{ text = a.id } == view{ text = b.id } and view{ text = a.name } == view{ text = b.name } and view{ text = a.wants } == view{ text = b.wants }
+    }
+
+    // ---- Codex's names
+
+    const NAMES_FILE: []u8 = "session_index.jsonl"
+    // The end of the file that is read: the newest some thousand names.
+    const NAMES_MOST: u64 = 1048576
+
+    fn watch_names { mut fs: Fs, board: sync::Guarded(Board), heap: Shared, wake: &thread fn{}, dir: []u8 } -> ! {
+        let heap = sync::take{ owned = heap }
+        let opened = try watch::open{ &fs, path = dir, options = watch::Options{ .. } }
+        defer watch::close{ &fs, watch = opened }
+        let mut path = join{ heap, parts = [dir, "/", NAMES_FILE] }
+        defer list::free{ list = &path }
+        let mut told = true
+        while true {
+            if told { if read_names{ &fs, board, heap, path = view{ text = path } } { wake{} } }
+            told = false
+            // Its databases are in the folder too, and are written all the time.
+            for change in try watch::read{ &fs, watch = opened } {
+                match change {
+                    made{ path } | changed{ path } | removed{ path } | renamed{ path } => { if path == NAMES_FILE { told = true } }
+                    lost => { told = true }
+                }
+            }
+        }
+    }
+
+    fn read_names { mut fs: Fs, board: sync::Guarded(Board), heap: *mut heap::Heap, path: []u8 } -> bool {
+        let size = fs::size{ &fs, path } iferr { return false }
+        let mut h = heap.*
+        let buf = std::alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, @min(size, NAMES_MOST)) } iferr { return false }
+        defer free_bytes{ heap, bytes = buf }
+        let n = read_part{ &fs, path, from = size - @as(u64, buf.len), into = buf } iferr { return false }
+        let mut fresh = make_known{ heap }
+        read_name_lines{ heap, text = buf[..n], into = &fresh }
+        sync::with{ guarded = board, run = put_names{ fresh = &fresh, _ } }
+        free_known{ known = &fresh }
+        return true
+    }
+
+    fn put_names { mut value: Board, mut fresh: Known } {
+        let was = value.known.named
+        value.known.named = fresh.named
+        fresh.named = was
+        value.count = value.count + 1
+    }
+
+    fn read_part { mut fs: Fs, path: []u8, from: u64, into: []mut u8 } -> !usize {
+        let file = try fs::open{ &fs, path, mode = fs::Mode::read }
+        defer fs::close{ &fs, file } iferr {}
+        return try fs::read_at{ &fs, file, offset = from, into }
+    }
+
+    // A line that can't be read, as the first of a file's end may be, is left out.
+    fn read_name_lines { heap: *mut heap::Heap, text: []u8, mut into: Known } {
+        let pages = std::alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = 65536 } iferr { return }
+        defer free_bytes{ heap, bytes = pages }
+        let mut at: usize = 0
+        while at < text.len {
+            let mut end = at
+            while end < text.len and text[end] != '\n' { end = end + 1 }
+            let line = text[at..end]
+            at = end + 1
+            let mut scratch = arena::new{ buf = pages }
+            let mut reader = json::Reader{ input = line, .. }
+            let n = read_name_line{ &reader, heap = &scratch, realloc = arena::alloc } iferr { continue }
+            if is_id{ text = n.id } and n.thread_name.len > 0 { add_named{ known = &into, heap, id = n.id, name = n.thread_name } }
+        }
+    }
+}

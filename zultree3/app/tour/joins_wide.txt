@@ -2,6 +2,7 @@
 frames 5
 key digit_1 alt
 key digit_2 alt
+key digit_6 alt
 key digit_4 alt
 frames 5
 click "tree files/#1"

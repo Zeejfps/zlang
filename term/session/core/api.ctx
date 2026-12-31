@@ -149,7 +149,9 @@ namespace term {
     // get_folder give is another. `clipboard`: what the program puts on the clipboard, and `copied`: what the user does;
     // both are for the app to put there. After `exited` the screen is as it was left: it scrolls, selects and
     // copies as before.
+    // `status` says the same of get_status.
     struct News {
+        status: bool = false,
         state: bool = false, title: bool = false, folder: bool = false, bell: bool = false,
         clipboard: ?[]u8 = null, copied: ?[]u8 = null, ask: ?Ask = null, found: ?Found = null,
     }
@@ -160,6 +162,18 @@ namespace term {
     fn get_title { session: Session } -> []u8     // what the program calls itself, "" for nothing
     fn get_name { session: Session } -> []u8      // the program's file, without folder and ending; "" until it runs
     fn get_folder { session: Session } -> vt::Folder
+
+    // What the program says of itself, if it does (status.ctx): Claude Code and Codex do. `none`: it said nothing, or took it back.
+    // `done`: it finished what it was asked; `failed`: it couldn't. Of several tasks it is the most urgent one's.
+    enum Activity: u8 { none, idle, working, blocked, done, failed }
+    enum Blocked: u8 { other, permission, question, sign_in }           // what a blocked one waits for the user for
+    // `app`: the program's name for itself, `claude-code`; `task`: the task's; `message`: what it does or waits for. Each "" where it
+    // isn't told.
+    struct Status { activity: Activity = Activity::none, blocked: Blocked = Blocked::other, app: []u8 = "", task: []u8 = "", message: []u8 = "" }
+    fn get_status { session: Session } -> Status
+
+    // Whether the process `id` runs in it: its program, or what that started on the same terminal. It takes a lock, held only for that.
+    fn has_process { mut proc: Proc, session: Session, id: u32 } -> bool
 
     // ---- for a dialog about a paste, as GitBench has it
 

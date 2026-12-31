@@ -144,16 +144,17 @@ namespace zultree3_tests {
         zultree3::free_tabs{ &tabs }
     }
 
-    // One from before there was a Files panel has it behind Branches, or closed as that is.
+    // One from before there was a Files panel, or Todo, has it behind Branches, or closed as that is.
     #test
-    fn an_old_layout_gets_the_files_panel { mut t: Test, mut mem: Mem } -> ! {
+    fn an_old_layout_gets_the_new_panels { mut t: Test, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let mut tabs = try read_old{ heap = &h, &mem, &t, text = OLD_CLOSED }
         @expect(&t, get_group{ tabs, tab = zultree3::TAB_FILES } == get_group{ tabs, tab = zultree3::TAB_BRANCHES } and zultree3::is_in_front{ tabs, tab = zultree3::TAB_BRANCHES })
+        @expect(&t, get_group{ tabs, tab = zultree3::TAB_TODOS } == get_group{ tabs, tab = zultree3::TAB_BRANCHES })
         let mut layout = tabs.layout
         _ = ui::close_dock_tab{ &layout, tab = zultree3::TAB_FILES }
         _ = ui::hide_dock_tab{ &layout, tab = zultree3::TAB_BRANCHES }
-        @expect(&t, zultree3::put_files_behind{ &layout })
+        @expect(&t, zultree3::put_behind{ &layout, tab = zultree3::TAB_FILES })
         tabs.layout = layout
         @expect(&t, not zultree3::has_panel{ tabs, tab = zultree3::TAB_FILES } and is_sound{ tabs })
         zultree3::show_panel{ &tabs, tab = zultree3::TAB_FILES }
@@ -186,16 +187,17 @@ namespace zultree3_tests {
         @expect(&t, ui::is_same_dock_shape{ a = plain.layout, b = zultree3::make_default_layout{} })
     }
 
-    // ---- layouts written by the app when it had a panel for the commit picked (5) and one for a file's diff (6)
+    // ---- layouts written by the app when it had a panel for the commit picked (5) and one for a file's diff (6), with Repos as
+    // wide as it is now
 
-    const OLD_DEFAULT: []u8 = "{\"version\":1,\"layout\":{\"version\":3,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":210.0,\"node\":{\"tabs\":[1],\"shown\":1,\"keep_when_empty\":false}},{\"keep\":258.0,\"node\":{\"tabs\":[2],\"shown\":2,\"keep_when_empty\":false}},{\"share\":1.0,\"node\":{\"tabs\":[3,4],\"shown\":3,\"keep_when_empty\":false}},{\"keep\":430.0,\"node\":{\"axis\":\"column\",\"parts\":[{\"share\":0.5,\"node\":{\"tabs\":[5],\"shown\":5,\"keep_when_empty\":false}},{\"share\":0.5,\"node\":{\"tabs\":[6],\"shown\":6,\"keep_when_empty\":false}}]}}]}],\"places\":[null],\"last\":[]},\"opened\":[]}"
+    const OLD_DEFAULT: []u8 = "{\"version\":1,\"layout\":{\"version\":3,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":260.0,\"node\":{\"tabs\":[1],\"shown\":1,\"keep_when_empty\":false}},{\"keep\":258.0,\"node\":{\"tabs\":[2],\"shown\":2,\"keep_when_empty\":false}},{\"share\":1.0,\"node\":{\"tabs\":[3,4],\"shown\":3,\"keep_when_empty\":false}},{\"keep\":430.0,\"node\":{\"axis\":\"column\",\"parts\":[{\"share\":0.5,\"node\":{\"tabs\":[5],\"shown\":5,\"keep_when_empty\":false}},{\"share\":0.5,\"node\":{\"tabs\":[6],\"shown\":6,\"keep_when_empty\":false}}]}}]}],\"places\":[null],\"last\":[]},\"opened\":[]}"
     // With a commit (256) and a file's diff (257) in tabs of their own beside Diff.
-    const OLD_OPENED: []u8 = "{\"version\":1,\"layout\":{\"version\":3,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":210.0,\"node\":{\"tabs\":[1],\"shown\":1,\"keep_when_empty\":false}},{\"keep\":258.0,\"node\":{\"tabs\":[2],\"shown\":2,\"keep_when_empty\":false}},{\"share\":1.0,\"node\":{\"tabs\":[3,4],\"shown\":3,\"keep_when_empty\":false}},{\"keep\":430.0,\"node\":{\"axis\":\"column\",\"parts\":[{\"share\":0.5,\"node\":{\"tabs\":[5],\"shown\":5,\"keep_when_empty\":false}},{\"share\":0.5,\"node\":{\"tabs\":[6,256,257],\"shown\":257,\"keep_when_empty\":false}}]}}]}],\"places\":[null],\"last\":[]},\"opened\":[{\"tab\":256,\"repo\":3,\"source\":\"commit\",\"old\":\"0707070707070707070707070707070707070707\",\"new\":\"\",\"path\":\"\"},{\"tab\":257,\"repo\":3,\"source\":\"staged\",\"old\":\"\",\"new\":\"\",\"path\":\"src/a.ctx\"}]}"
+    const OLD_OPENED: []u8 = "{\"version\":1,\"layout\":{\"version\":3,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":260.0,\"node\":{\"tabs\":[1],\"shown\":1,\"keep_when_empty\":false}},{\"keep\":258.0,\"node\":{\"tabs\":[2],\"shown\":2,\"keep_when_empty\":false}},{\"share\":1.0,\"node\":{\"tabs\":[3,4],\"shown\":3,\"keep_when_empty\":false}},{\"keep\":430.0,\"node\":{\"axis\":\"column\",\"parts\":[{\"share\":0.5,\"node\":{\"tabs\":[5],\"shown\":5,\"keep_when_empty\":false}},{\"share\":0.5,\"node\":{\"tabs\":[6,256,257],\"shown\":257,\"keep_when_empty\":false}}]}}]}],\"places\":[null],\"last\":[]},\"opened\":[{\"tab\":256,\"repo\":3,\"source\":\"commit\",\"old\":\"0707070707070707070707070707070707070707\",\"new\":\"\",\"path\":\"\"},{\"tab\":257,\"repo\":3,\"source\":\"staged\",\"old\":\"\",\"new\":\"\",\"path\":\"src/a.ctx\"}]}"
     // Commit and Diff in a window of their own, with a file's diff.
-    const OLD_FLOATING: []u8 = "{\"version\":1,\"layout\":{\"version\":3,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":210.0,\"node\":{\"tabs\":[1],\"shown\":1,\"keep_when_empty\":false}},{\"keep\":258.0,\"node\":{\"tabs\":[2],\"shown\":2,\"keep_when_empty\":false}},{\"share\":1.0,\"node\":{\"tabs\":[3,4],\"shown\":3,\"keep_when_empty\":false}}]},{\"axis\":\"column\",\"parts\":[{\"share\":0.5,\"node\":{\"tabs\":[5,256],\"shown\":256,\"keep_when_empty\":false}},{\"share\":0.5,\"node\":{\"tabs\":[6],\"shown\":6,\"keep_when_empty\":false}}]}],\"places\":[null,{\"monitor\":\"\",\"x\":40.0,\"y\":50.0,\"width\":500.0,\"height\":400.0}],\"last\":[{\"tab\":5,\"edge\":\"right\",\"size\":430.0},{\"tab\":256,\"edge\":\"right\",\"size\":430.0},{\"tab\":6,\"edge\":\"right\",\"size\":430.0}]},\"opened\":[{\"tab\":256,\"repo\":3,\"source\":\"unstaged\",\"old\":\"\",\"new\":\"\",\"path\":\"b\"}]}"
+    const OLD_FLOATING: []u8 = "{\"version\":1,\"layout\":{\"version\":3,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":260.0,\"node\":{\"tabs\":[1],\"shown\":1,\"keep_when_empty\":false}},{\"keep\":258.0,\"node\":{\"tabs\":[2],\"shown\":2,\"keep_when_empty\":false}},{\"share\":1.0,\"node\":{\"tabs\":[3,4],\"shown\":3,\"keep_when_empty\":false}}]},{\"axis\":\"column\",\"parts\":[{\"share\":0.5,\"node\":{\"tabs\":[5,256],\"shown\":256,\"keep_when_empty\":false}},{\"share\":0.5,\"node\":{\"tabs\":[6],\"shown\":6,\"keep_when_empty\":false}}]}],\"places\":[null,{\"monitor\":\"\",\"x\":40.0,\"y\":50.0,\"width\":500.0,\"height\":400.0}],\"last\":[{\"tab\":5,\"edge\":\"right\",\"size\":430.0},{\"tab\":256,\"edge\":\"right\",\"size\":430.0},{\"tab\":6,\"edge\":\"right\",\"size\":430.0}]},\"opened\":[{\"tab\":256,\"repo\":3,\"source\":\"unstaged\",\"old\":\"\",\"new\":\"\",\"path\":\"b\"}]}"
     // Diff in front between History and Changes, Commit in front of Branches in a window, and Repos closed.
-    const OLD_MIXED: []u8 = "{\"version\":1,\"layout\":{\"version\":3,\"roots\":[{\"tabs\":[3,6,4],\"shown\":6,\"keep_when_empty\":false},{\"tabs\":[5,2],\"shown\":5,\"keep_when_empty\":false}],\"places\":[null,{\"monitor\":\"\",\"x\":40.0,\"y\":50.0,\"width\":500.0,\"height\":400.0}],\"last\":[{\"tab\":1,\"hidden\":true,\"own\":{\"keep\":210.0},\"edge\":\"left\",\"size\":210.0},{\"tab\":5,\"edge\":\"right\",\"size\":430.0},{\"tab\":2,\"edge\":\"left\",\"size\":210.0}]},\"opened\":[]}"
-    const OLD_CLOSED: []u8 = "{\"version\":1,\"layout\":{\"version\":3,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":210.0,\"node\":{\"tabs\":[1],\"shown\":1,\"keep_when_empty\":false}},{\"keep\":258.0,\"node\":{\"tabs\":[2],\"shown\":2,\"keep_when_empty\":false}},{\"share\":1.0,\"node\":{\"tabs\":[3,4],\"shown\":3,\"keep_when_empty\":false}}]}],\"places\":[null],\"last\":[{\"tab\":5,\"hidden\":true,\"own\":{\"share\":0.5},\"near\":{\"share\":0.5},\"edge\":\"right\",\"size\":430.0},{\"tab\":6,\"hidden\":true,\"own\":{\"keep\":430.0},\"edge\":\"right\",\"size\":430.0}]},\"opened\":[]}"
+    const OLD_MIXED: []u8 = "{\"version\":1,\"layout\":{\"version\":3,\"roots\":[{\"tabs\":[3,6,4],\"shown\":6,\"keep_when_empty\":false},{\"tabs\":[5,2],\"shown\":5,\"keep_when_empty\":false}],\"places\":[null,{\"monitor\":\"\",\"x\":40.0,\"y\":50.0,\"width\":500.0,\"height\":400.0}],\"last\":[{\"tab\":1,\"hidden\":true,\"own\":{\"keep\":260.0},\"edge\":\"left\",\"size\":260.0},{\"tab\":5,\"edge\":\"right\",\"size\":430.0},{\"tab\":2,\"edge\":\"left\",\"size\":260.0}]},\"opened\":[]}"
+    const OLD_CLOSED: []u8 = "{\"version\":1,\"layout\":{\"version\":3,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":260.0,\"node\":{\"tabs\":[1],\"shown\":1,\"keep_when_empty\":false}},{\"keep\":258.0,\"node\":{\"tabs\":[2],\"shown\":2,\"keep_when_empty\":false}},{\"share\":1.0,\"node\":{\"tabs\":[3,4],\"shown\":3,\"keep_when_empty\":false}}]}],\"places\":[null],\"last\":[{\"tab\":5,\"hidden\":true,\"own\":{\"share\":0.5},\"near\":{\"share\":0.5},\"edge\":\"right\",\"size\":430.0},{\"tab\":6,\"hidden\":true,\"own\":{\"keep\":430.0},\"edge\":\"right\",\"size\":430.0}]},\"opened\":[]}"
 
     fn read_old { heap: *mut heap::Heap, mut mem: Mem, mut t: Test, text: []u8 } -> !zultree3::Tabs {
         let pages = mem::pages{ &mem, size = 1 << 22 } ifnull { return std::alloc::out_of_memory }
@@ -206,7 +208,7 @@ namespace zultree3_tests {
         // Nor are they in what is written next, as tabs or as places kept for them.
         let mut writer = json::new_writer{ realloc = heap::alloc, heap }
         try zultree3::write_tabs{ tabs, &writer }
-        for part in ["\"tab\":5,", "\"tab\":6,", "5,", ",6"] { @expect(&t, git::find_text{ text = json::view{ writer }, part } == null) }
+        for part in ["\"tab\":5,", "\"tab\":6,", "[5,", "[5]", ",5,", ",5]", "[6,", "[6]", ",6,", ",6]"] { @expect(&t, git::find_text{ text = json::view{ writer }, part } == null) }
         return tabs
     }
 

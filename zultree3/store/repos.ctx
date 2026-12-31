@@ -160,6 +160,7 @@ namespace store {
             free_text{ heap = store.heap, text = held.block }
             drop_at(HeldNote){ list = &store.notes, at = i }
         }
+        drop_todos_of{ &store, repo }
         if store.active == repo { store.active = 0 }
         store.dirty = true
     }

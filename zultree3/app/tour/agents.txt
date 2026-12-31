@@ -1,0 +1,187 @@
+# An agent is a program in a terminal that says how it is; this one is the fake shell, told what to say.
+frames 4
+key t ctrl shift
+await "terminal 1" "fake>"
+# Codex, with its task in its title.
+type "say=\e]0;Fix the tides | harbor\a\e]7501;state=working:app=codex:msg=RWRpdGluZyB0aWRlcy50eHQ=\a"
+key enter
+await "agent 256" "Working: Fix the tides, Editing tides.txt"
+frames 2
+expect "agent 256" selected
+shot {shot}-working.png
+# It finishes while another tab is in front, which the user is told of until it was looked at.
+type "sleep=2500"
+key enter
+type "say=\e]7501;state=done:app=codex:msg=VGlkZXMgYXJlIGZpeGVk\a"
+key enter
+key t ctrl shift
+await "terminal 2" "fake>"
+type "say=\e]0;Claude Code\a\e]7501;state=blocked:app=claude-code:kind=permission:msg=UnVuIHRlc3RzPw==\a"
+key enter
+await "agent 257" "Needs you: Claude Code, Run tests?"
+await "agent 256" "Finished: Fix the tides, Tides are fixed"
+frames 3
+text "status agents" "1 agent needs you"
+# In another repo a third, which goes under its own heading.
+click "repos/#2"
+frames 4
+key t ctrl shift
+await "terminal 3" "fake>"
+type "say=\e]7501;state=idle:app=claude-code\a"
+key enter
+await "agent 258" "Idle: Claude Code, Waiting for a prompt"
+frames 3
+shot {shot}.png
+# Only those that need the user.
+click "status agents"
+frames 4
+expect "agent 257"
+shot {shot}-only.png
+click "only needing"
+frames 4
+# A click goes to the terminal, and to its repo, and then it is no longer news.
+text "status repo" lantern
+click "agent 256"
+frames 6
+expect "terminal 1" focused
+text "status repo" harbor
+await "agent 256" "Idle: Fix the tides"
+# By the keys.
+click "agent 257"
+frames 4
+expect "terminal 2" focused
+# It no longer waits, and what takes its report back is no agent.
+type "say=\e]7501;state=clear\a"
+key enter
+frames 10
+click "agent 256"
+frames 6
+expect "terminal 1" focused
+# The row's menu.
+move 100 590
+frames 2
+down 1
+frames 1
+up 1
+frames 3
+shot {shot}-menu.png
+expect "agent menu/agent go" enabled
+click "agent menu/agent changes"
+frames 4
+text "status repo" harbor
+expect "staged"
+# A new one is typed into a shell of its own. Its keys work in a terminal too.
+click "agent 256"
+frames 4
+expect "terminal 1" focused
+key n ctrl shift
+frames 4
+# The active repo is picked, and the keys are the list's.
+value "agent program" 0
+expect "agent repos/#0/name" selected
+shot {shot}-new.png
+click "agent program"
+frames 3
+shot {shot}-program.png
+key down
+key enter
+frames 3
+value "agent program" 1
+click "agent repos/#0"
+frames 3
+key down
+frames 3
+expect "agent repos/#1/name" selected
+text "agent repos/#1/name" lantern
+key enter
+frames 4
+await "terminal 4" "codex"
+text "status repo" harbor
+# What was started last is what is offered next.
+click "new agent"
+frames 4
+value "agent program" 1
+click "start agent/cancel"
+frames 3
+# One in a worktree that wasn't opened: a click on it opens that.
+click "new agent"
+frames 4
+# 3 is the heading of quarry, 4 its own folder: a click on a heading picks nothing.
+click "agent repos/#3"
+frames 3
+expect "agent repos/#0/name" selected
+click "agent repos/#5"
+frames 3
+text "agent repos/#5/name" docs
+shot {shot}-trees.png
+click "start agent/go"
+frames 4
+await "terminal 5" "codex"
+type "say=\e]7501;state=idle:app=codex\a"
+key enter
+await "agent 260" "Idle: Codex"
+click "agent 256"
+frames 6
+text "status repo" harbor
+click "agent 260"
+frames 6
+expect "terminal 5" focused
+text "status repo" quarry-docs
+# The heading of a repo has a button while the pointer is on it, here harbor's: the program that is picked starts there at once.
+move 80 531
+frames 2
+expect "new here"
+shot {shot}-heading.png
+click "new here"
+frames 3
+shot {shot}-here.png
+click "codex"
+frames 4
+await "terminal 6" "codex"
+text "status repo" quarry-docs
+# So does that of its folder.
+move 80 557
+frames 2
+click "new here"
+frames 3
+click "claude"
+frames 4
+await "terminal 7" "claude"
+# The heading's menu.
+move 80 531
+frames 2
+down 1
+frames 1
+up 1
+frames 3
+shot {shot}-heading-menu.png
+expect "agent menu/agent new here" enabled
+click "agent menu/heading terminal"
+frames 4
+await "terminal 8" "fake>"
+move 80 557
+frames 2
+down 1
+frames 1
+up 1
+frames 3
+click "agent menu/heading changes"
+frames 4
+text "status repo" harbor
+expect "staged"
+# In Repos the menu of a repo with worktrees starts one in its own folder.
+move 100 201
+frames 2
+down 1
+frames 1
+up 1
+frames 3
+click "repo menu/agent new here"
+frames 3
+shot {shot}-repo-menu.png
+click "codex"
+frames 4
+await "terminal 9" "codex"
+click "agent 260"
+frames 6
+text "status repo" quarry-docs

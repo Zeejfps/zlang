@@ -18,7 +18,7 @@ use build::Build
 #build::sources{ dir = "../../trash/build" }
 fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     let exe = build::exe{ &b, name = "zultree3", root = "." }
-    for dir in ["../../git/core", "../store", "../work", "../../json_gen/codec", "../../ui/core", "../../l10n/runtime", "../../ui/widgets", "../../ui/picture", "../../image/core", "../../ui/code", "../../syntax/core", "../../ui/markdown", "../../md/core", "../../diffview/core", "../../ui/stage", "../../ui/fonts", "../../ui/gl", "../../ui/desk", "../../ui/test", "../../png", "../../term/session/core", "../../term/view/core"] {
+    for dir in ["../../git/core", "../store", "../work", "../agents", "../../json_gen/codec", "../../ui/core", "../../l10n/runtime", "../../ui/widgets", "../../ui/picture", "../../image/core", "../../ui/code", "../../syntax/core", "../../ui/markdown", "../../md/core", "../../diffview/core", "../../ui/stage", "../../ui/fonts", "../../ui/gl", "../../ui/desk", "../../ui/test", "../../png", "../../term/session/core", "../../term/view/core"] {
         build::add_sources{ &b, exe, dir }
     }
     trash_build::add_sources{ &b, exe, dir = "../../trash" }

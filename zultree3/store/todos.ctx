@@ -1,0 +1,136 @@
+// The todos: what the user means to do in a repo, in the order they gave it. One that is done keeps its place, for when it is
+// taken back.
+//
+//   add_todo, set_todo_text, set_todo_done, remove_todo, find_todo
+//   move_todo             before another
+//   clear_done            takes those that are done off the list
+//   count_open            how many go with a repo that is taken off the list
+//
+// All are in `Store.todos`, those of every repo in one list. A todo's id is never used again, so that it can be named from outside
+// the app. Which repo a worktree's todos are kept of is the caller's to say.
+
+use std::{arena, json, list}
+
+namespace store {
+    #json_gen::codec
+    struct Todo { id: u64, repo: u64, text: []u8, done: bool = false }
+
+    // `text` is the block.
+    struct HeldTodo { block: []mut u8, todo: Todo }
+
+    error no_todo
+
+    fn find_todo_at { store: Store, todo: u64 } -> ?usize {
+        if todo == 0 { return null }
+        for h at i in list::items{ list = store.todos } { if h.todo.id == todo { return i } }
+        return null
+    }
+
+    fn find_todo { store: Store, todo: u64 } -> ?Todo {
+        let at = find_todo_at{ store, todo } ifnull { return null }
+        return list::items{ list = store.todos }[at].todo
+    }
+
+    // Last of the repo's: its id. Spaces and empty lines around the text are left out.
+    fn add_todo { mut store: Store, repo: u64, text: []u8 } -> !u64 {
+        let own = git::trim{ text }
+        if own.len == 0 { return empty_text }
+        if find_repo_at{ store, repo } == null { return no_repo }
+        try hold_todo{ &store, todo = Todo{ id = store.next_id, repo, text = own, .. } }
+        store.dirty = true
+        return take_id{ &store }
+    }
+
+    fn hold_todo { mut store: Store, todo: Todo } -> ! {
+        let block = try copy_text{ heap = store.heap, text = todo.text }
+        let mut own = todo
+        own.text = block
+        list::push{ list = &store.todos, item = HeldTodo{ block, todo = own } } iferr err{ error } {
+            free_text{ heap = store.heap, text = block }
+            return error
+        }
+    }
+
+    fn set_todo_text { mut store: Store, todo: u64, text: []u8 } -> ! {
+        let own = git::trim{ text }
+        if own.len == 0 { return empty_text }
+        let at = find_todo_at{ store, todo } ifnull { return no_todo }
+        let place = list::at{ list = store.todos, i = at }
+        if place.todo.text == own { return }
+        let block = try copy_text{ heap = store.heap, text = own }
+        free_text{ heap = store.heap, text = place.block }
+        place.block = block
+        place.todo.text = block
+        store.dirty = true
+    }
+
+    fn set_todo_done { mut store: Store, todo: u64, done: bool } -> ! {
+        let at = find_todo_at{ store, todo } ifnull { return no_todo }
+        let place = list::at{ list = store.todos, i = at }
+        if place.todo.done == done { return }
+        place.todo.done = done
+        store.dirty = true
+    }
+
+    // Before the todo `before`, or last for 0.
+    fn move_todo { mut store: Store, todo: u64, before: u64 } -> ! {
+        if todo == before { return }
+        let from = find_todo_at{ store, todo } ifnull { return no_todo }
+        let mut to = store.todos.len
+        if before != 0 { to = find_todo_at{ store, todo = before } ifnull { return no_todo } }
+        // Its own place is gone by then.
+        if to > from { to = to - 1 }
+        if to == from { return }
+        let held = list::items{ list = store.todos }[from]
+        let mut i = from
+        while i != to {
+            let next = if to > from { i + 1 } else { i - 1 }
+            list::at{ list = store.todos, i }.* = list::items{ list = store.todos }[next]
+            i = next
+        }
+        list::at{ list = store.todos, i = to }.* = held
+        store.dirty = true
+    }
+
+    fn remove_todo { mut store: Store, todo: u64 } -> ! {
+        let at = find_todo_at{ store, todo } ifnull { return no_todo }
+        drop_todo{ &store, at }
+    }
+
+    fn drop_todo { mut store: Store, at: usize } {
+        free_text{ heap = store.heap, text = list::items{ list = store.todos }[at].block }
+        drop_at(HeldTodo){ list = &store.todos, at }
+        store.dirty = true
+    }
+
+    fn clear_done { mut store: Store, repo: u64 } {
+        let mut i: usize = 0
+        while i < store.todos.len {
+            let t = list::items{ list = store.todos }[i].todo
+            if t.repo == repo and t.done { drop_todo{ &store, at = i } } else { i = i + 1 }
+        }
+    }
+
+    fn drop_todos_of { mut store: Store, repo: u64 } {
+        let mut i: usize = 0
+        while i < store.todos.len { if list::items{ list = store.todos }[i].todo.repo == repo { drop_todo{ &store, at = i } } else { i = i + 1 } }
+    }
+
+    // How many aren't done, of the repo and of those under it.
+    fn count_open { store: Store, repo: u64 } -> usize {
+        if repo == 0 { return 0 }
+        let mut count: usize = 0
+        for h in list::items{ list = store.todos } { if h.todo.repo == repo and not h.todo.done { count = count + 1 } }
+        for r in list::items{ list = store.repos } { if r.repo.under == repo and r.repo.id != repo { count = count + count_open{ store, repo = r.repo.id } } }
+        return count
+    }
+
+    fn read_todo_entry { mut store: Store, mut scratch: arena::Arena, raw: json::Raw } -> ! {
+        let mut reader = json::Reader{ input = raw.text, .. }
+        let todo = try read_todo{ &reader, heap = &scratch, realloc = arena::alloc }
+        if todo.text.len == 0 { return empty_text }
+        if find_repo_at{ store, repo = todo.repo } == null { return no_repo }
+        try check_id{ &store, id = todo.id }
+        try hold_todo{ &store, todo }
+    }
+}

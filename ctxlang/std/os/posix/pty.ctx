@@ -23,6 +23,8 @@ namespace std {
         extern fn tcgetattr { mut proc: Proc, fd: i32, settings: *mut Settings } -> i32
         extern fn tcsetattr { mut proc: Proc, fd: i32, when: i32, settings: *Settings } -> i32
         extern fn tcgetpgrp { mut proc: Proc, fd: i32 } -> i32
+        #c_symbol{ name = "getsid" }
+        extern fn session_of { mut proc: Proc, pid: i32 } -> i32
         extern fn waitid { mut proc: Proc, kind: i32, id: u32, info: *mut [128]u8, options: i32 } -> i32
 
         // struct winsize, whose cells come rows first.
@@ -94,6 +96,10 @@ namespace std {
         // The system signals the size to the terminal's foreground group (SIGWINCH), if it is another.
         fn pty_resize { mut proc: Proc, terminal: *mut Terminal, size: pty::Size } -> proc::Error! {
             try set_window_size{ &proc, fd = terminal.master, size }
+        }
+
+        fn pty_has_process { mut proc: Proc, terminal: *mut Terminal, id: u32 } -> bool {
+            return id > 0 and id <= 0x7FFFFFFF and session_of{ &proc, pid = @as(i32, id) } == terminal.pid
         }
 
         fn pty_read { mut proc: Proc, mut cancel: task::Cancel, terminal: *mut Terminal, into: []mut u8 } -> proc::Error!usize {

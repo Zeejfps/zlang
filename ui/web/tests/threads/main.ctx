@@ -1,4 +1,4 @@
-// What std's tasks and threads promise, checked where ui/web/threads.c stands in for the system's:
+// What std's tasks and threads promise, checked where ui/web/threads.ctx stands in for the system's:
 //
 //   python ui/tools/build_web.py ui/web/tests/threads --out out/threads
 //   node ui/tools/drive_web.mjs out/threads end            # its last line: 0 failed

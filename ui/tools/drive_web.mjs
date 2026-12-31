@@ -61,7 +61,7 @@ const call = (method, params = {}) => new Promise((resolve, reject) => {
   waiting.set(++next, (m) => (m.error ? reject(new Error(`${method}: ${m.error.message}`)) : resolve(m.result)));
   ws.send(JSON.stringify({ id: next, method, params }));
 });
-// A program over ui/web/web.c asks for the browser's next frame once for each it draws.
+// A program over ui/web/events.ctx asks for the browser's next frame once for each it draws.
 const count = () => ask("if (!window.drawn) { window.drawn = []; const own = window.requestAnimationFrame; window.requestAnimationFrame = (f) => { drawn.push(performance.now()); return own.call(window, f); }; } drawn.length = 0");
 const tell = async (ms) => {
   const [n, longest] = await ask("[drawn.length, Math.max(0, ...drawn.slice(1).map((t, i) => t - drawn[i]))]");

@@ -16,6 +16,8 @@
 //   --timing             when it stops, how long its frames took: made, laid out and handed to GL
 //   --shell WORD         what new terminals run in place of the user's shell; again for each of its arguments
 //   --replay FILE        new terminals play FILE, what a program once wrote, in place of a shell, on 120 by 34 cells
+//   --claude DIR, --codex DIR    where Claude Code and Codex keep their sessions, in place of the user's; a headless run
+//                        looks at neither without it
 //   --title-bar          a headless run draws the title bar too, which is the app's own on Windows 11
 //   --hold PATH          a scripted run stands still while a file is at PATH, for another program to do
 //                        something meanwhile that the app is to see
@@ -45,7 +47,7 @@ const WRITE_AFTER: u64 = 1000000000
 // The longest a scripted frame waits for git, in nanoseconds.
 const PATIENCE: u64 = 20000000000
 
-struct Options { host: ui_desk::Options, app_data: ?[]u8 = null, repo: ?[]u8 = null, shots: ?[]u8 = null, now: u64 = 0, theme: ?ui::ThemeChoice = null, sized: bool = false, timing: bool = false, hold: ?[]u8 = null, unsettled: bool = false, shell: [16][]u8 = [""; 16], shell_len: usize = 0, replay: ?[]u8 = null, title_bar: bool = false }
+struct Options { host: ui_desk::Options, app_data: ?[]u8 = null, repo: ?[]u8 = null, shots: ?[]u8 = null, now: u64 = 0, theme: ?ui::ThemeChoice = null, sized: bool = false, timing: bool = false, hold: ?[]u8 = null, unsettled: bool = false, shell: [16][]u8 = [""; 16], shell_len: usize = 0, replay: ?[]u8 = null, title_bar: bool = false, claude: ?[]u8 = null, codex: ?[]u8 = null }
 
 fn main {
     mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, mut clock: Clock,
@@ -61,7 +63,7 @@ fn main {
         }
     }
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree3 [--app-data DIR] [--repo PATH] [--now SECONDS] [--theme dark|light|system] [--scale S] [--size WxH] [--lang TAG] [--headless] [--script PATH] [--frames N] [--shot PATH] [--shots DIR] [--timing] [--title-bar] [--shell WORD]... [--replay FILE] [--hold PATH] [--unsettled] [--font PATH] [--icons PATH] | zultree3 --licenses" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree3 [--app-data DIR] [--repo PATH] [--now SECONDS] [--theme dark|light|system] [--scale S] [--size WxH] [--lang TAG] [--headless] [--script PATH] [--frames N] [--shot PATH] [--shots DIR] [--timing] [--title-bar] [--shell WORD]... [--replay FILE] [--claude DIR] [--codex DIR] [--hold PATH] [--unsettled] [--font PATH] [--icons PATH] | zultree3 --licenses" } }
         return 2
     }
     let mut folder_buf: [4096]u8
@@ -140,7 +142,18 @@ fn main {
         io::eprint_fmt{ &io, text = @fmt("zultree3: can't start its tasks: {}\n", error) }
         return 1
     }
-    let mut app = zultree3::make_app{ heap = &h, store, work, terminals, windows = git::is_windows{ &proc }, lang }
+    let known = agents::make{ &threads, heap = &h, windows = git::is_windows{ &proc } } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("zultree3: {}\n", error) }
+        return 1
+    }
+    // One that can't be followed, as its folder isn't there, stops none of the others.
+    let mut watchers = task::Group{ failures = task::Failures::keep, .. }
+    let mut claude_buf: [4096]u8
+    let mut codex_buf: [4096]u8
+    let claude = opts.claude ifnull { if opts.host.headless { "" } else { zultree3::find_agent_folder{ &proc, variable = "CLAUDE_CONFIG_DIR", tail = "/.claude", into = claude_buf[..] } } }
+    let codex = opts.codex ifnull { if opts.host.headless { "" } else { zultree3::find_agent_folder{ &proc, variable = "CODEX_HOME", tail = "/.codex", into = codex_buf[..] } } }
+    agents::start{ &fs, &threads, &clock, agents = known, group = &watchers, claude, codex, wake = wake_window{ &sdl, waker, woken, _ } } iferr err{ error } { io::eprint_fmt{ &io, text = @fmt("zultree3: agents can't be followed: {}\n", error) } }
+    let mut app = zultree3::make_app{ heap = &h, store, work, terminals, known, windows = git::is_windows{ &proc }, lang }
     let frozen = load_tabs{ &io, &fs, &mem, &app, folder }
     zultree3::list_repos{ &app } iferr err{ error } { io::eprint_fmt{ &io, text = @fmt("zultree3: {}\n", error) } }
     zultree3::note_condition{ &app }
@@ -154,6 +167,7 @@ fn main {
     }
     // The shells end with the app; then what was asked of git before is done, as far as it ends soon, and what came of it is kept.
     term::quit{ terminals = &app.terminals.crew, &threads, group = &keepers }
+    agents::quit{ agents = &app.agents.known, &threads, group = &watchers }
     work::quit{ work = &app.work, &threads, &clock, group = &crew }
     _ = zultree3::take_reports{ &app }
     write_store{ &io, &fs, &app }
@@ -220,6 +234,10 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             o.hold = v
         } else if a == "--replay" {
             o.replay = v
+        } else if a == "--claude" {
+            o.claude = v
+        } else if a == "--codex" {
+            o.codex = v
         } else if a == "--shell" and o.shell_len < o.shell.len {
             o.shell[o.shell_len] = v
             o.shell_len = o.shell_len + 1
@@ -232,6 +250,7 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
     }
     ui_desk::finish_options{ opts = &o.host }
     o.host.icon_font = LUCIDE_FONT
+    o.host.notices = ui_sdl::NoticeApp{ id = "zlang.zultree3", name = "zultree", .. }
     return o
 }
 
@@ -374,7 +393,9 @@ fn take_turn {
             if shell.scripted { settle_work{ &shell, &fs, &threads, &clock, woken } }
             let mut changed = work::step{ work = &app.work, &clock } iferr { false }
             if zultree3::take_reports{ app = &app.* } { changed = true }
+            app.agents.focused = desk.headless or ui_sdl::get_focused_window{ host = desk.host } != null
             if zultree3::follow_terminals{ &proc, &fs, &threads, &clock, &library, &group, app = &app.*, redraw = owe_root{ &desk, docks = shell.docks, _ } } { changed = true }
+            tell_alerts{ &desk, &sdl, app = &app.* }
             if app.terminals.clipped {
                 app.terminals.clipped = false
                 ui_sdl::set_clipboard{ &sdl, host = &desk.host, text = list::items{ list = app.terminals.clip } }
@@ -420,6 +441,15 @@ fn take_turn {
         event{ window, event } => {
             if event is theme_changed{ theme } { shell.system_dark = theme == ui_sdl::SystemTheme::dark }
             if event is focus{ gained } { if gained { work::gain_focus{ work = &app.work } iferr {} } }
+            if event is notice_clicked{ tag } {
+                // Their texts were Work's, which has gone on since.
+                zultree3::collect_insides{ app = &app.* } iferr {}
+                for t in list::items{ list = app.terminals.all } {
+                    let mut buf: [40]u8
+                    if zultree3::write_number{ word = AGENT_TAG, n = t.tab, into = buf[..] } == tag { zultree3::go_to_agent{ app = &app.*, tab = t.tab } }
+                }
+                return ui_desk::Reply{ changed = true, .. }
+            }
             if event is folder_answered{ ticket, path } {
                 if ticket == shell.ticket { take_folder{ &shell, &fs, path } }
                 return ui_desk::Reply{ changed = true, .. }
@@ -439,6 +469,27 @@ fn take_turn {
         drawn{ window } => { if window == ui_sdl::MAIN_WINDOW { ui_sdl::set_title_region{ host = desk.host, ui, title = app.title } } }
     }
     return ui_desk::Reply{ .. }
+}
+
+const AGENT_TAG: []u8 = "agent "
+
+// The system's notifications of the agents that came to need the user, while no window of the app is in use; and what they said of
+// those that no longer do is taken back.
+fn tell_alerts { mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut app: zultree3::App } {
+    let mut buf: [40]u8
+    for t in list::items{ list = app.terminals.all } {
+        let needs = if let a = t.agent { a.state == zultree3::AgentState::needs } else { false }
+        if t.alerted == needs { continue }
+        t.alerted = needs
+        let tag = zultree3::write_number{ word = AGENT_TAG, n = t.tab, into = buf[..] }
+        if not needs {
+            _ = ui_desk::take_back_notice{ &desk, &sdl, tag }
+            continue
+        }
+        let text = zultree3::write_alert{ app, t } iferr { continue }
+        _ = ui_desk::notify{ &desk, &sdl, notice = ui_sdl::Notice{ tag, title = zultree3::see_text{ text = text.title }, body = zultree3::see_text{ text = text.body } } }
+        zultree3::free_alert{ alert = text }
+    }
 }
 
 // A window drawn while its edge is dragged, when Windows keeps the loop to itself: laid out anew and

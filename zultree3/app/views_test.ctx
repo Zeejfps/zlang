@@ -33,7 +33,8 @@ namespace zultree3_tests {
         let mut store = try store::load{ &fs, &mem, heap = &h, dir = "no/such/folder", ungrouped = zultree3_tests::name_first{ _ } }
         let repo = try store::add_repo{ &store, name = "a", path = "/r/a", group = 0, under = 0, windows = false }
         let work = try work::make{ &proc, &threads, heap = &h, options = work::Options{ .. } }
-        let mut app = zultree3::make_app{ heap = &h, store, work, terminals = try zultree3::make_terminals{ &threads, heap = &h }, windows = false, lang = l10n::pick_tag{ tag = "en" } }
+        let known = try agents::make{ &threads, heap = &h, windows = true }
+        let mut app = zultree3::make_app{ heap = &h, store, work, terminals = try zultree3::make_terminals{ &threads, heap = &h }, known, windows = false, lang = l10n::pick_tag{ tag = "en" } }
         let view = zultree3::find_view{ &app, repo }
         @require(&t, view != null)
         view.row = 24

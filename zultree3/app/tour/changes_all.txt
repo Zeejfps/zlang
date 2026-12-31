@@ -66,6 +66,7 @@ value "a.txt/header" 1
 key digit_1 alt
 key digit_2 alt
 key digit_5 alt
+key digit_6 alt
 resize 560 700
 frames 4
 shot {shot}-narrow.png

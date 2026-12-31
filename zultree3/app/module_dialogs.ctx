@@ -94,7 +94,7 @@ namespace zultree3 {
         }
         add_form_check{ &ui, name = "module force", label = tr::module_remove_force{ lang }, value = &f.checks[0], enabled = not busy }
         let fresh = take_fresh{ &app }
-        let status = get_status{ app, busy = tr::module_remove_busy{ lang }, idle = if count_inside{ app, folder = see_text{ text = f.last } } > 0 { Status::ask{ text = tr::module_remove_terminal{ lang } } } else { Status::nothing } }
+        let status = get_status{ app, busy = tr::module_remove_busy{ lang }, idle = get_loss_status{ &ui, app, repo = store::find_repo_by_path{ store = app.store, path = see_text{ text = f.last }, windows = app.windows } ifnull 0, shell = if count_inside{ app, folder = see_text{ text = f.last } } > 0 { tr::module_remove_terminal{ lang } } else { "" } } }
         let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_deinit{ lang }, danger = true, status, fresh, .. } }
         if pressed == Pressed::go {
             remove_after_shells{ &app, folder = see_text{ text = f.last } }

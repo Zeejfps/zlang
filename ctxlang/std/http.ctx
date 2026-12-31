@@ -94,6 +94,28 @@
 // connection's; its calls block, and fail with task::cancelled in a task asked to stop, and
 // with task::deadline_passed past a deadline. Its misuse panics, as a task handle's does: a
 // second response, a body written that the response said it hadn't, a read with a body unread.
+//
+// A client (Connections, From a URL, Fetch). fetch asks for a URL and gives the whole response,
+// following redirects:
+//
+//   let got = try http::fetch{ &net, &heap, realloc = heap::alloc, url = "https://example.com/", options = http::FetchOptions{ .. } }
+//   defer http::free_fetched{ &heap, realloc = heap::alloc, fetched = got }
+//   // got.status, got.headers, got.body, got.url
+//
+// connect gives the connection itself, for a body too large for memory, one that never ends, or
+// several requests:
+//
+//   let mut buffer: [http::CLIENT_BUFFER]u8
+//   let mut client: http::Client
+//   try http::connect{ &net, &client, to, config = null, buffer = buffer[..] }
+//   defer http::close{ &net, &client }
+//   try http::send_request{ &net, conn = &client.conn, request = http::make_request{ to } }
+//   let response = try http::read_response{ &net, conn = &client.conn, &headers }
+//   // then read_body until it gives 0, and the next send_request if response.keep_alive
+//
+// No field is sent that the program didn't give but Host, the body's framing and Connection:
+// close; some servers refuse a request without a User-Agent. A deadline is the caller's,
+// task::run_within.
 
 namespace std {
     namespace http {
@@ -393,7 +415,9 @@ namespace std {
         // written from the other arguments. Bytes that can't be in a head (a method that isn't a
         // token, a space in the target, a CR in a value) are malformed, at the offset in the head
         // where they would have been written; head_too_large if it doesn't fit. A request's body
-        // can't end at a close, so `until_close` panics.
+        // can't end at a close, so `until_close` panics. A URL's parts may be given as they are: a
+        // target that is only a query ("?x") is written with the "/" it needs before it, and an IPv6
+        // host's zone ("[fe80::1%25eth0]"), which means something only on this machine, is left out.
         fn write_request_head { into: []mut u8, method: []u8, target: []u8, host: []u8, headers: []Header, framing: Framing, close: bool } -> !usize {
             if framing is until_close { @panic("http::write_request_head: a request's body can't end at a close") }
             if method.len == 0 { return malformed{ at = 0 } }
@@ -403,12 +427,13 @@ namespace std {
             let mut n = try put{ into, n = 0, s = method }
             n = try put{ into, n, s = " " }
             if target.len == 0 { return malformed{ at = n } }
+            if target[0] == '?' { n = try put{ into, n, s = "/" } }
             for c at k in target {
                 if not is_target_byte{ c } { return malformed{ at = n + k } }
             }
             n = try put{ into, n, s = target }
             n = try put{ into, n, s = " HTTP/1.1\r\n" }
-            n = try put_field{ into, n, name = "Host", value = host }
+            n = try put_host{ into, n, host }
             n = try put_fields{ into, n, headers, request = true }
             n = try put_framing{ into, n, framing, close }
             return put{ into, n, s = "\r\n" }
@@ -464,17 +489,27 @@ namespace std {
             reading: Framing,               // what is left of the body being read: none once it is read
             chunked: Chunked,               // its decoder's state, when it is chunked
             writing: Framing,               // what is left of the body being written: none once it is finished
-            method_head: bool,              // the last request was HEAD: its response has no body
+            method_head: bool,              // a server's: the last request was HEAD, so its response has no body
             keep: bool,                     // whether the connection may carry another message after this one
             version: u8,                    // the peer's last message's HTTP version, 10 or 11
             responded: bool,                // a server's: the last request's response has begun
             continue_due: bool,             // a server's: the last request expects 100 Continue, not yet sent
-            switched: bool,                 // a server's: the last request was answered 101 Switching Protocols
-            taken: bool,                    // a server's: its handler took the connection over after the 101 (take_over)
+            switched: bool,                 // the last request was answered 101 Switching Protocols, or a client's CONNECT 2xx
+            taken: bool,                    // the connection was taken over after the 101 (take_over)
+            asked: Asked,                   // a client's: what its last request's method says of the response's body
+            awaiting: bool,                 // a client's: a request was sent, and its response's head isn't read
+            failed: bool,                   // a send or a receive failed: the stream's state is unknown
         }
+
+        // What a client's request was, as far as its response's framing goes (frame_response).
+        enum Asked: u8 { other, head, connect }
 
         error ended_early                   // the connection ended inside a message, or a `length` body wasn't all written
         error body_too_large                // past a `length` body's length
+        error no_response                   // read_response: the connection ended before a byte of a response came
+        error unsupported_scheme            // connect: not http, https, ws or wss; fetch: not http or https
+        error too_many_redirects            // fetch: past FetchOptions.redirects
+        error insecure_redirect             // fetch: from https to http
         error timed_out                     // serve_connection: a head that began didn't arrive whole within its Limits
 
         // A connection over `stream`, with `buffer` for heads and what arrives past them. An empty
@@ -483,7 +518,8 @@ namespace std {
             if buffer.len == 0 { @panic("http::open: the buffer is empty") }
             return Connection{ stream, buffer, start = 0, end = 0, kept = 0, reading = Framing::none, chunked = Chunked{ .. },
                                writing = Framing::none, method_head = false, keep = true, version = 11,
-                               responded = false, continue_due = false, switched = false, taken = false }
+                               responded = false, continue_due = false, switched = false, taken = false,
+                               asked = Asked::other, awaiting = false, failed = false }
         }
 
         // Reads at most into.len bytes of the body being read: how many, 0 at its end (and for an
@@ -520,7 +556,7 @@ namespace std {
                         } else if conn.chunked.state is data {
                             // A chunk's data goes straight into `into`, which the decoder then counts.
                             let want = @as(usize, @min(conn.chunked.left, into.len))
-                            let got = try receive_from{ &net, stream = conn.stream, into = into[..want] }
+                            let got = try receive_bytes{ &net, &conn, into = into[..want] }
                             if got == 0 {
                                 conn.keep = false
                                 return ended_early
@@ -562,13 +598,13 @@ namespace std {
                 length{ n } => {
                     if bytes.len > n { return body_too_large }
                     conn.writing = Framing::length{ n = n - bytes.len }
-                    if not conn.method_head { try send_to{ &net, stream = conn.stream, bytes } }
+                    if not conn.method_head { try send_bytes{ &net, &conn, bytes } }
                 }
                 chunked => {
                     if bytes.len == 0 or conn.method_head { return }
                     try send_chunk{ &net, &conn, bytes }
                 }
-                until_close => { try send_to{ &net, stream = conn.stream, bytes } }
+                until_close => { try send_bytes{ &net, &conn, bytes } }
             }
         }
 
@@ -589,7 +625,7 @@ namespace std {
                     }
                 }
                 chunked => {
-                    if not conn.method_head { try send_to{ &net, stream = conn.stream, bytes = LAST_CHUNK } }
+                    if not conn.method_head { try send_bytes{ &net, &conn, bytes = LAST_CHUNK } }
                 }
                 until_close => { conn.keep = false }
             }
@@ -647,7 +683,7 @@ namespace std {
         fn send_continue { mut net: Net, mut conn: Connection } -> ! {
             if not conn.continue_due or conn.responded { return }
             conn.continue_due = false
-            try send_to{ &net, stream = conn.stream, bytes = "HTTP/1.1 100 Continue\r\n\r\n" }
+            try send_bytes{ &net, &conn, bytes = "HTTP/1.1 100 Continue\r\n\r\n" }
         }
 
         // Writes a response's head, and its body if it is `bytes`. A body that is `length` or
@@ -675,7 +711,7 @@ namespace std {
                 if status == 100 { conn.continue_due = false }
                 move_to_front{ &conn }
                 let n = try write_response_head{ into = conn.buffer[conn.end..], status, headers, framing = Framing::none, close = false }
-                return send_to{ &net, stream = conn.stream, bytes = conn.buffer[conn.end..conn.end + n] }
+                return send_bytes{ &net, &conn, bytes = conn.buffer[conn.end..conn.end + n] }
             }
             let mut framing = Framing::none
             let mut sends: []u8 = ""
@@ -705,10 +741,10 @@ namespace std {
             if sends.len > 0 and sends.len <= free.len - n {
                 // The body goes in the same send as the head.
                 slice::copy(u8){ dst = free[n..n + sends.len], src = sends }
-                return send_to{ &net, stream = conn.stream, bytes = free[..n + sends.len] }
+                return send_bytes{ &net, &conn, bytes = free[..n + sends.len] }
             }
-            try send_to{ &net, stream = conn.stream, bytes = free[..n] }
-            if sends.len > 0 { try send_to{ &net, stream = conn.stream, bytes = sends } }
+            try send_bytes{ &net, &conn, bytes = free[..n] }
+            if sends.len > 0 { try send_bytes{ &net, &conn, bytes = sends } }
         }
 
         // ---- serving
@@ -816,7 +852,7 @@ namespace std {
             return Ending::closed
         }
 
-        // What a handler that answered 101 gets from take_over: the connection's stream, and the
+        // What a handler that answered 101, or a client answered so, gets from take_over: the connection's stream, and the
         // part of the connection's buffer that the request's head doesn't hold, whose first
         // `received` bytes arrived past the head. Those are the new protocol's first bytes, which a
         // client may send right behind its request, as a WebSocket client may send its first
@@ -844,6 +880,526 @@ namespace std {
             return send_response{ &net, conn = exchange.conn, status, headers, body = Body::bytes{ bytes = body }, close = false }
         }
 
+        // ---- a client's
+
+        // A request, for send_request.
+        struct Request {
+            method: []u8 = "GET",
+            target: []u8 = "/",             // what the request line names: a path and query, or, to a proxy, a whole URL
+            host: []u8,                     // the Host field's value: a URL's authority
+            headers: []Header = [],         // others; not Host, Content-Length or Transfer-Encoding, which http writes
+            body: Body = Body::none,
+            close: bool = false,            // ask the server to close after this exchange
+        }
+
+        // A response's head, read by read_response: slices of the connection's buffer, and
+        // `headers`, a slice of the caller's array. Good until the next send_request.
+        struct Response {
+            version: u8,                    // 10 or 11
+            status: u16,
+            reason: []u8,
+            headers: []Header,
+            framing: Framing,               // how its body ends
+            keep_alive: bool,               // whether the connection may carry another request once this body is read
+        }
+
+        // Writes a request's head, and its body if it is `bytes`. A body that is `length` or
+        // `chunked` follows with write_body and finish_body. A POST, PUT or PATCH with no body says
+        // Content-Length: 0 (RFC 9110 §8.6). The head is written in the connection's buffer, over
+        // the last response's, whose slices the request must not hold: head_too_large if it
+        // doesn't fit.
+        //
+        // net::closed, having sent nothing, if the connection can't carry another request: the last
+        // response's keep_alive was false, a call on it failed, or the server sent bytes nobody
+        // asked for, which would be read as this request's response. When a send fails with the
+        // stream's error, the server may have answered and closed before it had the whole request:
+        // read_response then gives that response, or no_response. The last response must have been
+        // read, its body too (read_body, discard_body): if it wasn't, it panics.
+        fn send_request { mut net: Net, mut conn: Connection, request: Request } -> ! {
+            if not (conn.reading is none) { @panic("http::send_request: the last response's body is unread: read or discard it first") }
+            if not conn.keep { return net::closed }
+            if conn.awaiting { @panic("http::send_request: the last request's response is unread: read it first") }
+            if not (conn.writing is none) { @panic("http::send_request: the last request's body is unfinished: finish it first") }
+            release_head{ &conn }
+            if conn.start < conn.end {
+                conn.keep = false
+                return net::closed
+            }
+            let mut framing = Framing::none
+            let mut sends: []u8 = ""
+            match request.body {
+                none => {
+                    if request.method == "POST" or request.method == "PUT" or request.method == "PATCH" { framing = Framing::length{ n = 0 } }
+                }
+                bytes{ bytes } => {
+                    framing = Framing::length{ n = bytes.len }
+                    sends = bytes
+                }
+                length{ n } => { framing = Framing::length{ n } }
+                chunked => { framing = Framing::chunked }
+            }
+            let said_close = is_closing{ headers = request.headers }
+            let n = try write_request_head{ into = conn.buffer, method = request.method, target = request.target, host = request.host, headers = request.headers, framing, close = request.close and not said_close }
+            conn.asked = if request.method == "HEAD" { Asked::head } else if request.method == "CONNECT" { Asked::connect } else { Asked::other }
+            conn.awaiting = true
+            conn.switched = false
+            if request.close or said_close { conn.keep = false }
+            conn.writing = if request.body is length | chunked { framing } else { Framing::none }
+            if sends.len > 0 and sends.len <= conn.buffer.len - n {
+                // The body goes in the same send as the head.
+                slice::copy(u8){ dst = conn.buffer[n..n + sends.len], src = sends }
+                return send_bytes{ &net, &conn, bytes = conn.buffer[..n + sends.len] }
+            }
+            try send_bytes{ &net, &conn, bytes = conn.buffer[..n] }
+            if sends.len > 0 { try send_bytes{ &net, &conn, bytes = sends } }
+        }
+
+        // Reads a response's head into the connection's buffer and `headers`, receiving until it is
+        // whole. 1xx responses but 101 are read and passed over. The connection ending before one
+        // byte of a response came is no_response, whether the server finished, reset it or ended
+        // TLS without close_notify: on a connection that carried a request before, the server most
+        // likely closed it while it was idle, and an idempotent request may be sent again on a new
+        // one. Once a byte has come it is ended_early, or the stream's error. The parser's errors
+        // are as parse_response_head's, and head_too_large is a head that doesn't fit the buffer.
+        //
+        // It may be called with the request's body unfinished, or after a send of it failed:
+        // keep_alive is then false. After 101, or a 2xx to CONNECT, HTTP is over on the connection:
+        // take_over gives the stream. With no request sent it panics.
+        fn read_response { mut net: Net, mut conn: Connection, mut headers: []mut Header } -> !Response {
+            if not conn.awaiting { @panic("http::read_response: no request is waiting for its response: send one first") }
+            let mut seen = false                    // whether any byte of a response came
+            while true {
+                move_to_front{ &conn }
+                if conn.end > 0 {
+                    let parsed = parse_response_head{ buffer = conn.buffer[..conn.end], &headers } iferr err{ error } {
+                        conn.keep = false
+                        return error
+                    }
+                    if let head = parsed {
+                        if head.status >= 200 or head.status == 101 { return begin_response{ &conn, head } }
+                        conn.start = head.size
+                        continue
+                    }
+                }
+                if conn.end == conn.buffer.len {
+                    conn.keep = false
+                    return head_too_large
+                }
+                let got = receive_more{ &net, &conn } iferr err{ error } {
+                    if not seen and is_ended{ error } { return no_response }
+                    return error
+                }
+                if got == 0 {
+                    conn.keep = false
+                    return if seen { ended_early } else { no_response }
+                }
+                seen = true
+            }
+            return ended_early
+        }
+
+        // The connection's state for a response whose head was just parsed at the buffer's start,
+        // and the response.
+        fn begin_response { mut conn: Connection, head: ResponseHead } -> !Response {
+            // The body needs room beside the head, which stays put.
+            if head.size == conn.buffer.len {
+                conn.keep = false
+                return head_too_large
+            }
+            conn.start = head.size
+            conn.kept = head.size
+            conn.awaiting = false
+            let method = match conn.asked {
+                head => "HEAD"
+                connect => "CONNECT"
+                other => ""
+            }
+            let framing = frame_response{ head, method }
+            conn.reading = if framing == Framing::length{ n = 0 } { Framing::none } else { framing }
+            conn.chunked = Chunked{ .. }
+            conn.version = head.version
+            conn.switched = head.status == 101 or (conn.asked == Asked::connect and head.status < 300)
+            let unsent = not (conn.writing is none)
+            conn.keep = conn.keep and not unsent and not conn.switched and not (framing is until_close) and is_kept_alive{ version = head.version, headers = head.headers }
+            return Response{ version = head.version, status = head.status, reason = head.reason, headers = head.headers, framing, keep_alive = conn.keep }
+        }
+
+        // Whether a stream's error is the peer having ended the connection.
+        fn is_ended { error: error } -> bool {
+            return error is net::reset | net::closed | net::aborted | tls::truncated
+        }
+
+        // Reads the rest of the body being read into memory from `realloc`: body_too_large if it is
+        // longer than `limit` bytes. Memory grows with what arrives, whatever length the peer
+        // claimed. Failed, nothing stays allocated. The caller frees the result with
+        // `alloc::resize(u8, S){ realloc, &heap, mem = body, count = 0 }`.
+        fn read_whole_body(S) { mut net: Net, mut conn: Connection, mut heap: S, realloc: alloc::Fn(S), limit: usize } -> !alloc::Bytes {
+            if conn.reading is length{ n } {
+                if n > limit { return body_too_large }
+            }
+            let mut body = slice::empty(u8){}
+            let n = fill_body{ &net, &conn, &heap, realloc, limit, &body } iferr err{ error } {
+                free_bytes{ &heap, realloc, bytes = body }
+                return error
+            }
+            if n == body.len { return body }
+            return alloc::resize(u8, S){ realloc, &heap, mem = body, count = n } iferr err{ error } {
+                free_bytes{ &heap, realloc, bytes = body }
+                return error
+            }
+        }
+
+        // The body's bytes into `body`, which it grows: how many.
+        fn fill_body(S) { mut net: Net, mut conn: Connection, mut heap: S, realloc: alloc::Fn(S), limit: usize, mut body: alloc::Bytes } -> !usize {
+            let mut n: usize = 0
+            while not (conn.reading is none) {
+                if n == limit {
+                    // Only the body's end may follow.
+                    let mut past: [1]u8
+                    if try read_body{ &net, &conn, into = past[..] } == 0 { break }
+                    return body_too_large
+                }
+                if n == body.len {
+                    let doubled = if n > limit / 2 { limit } else { @max(n * 2, 16384) }
+                    let mut room = @min(doubled, limit)
+                    // The whole of a length known and small, at once.
+                    if n == 0 and conn.reading is length{ n = left } {
+                        if left <= 1048576 { room = @as(usize, left) }
+                    }
+                    body = try alloc::resize(u8, S){ realloc, &heap, mem = body, count = room }
+                }
+                let got = try read_body{ &net, &conn, into = body[n..] }
+                if got == 0 { break }
+                n = n + got
+            }
+            return n
+        }
+
+        fn free_bytes(S) { mut heap: S, realloc: alloc::Fn(S), bytes: alloc::Bytes } {
+            if bytes.len > 0 { _ = realloc{ &heap, mem = bytes, new = 0, align = 1 } }
+        }
+
+        // ---- a client from a URL
+
+        // A client's connection with what is under it: the socket and, for https, the TLS stream.
+        // The caller's, zero until `connect` fills it; requests go on `client.conn`. It isn't copied
+        // or moved while it is connected: `conn` points to `session`.
+        struct Client {
+            conn: Connection,
+            socket: net::Socket,
+            session: tls::Stream,
+            connected: bool,
+            secure: bool,
+        }
+
+        // At least this many bytes for connect's buffer: TLS's records, and 16 KiB for heads.
+        const CLIENT_BUFFER: usize = tls::BUFFER + 16384
+
+        // Looks up `to`'s host, connects to its port or its scheme's, and for https and wss begins
+        // TLS, the server's certificate checked for that host against `config`, or against the
+        // system's roots if it is null. A program that connects often makes one config
+        // (tls::make_client_config) and gives it each time. Failed, nothing is left open.
+        // unsupported_scheme for another scheme than http, https, ws and wss, which connects as they
+        // do. A server that chose an ALPN protocol besides http/1.1, from a config that offers one,
+        // is tls::incompatible. `to`'s user information isn't used. `buffer`, at least CLIENT_BUFFER
+        // bytes, is the client's until `close`. A client that is connected panics.
+        fn connect { mut net: Net, mut client: Client, to: url::Url, config: ?tls::ClientConfig, buffer: []mut u8 } -> ! {
+            if client.connected { @panic("http::connect: the client is connected: close it first") }
+            if buffer.len < CLIENT_BUFFER { @panic("http::connect: the buffer is shorter than http::CLIENT_BUFFER") }
+            let port = to.port ifnull { url::default_port{ scheme = to.scheme } ifnull { return unsupported_scheme } }
+            let secure = url::is_scheme{ scheme = to.scheme, name = "https" } or url::is_scheme{ scheme = to.scheme, name = "wss" }
+            if not secure and url::default_port{ scheme = to.scheme } == null { return unsupported_scheme }
+            // An IPv6 address's zone goes to the lookup, and not to TLS.
+            let mut name: [net::HOST_MOST]u8
+            let mut host = to.host
+            if to.zone.len > 0 {
+                let n = to.host.len + 1 + to.zone.len
+                if n > name.len { return net::not_found }
+                slice::copy(u8){ dst = name[..to.host.len], src = to.host }
+                name[to.host.len] = '%'
+                slice::copy(u8){ dst = name[to.host.len + 1..n], src = to.zone }
+                host = name[..n]
+            }
+            client.socket = try net::connect_host{ &net, host, port }
+            if secure {
+                begin_session{ &net, &client, host = to.host, config, buffer = buffer[..tls::BUFFER] } iferr err{ error } {
+                    net::close{ &net, socket = client.socket }
+                    return error
+                }
+            }
+            let stream = if secure { Stream::secure{ tls = &client.session } } else { Stream::plain{ socket = client.socket } }
+            client.conn = open{ stream, buffer = buffer[tls::BUFFER..] }
+            client.secure = secure
+            client.connected = true
+        }
+
+        // TLS on the client's socket. Failed, there is no session.
+        fn begin_session { mut net: Net, mut client: Client, host: []u8, config: ?tls::ClientConfig, buffer: []mut u8 } -> ! {
+            if let given = config {
+                try tls::begin_client{ &net, stream = &client.session, socket = client.socket, config = given, host, buffer }
+            } else {
+                let made = try tls::make_client_config{ &net, options = tls::ClientOptions{ .. } }
+                // The session keeps what it needs of it.
+                defer tls::free_client_config{ &net, config = made }
+                try tls::begin_client{ &net, stream = &client.session, socket = client.socket, config = made, host, buffer }
+            }
+            let chosen = tls::get_protocol{ stream = client.session }
+            if chosen.len > 0 and chosen != "http/1.1" {
+                tls::free{ &net, stream = &client.session }
+                return tls::incompatible
+            }
+        }
+
+        // Ends the connection: TLS's close_notify, unless a call on the connection failed, and the
+        // socket closed. It doesn't wait for the server. A client that isn't connected is left
+        // alone, so it may stand in a defer; one closed may connect again.
+        fn close { mut net: Net, mut client: Client } {
+            if not client.connected { return }
+            client.connected = false
+            if client.secure {
+                // After a failure, a deadline's among them, a send might wait for ever.
+                if client.conn.failed {
+                    tls::free{ &net, stream = &client.session }
+                } else {
+                    tls::close{ &net, stream = &client.session } iferr {}
+                }
+            }
+            net::close{ &net, socket = client.socket }
+        }
+
+        // A GET of `to`: its target, and its authority as Host. The program changes what it wants
+        // of it. Its slices are `to`'s text.
+        fn make_request { to: url::Url } -> Request {
+            return Request{ target = to.target, host = to.authority ifnull { "" }, .. }
+        }
+
+        // ---- fetching
+
+        struct FetchOptions {
+            method: []u8 = "GET",
+            headers: []Header = [],
+            body: []u8 = "",
+            redirects: u32 = 10,            // redirects followed at most; 0 follows none and returns the 3xx
+            limit: usize = 67108864,        // the body's most bytes: 64 MiB
+            tls: ?tls::ClientConfig = null, // for https: null trusts the system's roots
+        }
+
+        // A response, all of it in memory from the allocator: its fields, its body, and `text`, the
+        // copied bytes that `headers` and `url` are slices of. `url` is the one that answered, after
+        // any redirects.
+        struct Fetched { status: u16, headers: []mut Header, body: alloc::Bytes, url: []u8, text: alloc::Bytes }
+
+        // What one request of a fetch came to: the response, or the URL it was sent on to, memory
+        // from the allocator whose first `len` bytes are the URL's, and whether that is another origin.
+        union Hop {
+            answered{ fetched: Fetched },
+            moved{ status: u16, text: alloc::Bytes, len: usize, elsewhere: bool },
+        }
+
+        // Sends a request to `url` on a connection of its own, follows redirects, and reads the
+        // final response whole into memory from `realloc`; free it with free_fetched. Statuses
+        // aren't errors: a 404 is a Fetched. The connection is closed before it returns, and
+        // failed, nothing stays allocated.
+        //
+        // Redirects (RFC 9110 §15.4), as browsers follow them: 301 and 302 repeat a POST as GET
+        // without its body, and any other method as it was; 303 repeats all but GET and HEAD as GET
+        // without the body; 307 and 308 repeat the request. With the body go the fields about it
+        // (Content-*, Digest, Last-Modified). To another scheme, host or port, Authorization,
+        // Cookie and Proxy-Authorization are dropped, for good. From https to http is
+        // insecure_redirect, and more than options.redirects is too_many_redirects. Another 3xx, or
+        // one without a Location, is the response.
+        //
+        // unsupported_scheme for a URL, or a redirect, that is neither http nor https. A body longer
+        // than options.limit is body_too_large. It never sends a request twice by itself. Its
+        // buffer, CLIENT_BUFFER, is on its stack. A deadline is the caller's: task::run_within.
+        fn fetch(S) { mut net: Net, mut heap: S, realloc: alloc::Fn(S), url: []u8, options: FetchOptions } -> !Fetched {
+            let mut at = url                        // the URL asked, and its memory once redirected
+            let mut moved_to = slice::empty(u8){}
+            defer free_bytes{ &heap, realloc, bytes = moved_to }
+            let headers = try alloc::make(Header, S){ realloc, &heap, count = options.headers.len }
+            defer _ = alloc::resize(Header, S){ realloc, &heap, mem = headers, count = 0 }
+            slice::copy(Header){ dst = headers, src = options.headers }
+            let mut count = headers.len
+            let mut method = options.method
+            let mut body = options.body
+            let mut followed: u32 = 0
+            while true {
+                let to = try url::parse{ text = at }
+                let request = Request{
+                    method, target = to.target, host = to.authority ifnull { "" }, headers = headers[..count],
+                    body = if body.len > 0 { Body::bytes{ bytes = body } } else { Body::none }, close = true,
+                }
+                let hop = try ask{ &net, &heap, realloc, at, to, request, options }
+                match hop {
+                    answered{ fetched } => { return fetched }
+                    moved{ status, text, len, elsewhere } => {
+                        free_bytes{ &heap, realloc, bytes = moved_to }
+                        // `to`, `at` and the request were slices of it, and none is read again.
+                        moved_to = text
+                        at = text[..len]
+                        if followed == options.redirects { return too_many_redirects }
+                        followed = followed + 1
+                        let drops = if status == 303 { method != "GET" and method != "HEAD" } else { (status == 301 or status == 302) and method == "POST" }
+                        if drops {
+                            method = "GET"
+                            body = ""
+                            count = keep_fields{ headers = headers[..count], drops = is_body_field }
+                        }
+                        if elsewhere { count = keep_fields{ headers = headers[..count], drops = is_secret_field } }
+                    }
+                }
+            }
+            return too_many_redirects
+        }
+
+        // Frees what fetch gave, to the `realloc` and `heap` it took it from.
+        fn free_fetched(S) { mut heap: S, realloc: alloc::Fn(S), fetched: Fetched } {
+            free_bytes{ &heap, realloc, bytes = fetched.body }
+            if fetched.headers.len > 0 { _ = alloc::resize(Header, S){ realloc, &heap, mem = fetched.headers, count = 0 } }
+            free_bytes{ &heap, realloc, bytes = fetched.text }
+        }
+
+        // One request of a fetch, on a connection of its own. `at` is `to`'s text.
+        fn ask(S) { mut net: Net, mut heap: S, realloc: alloc::Fn(S), at: []u8, to: url::Url, request: Request, options: FetchOptions } -> !Hop {
+            if not is_http{ scheme = to.scheme } { return unsupported_scheme }
+            let mut buffer: [CLIENT_BUFFER]u8
+            let mut client: Client
+            try connect{ &net, &client, to, config = options.tls, buffer = buffer[..] }
+            defer close{ &net, &client }
+            let sent = send_request{ &net, conn = &client.conn, request }
+            if sent is err{ error } {
+                if not is_ended{ error } { return error }
+            }
+            let mut fields: [100]Header
+            let mut headers = fields[..]
+            let response = read_response{ &net, conn = &client.conn, &headers } iferr err{ error } {
+                // Why the send failed says more than that no response came.
+                if error is no_response {
+                    if sent is err{ error = first } { return first }
+                }
+                return error
+            }
+            if options.redirects > 0 and is_redirect{ status = response.status } {
+                if let location = find_header{ headers = response.headers, name = "location" } {
+                    return try move_on{ &heap, realloc, at, to, status = response.status, location }
+                }
+            }
+            return Hop::answered{ fetched = try keep_response{ &net, conn = &client.conn, &heap, realloc, at, response, limit = options.limit } }
+        }
+
+        // The URL `location` names from `to`, whose text is `at`, checked as fetch's to follow.
+        fn move_on(S) { mut heap: S, realloc: alloc::Fn(S), at: []u8, to: url::Url, status: u16, location: []u8 } -> !Hop {
+            // Location takes the fragment of the URL that gave it, if it has none (RFC 9110
+            // §10.2.2): the reference with it is put past the room the resolved text needs.
+            let fragment = if (try url::parse{ text = location }).fragment == null { to.fragment } else { null }
+            let extra = if let f = fragment { f.len + 1 } else { 0 }
+            let reference_len = location.len + extra
+            let room = at.len + reference_len + 2
+            let text = try alloc::make(u8, S){ realloc, &heap, count = room + reference_len }
+            let reference = text[room..]
+            slice::copy(u8){ dst = reference[..location.len], src = location }
+            if let f = fragment {
+                reference[location.len] = '#'
+                slice::copy(u8){ dst = reference[location.len + 1..], src = f }
+            }
+            let next = url::resolve{ base = to, reference, into = text[..room] } iferr err{ error } {
+                free_bytes{ &heap, realloc, bytes = text }
+                return error
+            }
+            if not is_http{ scheme = next.scheme } {
+                free_bytes{ &heap, realloc, bytes = text }
+                return unsupported_scheme
+            }
+            if is_secure{ scheme = to.scheme } and not is_secure{ scheme = next.scheme } {
+                free_bytes{ &heap, realloc, bytes = text }
+                return insecure_redirect
+            }
+            return Hop::moved{ status, text, len = measure_url{ u = next }, elsewhere = not is_same_origin{ a = to, b = next } }
+        }
+
+        // The response, read whole and copied out of the connection's buffer, from `at`.
+        fn keep_response(S) { mut net: Net, mut conn: Connection, mut heap: S, realloc: alloc::Fn(S), at: []u8, response: Response, limit: usize } -> !Fetched {
+            let mut size = at.len
+            for h in response.headers { size = size + h.name.len + h.value.len }
+            let text = try alloc::make(u8, S){ realloc, &heap, count = size }
+            let headers = alloc::make(Header, S){ realloc, &heap, count = response.headers.len } iferr err{ error } {
+                free_bytes{ &heap, realloc, bytes = text }
+                return error
+            }
+            let mut n: usize = 0
+            let url = keep_text{ text, &n, s = at }
+            for h at i in response.headers {
+                let name = keep_text{ text, &n, s = h.name }
+                headers[i] = Header{ name, value = keep_text{ text, &n, s = h.value } }
+            }
+            let mut fetched = Fetched{ status = response.status, headers, body = slice::empty(u8){}, url, text }
+            fetched.body = read_whole_body{ &net, &conn, &heap, realloc, limit } iferr err{ error } {
+                free_fetched{ &heap, realloc, fetched }
+                return error
+            }
+            return fetched
+        }
+
+        // `s` copied after text[..n]: the copy.
+        fn keep_text { text: []mut u8, mut n: usize, s: []u8 } -> []u8 {
+            let from = n
+            n = n + s.len
+            slice::copy(u8){ dst = text[from..n], src = s }
+            return text[from..n]
+        }
+
+        // How many bytes `u` was parsed from.
+        fn measure_url { u: url::Url } -> usize {
+            let mut n = u.path.len
+            if u.scheme.len > 0 { n = n + u.scheme.len + 1 }
+            if let s = u.user { n = n + s.len + 1 }
+            if let s = u.authority { n = n + s.len + 2 }
+            if let s = u.query { n = n + s.len + 1 }
+            if let s = u.fragment { n = n + s.len + 1 }
+            return n
+        }
+
+        fn is_http { scheme: []u8 } -> bool {
+            return url::is_scheme{ scheme, name = "http" } or is_secure{ scheme }
+        }
+
+        fn is_secure { scheme: []u8 } -> bool {
+            return url::is_scheme{ scheme, name = "https" }
+        }
+
+        // Whether two http or https URLs are one origin: the same scheme, host and port.
+        fn is_same_origin { a: url::Url, b: url::Url } -> bool {
+            return is_secure{ scheme = a.scheme } == is_secure{ scheme = b.scheme } and is_same_name{ a = a.host, b = b.host } and a.zone == b.zone
+                and (a.port ifnull { url::default_port{ scheme = a.scheme } ifnull { 0 } }) == (b.port ifnull { url::default_port{ scheme = b.scheme } ifnull { 0 } })
+        }
+
+        // The statuses fetch follows.
+        fn is_redirect { status: u16 } -> bool {
+            return status == 301 or status == 302 or status == 303 or status == 307 or status == 308
+        }
+
+        // Whether a field is about the request's body, which a redirect that drops it drops too.
+        fn is_body_field { name: []u8 } -> bool {
+            if name.len > 8 and is_same_name{ a = name[..8], b = "content-" } { return true }
+            return is_same_name{ a = name, b = "digest" } or is_same_name{ a = name, b = "last-modified" }
+        }
+
+        // Whether a field is for the origin it was given for alone.
+        fn is_secret_field { name: []u8 } -> bool {
+            return is_same_name{ a = name, b = "authorization" } or is_same_name{ a = name, b = "cookie" } or is_same_name{ a = name, b = "proxy-authorization" }
+        }
+
+        // Moves the fields `drops` doesn't name to the front, in order: how many they are.
+        fn keep_fields { headers: []mut Header, drops: fn{ name: []u8 } -> bool } -> usize {
+            let mut n: usize = 0
+            for h in headers {
+                if drops{ name = h.name } { continue }
+                headers[n] = h
+                n = n + 1
+            }
+            return n
+        }
+
         // ---- connections' parts
 
         // Receives some bytes from the stream into `into`: how many, 0 once the peer finished sending.
@@ -859,6 +1415,25 @@ namespace std {
             match stream {
                 plain{ socket } => { _ = try net::send{ &net, socket, bytes } }
                 secure{ tls } => { _ = try tls::write{ &net, stream = tls, bytes } }
+            }
+        }
+
+        // send_to on the connection's stream, which it notes as failed if that fails: it can carry no
+        // other message.
+        fn send_bytes { mut net: Net, mut conn: Connection, bytes: []u8 } -> ! {
+            send_to{ &net, stream = conn.stream, bytes } iferr err{ error } {
+                conn.keep = false
+                conn.failed = true
+                return error
+            }
+        }
+
+        // receive_from on the connection's stream, noting a failure as send_bytes does.
+        fn receive_bytes { mut net: Net, mut conn: Connection, into: []mut u8 } -> !usize {
+            return receive_from{ &net, stream = conn.stream, into } iferr err{ error } {
+                conn.keep = false
+                conn.failed = true
+                return error
             }
         }
 
@@ -894,7 +1469,7 @@ namespace std {
         // sending. The buffer must have room after moving them next to the head.
         fn receive_more { mut net: Net, mut conn: Connection } -> !usize {
             move_to_front{ &conn }
-            let n = try receive_from{ &net, stream = conn.stream, into = conn.buffer[conn.end..] }
+            let n = try receive_bytes{ &net, &conn, into = conn.buffer[conn.end..] }
             conn.end = conn.end + n
             return n
         }
@@ -907,7 +1482,7 @@ namespace std {
                 conn.start = conn.start + k
                 return k
             }
-            return receive_from{ &net, stream = conn.stream, into }
+            return receive_bytes{ &net, &conn, into }
         }
 
         // Reads and drops the body, at most `most` bytes of it: whether it ended.
@@ -933,13 +1508,13 @@ namespace std {
                 slice::copy(u8){ dst = free[n..n + bytes.len], src = bytes }
                 n = n + bytes.len
                 slice::copy(u8){ dst = free[n..n + CHUNK_END.len], src = CHUNK_END }
-                return send_to{ &net, stream = conn.stream, bytes = free[..n + CHUNK_END.len] }
+                return send_bytes{ &net, &conn, bytes = free[..n + CHUNK_END.len] }
             }
             let mut line: [CHUNK_HEAD_MOST]u8
             let n = write_chunk_head{ into = line[..], size = bytes.len }
-            try send_to{ &net, stream = conn.stream, bytes = line[..n] }
-            try send_to{ &net, stream = conn.stream, bytes }
-            try send_to{ &net, stream = conn.stream, bytes = CHUNK_END }
+            try send_bytes{ &net, &conn, bytes = line[..n] }
+            try send_bytes{ &net, &conn, bytes }
+            try send_bytes{ &net, &conn, bytes = CHUNK_END }
         }
 
         // Whether a message's Connection fields keep the connection open after it: HTTP/1.1's
@@ -1413,6 +1988,25 @@ namespace std {
             }
             m = try put{ into, n = m, s = value }
             return put{ into, n = m, s = "\r\n" }
+        }
+
+        // The Host field after into[..n], without an IPv6 address's zone (RFC 6874 §1).
+        fn put_host { into: []mut u8, n: usize, host: []u8 } -> !usize {
+            let mut zone = host.len
+            let mut end = host.len
+            if host.len > 0 and host[0] == '[' {
+                for c at i in host {
+                    if c == '%' and zone == host.len { zone = i }
+                    if c == ']' { end = i }
+                }
+            }
+            if zone >= end { return put_field{ into, n, name = "Host", value = host } }
+            let m = try put_field{ into, n, name = "Host", value = host[..zone] }
+            // In place of the line's end.
+            for c at k in host[end..] {
+                if not is_field_byte{ c } { return malformed{ at = m - 2 + k } }
+            }
+            return put{ into, n = try put{ into, n = m - 2, s = host[end..] }, s = "\r\n" }
         }
 
         // The caller's fields after into[..n]; those the writer writes itself are malformed.

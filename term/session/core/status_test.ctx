@@ -1,0 +1,85 @@
+// What programs say of their state, read out of what they write.
+
+use std::{Mem, Test, heap, list}
+
+namespace term_core_tests {
+    fn get_shown { reports: term::Reports } -> term::Activity { return if let r = term::find_urgent{ reports } { r.state } else { term::Activity::none } }
+    fn get_message { reports: term::Reports } -> []u8 { return if let r = term::find_urgent{ reports } { list::items{ list = r.message } } else { "" } }
+
+    #test
+    fn reads_what_claude_code_and_codex_say { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut r = term::make_reports{ heap = &h }
+        defer term::free_reports{ reports = &r }
+        // As recorded from Claude Code 2.1.358 and Codex 0.180.
+        @expect(&t, term::hear{ reports = &r, bytes = "\x1b]0;title\x07\x1b]7501;state=idle:app=claude-code\x07text" }.changed)
+        @expect(&t, get_shown{ reports = r } == term::Activity::idle)
+        @expect(&t, term::hear{ reports = &r, bytes = "\x1b]7501;state=working:app=claude-code:msg=V3JpdGluZyBwcm9iZS50eHQ=\x07" }.changed)
+        @expect(&t, get_shown{ reports = r } == term::Activity::working)
+        @expect(&t, get_message{ reports = r } == "Writing probe.txt")
+        _ = term::hear{ reports = &r, bytes = "\x1b]7501;state=blocked:app=claude-code:kind=permission:msg=UnVuIHRlc3RzPw\x1b\\" }
+        let urgent = term::find_urgent{ reports = r }
+        @require(&t, urgent != null)
+        @expect(&t, urgent.state == term::Activity::blocked)
+        @expect(&t, urgent.blocked == term::Blocked::permission)
+        @expect(&t, get_message{ reports = r } == "Run tests?")
+        @expect(&t, term::hear{ reports = &r, bytes = "\x1b]7501;state=clear\x07" }.changed)
+        @expect(&t, get_shown{ reports = r } == term::Activity::none)
+        // Codex's question of a folder's trust has an id, and it asks nothing before it reports.
+        _ = term::hear{ reports = &r, bytes = "\x1b]7501;state=blocked:app=codex:kind=permission:id=startup/trust\x1b\\" }
+        @expect(&t, get_shown{ reports = r } == term::Activity::blocked)
+        _ = term::hear{ reports = &r, bytes = "\x1b]7501;state=clear:id=startup\x1b\\" }
+        @expect(&t, get_shown{ reports = r } == term::Activity::none)
+    }
+
+    #test
+    fn a_report_may_be_cut_anywhere { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let whole: []u8 = "ab\x1b[1m\x1b]7501;?\x1b\\\x1b]7501;state=done:msg=UnVuIHRlc3RzPw==\x07cd"
+        for cut in 0..whole.len + 1 {
+            let mut r = term::make_reports{ heap = &h }
+            let a = term::hear{ reports = &r, bytes = whole[..cut] }
+            let b = term::hear{ reports = &r, bytes = whole[cut..] }
+            @expect(&t, (a.asked or b.asked) and get_shown{ reports = r } == term::Activity::done and get_message{ reports = r } == "Run tests?")
+            term::free_reports{ reports = &r }
+        }
+    }
+
+    #test
+    fn a_wrong_report_changes_nothing { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut r = term::make_reports{ heap = &h }
+        defer term::free_reports{ reports = &r }
+        _ = term::hear{ reports = &r, bytes = "\x1b]7501;state=working\x07" }
+        for bad in ["state=asleep", "msg=UnVu", "state=done:msg=!!", "state=done:msg=GwE=", "state=done:msg=/w==", "state=done:id=a b", ""] {
+            @expect(&t, not term::hear{ reports = &r, bytes = "\x1b]7501;" }.changed)
+            _ = term::hear{ reports = &r, bytes = bad }
+            @expect(&t, not term::hear{ reports = &r, bytes = "\x07" }.changed)
+        }
+        // Longer than a report may be.
+        _ = term::hear{ reports = &r, bytes = "\x1b]7501;state=done:msg=" }
+        for _ in 0..term::STATUS_MOST { _ = term::hear{ reports = &r, bytes = "A" } }
+        @expect(&t, not term::hear{ reports = &r, bytes = "\x07" }.changed)
+        @expect(&t, get_shown{ reports = r } == term::Activity::working)
+    }
+
+    #test
+    fn the_most_urgent_is_shown { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut r = term::make_reports{ heap = &h }
+        defer term::free_reports{ reports = &r }
+        _ = term::hear{ reports = &r, bytes = "\x1b]7501;state=blocked:id=a/b:msg=UnVuIHRlc3RzPw==\x07\x1b]7501;state=working:app=x\x07\x1b]7501;state=done:id=c\x07" }
+        @expect(&t, get_shown{ reports = r } == term::Activity::blocked)
+        let urgent = term::find_urgent{ reports = r }
+        @require(&t, urgent != null)
+        @expect(&t, term::find_app{ reports = r, record = urgent } == "x")
+        // Those beneath an id go with it.
+        _ = term::hear{ reports = &r, bytes = "\x1b]7501;state=clear:id=a\x07" }
+        @expect(&t, get_shown{ reports = r } == term::Activity::done)
+        // A shell's prompt: what was going on no longer is, and what was finished stays.
+        _ = term::hear{ reports = &r, bytes = "\x1b]133;A\x07" }
+        @expect(&t, get_shown{ reports = r } == term::Activity::done and r.records.len == 1)
+        _ = term::hear{ reports = &r, bytes = "\x1bc" }
+        @expect(&t, get_shown{ reports = r } == term::Activity::none)
+    }
+}

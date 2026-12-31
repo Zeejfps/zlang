@@ -6,7 +6,7 @@ key enter
 await "terminal 1" "second."
 frames 2
 # a double click on a word, a triple on a line
-move 533 92
+move 583 92
 frames 1
 down
 frames 1
@@ -25,25 +25,25 @@ key v ctrl shift
 hold
 frames 3
 await "terminal 1" "fake> two/three.txt"
-move 533 108
+move 583 108
 down 0 3
 frames 1
 up
 frames 3
 shot {shot}-line.png
 # a drag, over two rows; then a box
-move 493 92
+move 543 92
 down
 frames 1
-move 523 92
+move 573 92
 frames 1
-move 543 109
+move 593 109
 frames 2
 up
 frames 3
 shot {shot}-drag.png
 hold shift
-move 593 92
+move 643 92
 down
 frames 1
 up
@@ -51,10 +51,10 @@ hold
 frames 3
 shot {shot}-more.png
 hold alt
-move 497 92
+move 547 92
 down
 frames 1
-move 523 116
+move 573 116
 frames 2
 up
 hold

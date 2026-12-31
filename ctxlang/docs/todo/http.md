@@ -1,11 +1,9 @@
 # HTTP: design
 
-Status: **design**, threads.md's item 1, after net.md. **Built: `url`** (Order of work, 1), as
-std/url.ctx, **the core** (2 and 3), **the server** (6) with the part of the connections it
-needs, as std/http.ctx, and **base64, sha1 and WebSocket** (7 and 8), as std/base64.ctx,
-std/sha1.ctx and std/websocket/ (a module), with std/random.ctx for the client's keys; the client (4
-and 5) isn't. HTTP/1.1, client and
-server, written in ctxlang over `net` and `tls` (net.md), with URLs (`url`) and WebSocket
+Status: **built** (Order of work, 1 to 8), threads.md's item 1, after net.md: `url` as std/url.ctx;
+the core, connections, the client, `fetch` and the server as std/http.ctx; and base64, sha1 and
+WebSocket as std/base64.ctx, std/sha1.ctx and std/websocket/ (a module), with std/random.ctx for the
+client's keys. HTTP/1.1, client and server, written in ctxlang over `net` and `tls` (net.md), with URLs (`url`) and WebSocket
 (`websocket`) beside it.
 
 ## Why
@@ -51,7 +49,7 @@ fn main { mut io: Io, mut net: Net, mut mem: Mem, args: Args } -> i32 {
 }
 ```
 
-Three levels, each usable alone:
+Four levels, each usable alone:
 
 1. **The core** (sans-IO): parsing a message head in a buffer into slices, deciding how its body is
    framed, decoding and encoding chunked bodies, writing heads into a buffer. No capability; runs in the
@@ -59,7 +57,10 @@ Three levels, each usable alone:
 2. **Connections**: a `Connection` over a socket or a TLS stream, with a buffer the caller gives;
    `send_request`, `read_response`, `read_body` for a client, `read_request`, `send_response` for a
    server. Blocking, cancellable through `net`.
-3. **Helpers**: `fetch` (a whole request with redirects, the body into an allocator) and
+3. **A client from a URL**: `connect` looks the host up, connects, and begins TLS if the scheme asks
+   for it; the program then uses the connection as in 2, so it can stream a body of any length each
+   way. `close` ends it.
+4. **Helpers**: `fetch` (a whole request with redirects, the body into an allocator), over 3, and
    `serve_connection` (one connection's requests, each answered by the program's function).
 
 ## The core
@@ -305,7 +306,8 @@ namespace http {
     }
 
     // Writes a request's head, and its body if it is `bytes`. A body that is `length` or
-    // `chunked` follows with write_body and finish_body.
+    // `chunked` follows with write_body and finish_body. net::closed, having sent nothing, if the
+    // connection can't carry another request (Response.keep_alive was false, or it failed).
     fn send_request { mut net: Net, mut conn: Connection, request: Request } -> !
 
     // Writes some of a body: all of `bytes`, as a chunk if it is chunked. A `length` body fails
@@ -317,7 +319,7 @@ namespace http {
     fn finish_body { mut net: Net, mut conn: Connection } -> !
 
     // Reads a response's head into the connection's buffer and `headers`. 1xx responses but
-    // 101 are read and passed over.
+    // 101 are read and passed over. no_response if the connection ended before a byte of one came.
     fn read_response { mut net: Net, mut conn: Connection, mut headers: []mut Header } -> !Response
 
     // Reads at most into.len bytes of the body: how many, 0 at its end. Chunked bodies come
@@ -338,6 +340,35 @@ HTTP/1.1's default unless either end said `Connection: close`, and HTTP/1.0's on
 `Connection: keep-alive`; an `until_close` body ends it. Sending a request while the last response's
 body is unread is the program's error, and panics, as a task handle's misuse does: reading or
 discarding it is a decision about the server's bandwidth that http won't make silently.
+
+**A connection the server closed while it was idle** shows only when the next request is made on it,
+and a program that reuses connections must tell that from a response cut short: after the first it may
+send the request again on a new connection, after the second the server has surely acted on it.
+`read_response` fails with `no_response` when the connection ended before one byte of a response came,
+by the peer finishing, by a reset, or over TLS without close_notify, and with `ended_early` (or the
+stream's error) once any byte has. After `no_response` on a reused connection, a program may repeat a
+request whose method is idempotent (RFC 9110 §9.2.2); whether to is its choice, since a server may
+have run the request and died before it answered. http never repeats one itself.
+
+**A connection that holds bytes nobody asked for** can't carry a request: what a server sent between a
+response's end and the next request (a 408 as it closes an idle connection) would be read as that
+request's response. `send_request` finds the buffer not empty and fails with `net::closed`.
+
+**A server that answers before it has the whole body**, with a 413 or a 401, may close at once, and the
+send then fails with `net::reset` or `net::closed` while the response waits to be read. So a failed
+send doesn't end the exchange: after `send_request`, `write_body` or `finish_body` fails with the
+stream's error, `read_response` may be called, and gives the response if it arrived or `no_response`
+if it didn't. A response may also be read before the body is finished, with nothing failed. Either
+way a request's body that wasn't all sent makes `keep_alive` false. It is a best effort, as in every
+client: a reset can destroy a response the system had received but the program hadn't read, which is
+why a server should linger (Serving, Built). A server that answers, neither reads nor closes, and so
+blocks the send, is stopped by the caller's deadline.
+
+**A request without a body** says `Content-Length: 0` when its method is POST, PUT or PATCH, for which
+a server expects one (RFC 9110 §8.6), and nothing about a body otherwise.
+
+**After 101**, or a 2xx to CONNECT, HTTP is over on the connection: `take_over` gives the stream and the
+bytes that arrived past the head, as it does a server's handler.
 
 **No pool.** http keeps no connections between calls. A pool is state shared by tasks (a lock, memory,
 connections keyed by host and TLS config, idle limits, and what to do with a connection the server
@@ -362,6 +393,89 @@ store (domains, paths, the public suffix list), the program's to keep. Basic aut
 header with base64 (`base64`, WebSocket's package); Digest and other schemes are out of scope, since
 servers that use them use them with TLS-terminated proxies and they are a header each way over this
 API.
+
+Built (Order of work, 4) as declared, with what building it settled:
+
+- **`Connection` has three more fields**: `asked`, whether the last request was HEAD, CONNECT or
+  another, which its response's framing needs (`method_head` is a server's alone: it stops a body
+  being written, and a client's HEAD may have one); `awaiting`, a request sent whose response isn't
+  read; and `failed`, a send or a receive that failed, after which `close` sends nothing.
+- **The order of `send_request`'s refusals**: an unread body panics; a connection that can't carry a
+  request is `net::closed`; an unread response, or an unfinished body, panics.
+- **`net::aborted` counts as the peer ending the connection**, beside `net::reset`, `net::closed` and
+  `tls::truncated`: Windows says it of a connection it gave up on.
+- **`read_whole_body` allocates as bytes arrive**, doubling, whatever length the peer claimed, but for
+  a claim of at most 1 MiB, which it takes at once. A claim past `limit` fails before anything is read.
+
+### From a URL
+
+```
+namespace http {
+    // A client's connection with what is under it: the socket and, for https, the TLS stream. The
+    // caller's, zero until `connect` fills it. Requests go on `client.conn`. It isn't copied or
+    // moved while it is connected: `conn` points to `session`.
+    struct Client {
+        conn: Connection,
+        socket: net::Socket,
+        session: tls::Stream,
+        connected: bool,
+        secure: bool,
+    }
+
+    // At least this many bytes for connect's buffer: TLS's records, and 16 KiB for heads.
+    const CLIENT_BUFFER: usize = tls::BUFFER + 16384
+
+    // Looks up `to`'s host, connects to its port or its scheme's, and for https (and wss) begins
+    // TLS, checked for that host against `config`, or against the system's roots if it is null.
+    // Failed, nothing is left open. unsupported_scheme but for http, https, ws and wss.
+    fn connect { mut net: Net, mut client: Client, to: url::Url, config: ?tls::ClientConfig, buffer: []mut u8 } -> !
+
+    // Ends TLS and closes the socket, whatever state the connection is in. Nothing if it isn't
+    // connected, so it may stand in a defer.
+    fn close { mut net: Net, mut client: Client }
+
+    // A GET of `to`: its target and its authority as Host, for the program to change.
+    fn make_request { to: url::Url } -> Request
+}
+```
+
+A download of any size, or a stream of events that never ends, in a fixed amount of memory:
+
+```
+fn download { mut net: Net, to: url::Url, sink: &fn{ bytes: []u8 } -> ! } -> !u16 {
+    let mut buffer: [http::CLIENT_BUFFER]u8
+    let mut client: http::Client
+    try http::connect{ &net, &client, to, config = null, buffer = buffer[..] }
+    defer http::close{ &net, &client }
+    try http::send_request{ &net, conn = &client.conn, request = http::make_request{ to } }
+    let mut fields: [100]http::Header
+    let mut headers = fields[..]
+    let response = try http::read_response{ &net, conn = &client.conn, &headers }
+    let mut chunk: [65536]u8
+    while true {
+        let n = try http::read_body{ &net, conn = &client.conn, into = chunk[..] }
+        if n == 0 { break }
+        try sink{ bytes = chunk[..n] }
+    }
+    return response.status
+}
+```
+
+- **The place is the caller's**, as `tls::Stream` is, because `conn` points to `session`: a `Client`
+  returned by value would leave that pointer behind.
+- **It follows no redirects**: the program sees the 3xx, and `fetch` is for one that doesn't want to.
+- **ALPN**: a config that offers other protocols may have the server choose one, `h2` say, which this
+  isn't. Anything chosen but `http/1.1` fails with `tls::incompatible`.
+- **`close` sends close_notify** if the connection failed nowhere, and doesn't wait for the peer's.
+- **User information** in the URL isn't sent: RFC 9110 §4.2.4 deprecates it, and a program that wants
+  Basic authentication writes the field.
+- **Host** is written without an IPv6 zone, which means something only on this machine (RFC 6874 §1),
+  and a **target** that is only a query with "/" before it: the writers of a request's head do both,
+  so `Url`'s slices can be passed as they are.
+- **ws and wss** connect too, so a WebSocket client gives `client.conn.stream` to `websocket::connect`.
+
+Built (Order of work, 5) as declared. The buffer's first `tls::BUFFER` bytes are TLS's and unused over
+http, so the longest head is the same over both.
 
 ### A server's
 
@@ -503,8 +617,10 @@ namespace http {
         tls: ?tls::ClientConfig = null, // for https: null makes one that trusts the system's roots, for this call
     }
 
-    // A response, all of it in memory from the allocator: its head copied, its body.
-    struct Fetched { status: u16, headers: []Header, body: alloc::Bytes, url: []u8 }
+    // A response, all of it in memory from the allocator: its fields, its body, and `text`, the
+    // copied bytes that `headers` and `url` are slices of. `url` is the one that answered, after
+    // any redirects.
+    struct Fetched { status: u16, headers: []mut Header, body: alloc::Bytes, url: []u8, text: alloc::Bytes }
 
     // Sends a request to `url` on a connection of its own, follows redirects, and reads the
     // final response whole. The connection is closed before it returns. Statuses aren't errors:
@@ -519,17 +635,30 @@ namespace http {
 response. `fetch` is for the program that wants a resource and doesn't care how many hops it took; the
 rules are browsers' and RFC 9110 §15.4's:
 
-1. 301, 302 and 303 repeat as GET without a body, unless 301 or 302 answered a GET or HEAD, which
-   repeat as they were. 307 and 308 repeat the method and body.
-2. `Location` is resolved against the URL that gave it (`url::resolve`).
-3. To another origin (scheme, host or port), `Authorization`, `Cookie` and `Proxy-Authorization` are
-   dropped from `options.headers`.
-4. From https to http fails with `insecure_redirect`: a redirect must not move a request off TLS
+1. 301 and 302 repeat a POST as GET without its body, and any other method as it was, body
+   included. 303 repeats a HEAD as HEAD and every other method as GET without a body. 307 and 308
+   repeat the method and body.
+2. When the body is dropped, so are the fields that described it: those named `Content-*`, `Digest`
+   and `Last-Modified` (RFC 9110 §15.4).
+3. `Location` is resolved against the URL that gave it (`url::resolve`), and takes its fragment if it
+   has none of its own (RFC 9110 §10.2.2). A 3xx without a `Location` is the response, as are 300,
+   304 and any other status.
+4. To another origin (scheme, host or port), `Authorization`, `Cookie` and `Proxy-Authorization` are
+   dropped from `options.headers`, and stay dropped if a later redirect comes back.
+5. From https to http fails with `insecure_redirect`: a redirect must not move a request off TLS
    without the program choosing to.
-5. Past `options.redirects`, `too_many_redirects`.
+6. Past `options.redirects`, `too_many_redirects`.
 
-`fetch`'s connection buffer (16 KiB) and TLS buffer are on its stack, so a task that fetches needs
+**`fetch` is `connect`, `send_request`, `read_response`, `read_whole_body` and `close`**, once per hop,
+with `Connection: close`. When a send fails because the server closed, it reads the response, if one
+came, and otherwise fails with the send's error. It never repeats a request on its own.
+
+`fetch`'s buffer (`CLIENT_BUFFER`, 52 KiB) is on its stack, so a task that fetches needs
 about 60 KiB of stack for it, within a worker's 8 MiB and the Evented default's 256 KiB.
+
+Built (Order of work, 5) as declared. A response's fields are at most 100 (`too_many_headers`) and its
+head at most 16 KiB (`head_too_large`). Tested in tests/cases/Http/client_python_peers, with the
+connections, and against public servers by hand in tests/manual/fetch_system.ctx.
 
 **An https URL without `options.tls`** gets a config made for the call with `Trust::system`, and
 freed before `fetch` returns, also when a redirect leads from http to https. Making one loads the
@@ -1132,13 +1261,14 @@ namespace http {
     error unsupported_version           // not HTTP/1.0 or 1.1
     error unsupported_coding            // a transfer coding other than chunked
     error ended_early                   // the connection ended inside a message
-    error unsupported_scheme            // fetch: not http or https
+    error no_response                   // the connection ended before a byte of a response came
+    error unsupported_scheme            // connect: not http, https, ws or wss; fetch: not http or https
     error too_many_redirects
     error insecure_redirect             // fetch: from https to http
     error timed_out                     // serve_connection: a head that began didn't arrive whole within Limits
 
     type Error = error(tls::Error, url::bad_url, alloc::out_of_memory, malformed, head_too_large, too_many_headers,
-                       body_too_large, unsupported_version, unsupported_coding, ended_early, unsupported_scheme,
+                       body_too_large, unsupported_version, unsupported_coding, ended_early, no_response, unsupported_scheme,
                        too_many_redirects, insecure_redirect, timed_out, ..)
 }
 
@@ -1173,7 +1303,10 @@ As net.md's: corpus programs, Python peers from `sys.executable`, ports from 0.
    path: a fixed body, a chunked body, a body until close, HEAD, 204, 304, a 100 then 200, a redirect
    chain across two Python servers, a redirect loop, a redirect to another origin (the test checks
    `Authorization` was dropped), keep-alive with three requests on one connection, `Connection: close`,
-   a server that closes mid-body (`ended_early`). Over TLS: the same server wrapped with `ssl` and
+   a server that closes mid-body (`ended_early`), one that closes a kept-alive connection between
+   requests (`no_response`), one that answers 413 and closes without reading the body, a request on a
+   connection with unasked-for bytes. Redirects of each status with GET, HEAD, POST and PUT, the server
+   saying which method, body and fields came. Over TLS: the same server wrapped with `ssl` and
    net.md's test certificates, `fetch` with `Trust::roots`, and https to http refused.
 3. **Server against Python**: `urllib.request` and `http.client` requests to a ctxlang server: GET,
    POST with a length body and with a chunked body, `Expect: 100-continue`, keep-alive, pipelined
@@ -1200,11 +1333,12 @@ After net.md's packages 1 to 8 (1, `task::wait_all_for`, for 6), and its 9 to 11
    cases. **Built** (The core, Built).
 3. **Bodies.** `Framing` and its decision, `Body`, the chunked decoder and encoder. Verified: Testing
    1's framing and chunked cases, split at every byte. **Built** (The core, Built).
-4. **A client over sockets.** `Stream` (plain), `Connection`, `open`, `send_request`, `write_body`,
-   `finish_body`, `read_response`, `read_body`, `read_whole_body`, `discard_body`, keep-alive.
-   Verified: Testing 2 without TLS or redirects.
-5. **TLS and fetch.** `Stream::secure`, `fetch` with its redirect rules, `free_fetched`. Verified:
-   Testing 2 whole.
+4. **A client over sockets.** `send_request`, `read_response`, `read_whole_body`, keep-alive,
+   `no_response`, and `take_over` for a client; the rest of the connection came with the server (6).
+   Verified: Testing 2 without TLS or redirects. **Built** (A client's).
+5. **From a URL, and fetch.** `Client`, `connect`, `close`, `make_request`, then `fetch` over them
+   with its redirect rules, `free_fetched`. `Stream::secure` is built. Verified: Testing 2 whole.
+   **Built** (From a URL; Fetch).
 6. **The server.** `read_request`, `send_continue`, `send_response`, `serve_connection` with `Limits`
    and its head deadline, `respond`, the error responses. Verified: Testing 3, and the small server
    above compiled as a test. **Built** (Serving, Built), with the connection level it needs (`Stream`
@@ -1280,6 +1414,16 @@ Each package also updates spec §17's table for what it adds.
    connection a failure and a program map errors back to statuses to log its refusals; a refusal
    as an error that carries the status, which would put a client's mistake among the server's
    failures; and an `on_refused` hook, which could give a log no more than the value does.
+20. **`connect` between the connection and `fetch`** (From a URL). Rejected: `fetch` alone, which
+   leaves a program that streams a body to write the lookup, TLS and their cleanup itself; a `fetch`
+   that hands each piece of the body to a callback, which can't also stream a request's body or keep
+   the connection; and `connect` returning a `Client`, whose connection would point to where its TLS
+   stream was.
+21. **`no_response` is an error of its own** (A client's), so a program can decide to repeat a request.
+   Rejected: null, as `read_request` gives, since to a client it is a failure and `try` should pass it
+   on; and http repeating the request itself, which only the program knows to be safe.
+22. **A failed send leaves the response readable** (A client's). Rejected: `send_request` reading the
+   response itself when a send fails, which can't cover a body the program writes.
 
 ## Open questions
 

@@ -53,6 +53,7 @@ namespace zultree3 {
         profiles{ profile: u64 },       // the one that is shown, 0 for none
         customize{ repo: u64 },
         rename_terminal{ tab: u64 },
+        new_agent,                                  // agent_dialog.ctx
         paste_lines{ tab: u64, lines: usize },      // into a terminal; `text` is the first
         // disk_dialogs.ctx. `text` is the path of what is thrown away.
         new_entry{ repo: u64, folder: bool },
@@ -222,6 +223,7 @@ namespace zultree3 {
             remove_module{ repo } => { show_remove_module{ &ui, &app, repo } }
             profiles{ profile } => { show_profiles{ &ui, &app, profile } }
             customize{ repo } => { show_customize{ &ui, &fs, &app, repo } }
+            new_agent => { show_new_agent{ &ui, &app } }
             rename_terminal{ tab } => { show_rename_terminal{ &ui, &app, tab } }
             paste_lines{ tab, lines } => { show_paste{ &ui, &app, tab, lines } }
             new_entry{ repo, folder } => { show_new_entry{ &ui, &fs, &app, repo, folder } }
@@ -254,7 +256,8 @@ namespace zultree3 {
         let words = ui::take_text{ &ui }
         add_words{ &ui, text = words }
         add_path{ &ui, text = found.path }
-        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_remove{ lang }, danger = true, status = if has_live{ app, repo } { Status::ask{ text = tr::remove_terminal{ lang } } } else { Status::hint{ text = tr::remove_note{ lang } } }, .. } }
+        let loss = get_loss_status{ &ui, app, repo, shell = if has_live{ app, repo } { tr::remove_terminal{ lang } } else { "" } }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_remove{ lang }, danger = true, status = if loss is nothing { Status::hint{ text = tr::remove_note{ lang } } } else { loss }, .. } }
         if pressed == Pressed::go {
             close_dialog{ &app }
             forget_repo{ &app, repo }
