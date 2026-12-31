@@ -1,12 +1,13 @@
 // The identity profiles: a list of them at the left, and at the right the one picked, to be changed. Another
-// that is picked, or a new one, keeps what was changed of this one; to delete one is asked about first, over
-// the dialog.
+// that is picked, or a new one, keeps what was changed of this one, and waits while that can't be; to delete one
+// is asked about first, over the dialog.
 
 use std::list
 
 namespace zultree3 {
-    // In the form: `name` the profile's, `more` the author's, `last` the email, `was` the SSH key, `remote`
-    // the host, `branch` the owner and `account` the account's name.
+    // In the form: `name` the profile's, `more` the author's, `last` the email, and `was` the SSH key. The first of
+    // `checks`: it was saved, and is as it was then. The accounts and the repos aren't the form's: accounts.ctx and
+    // profile_repos.ctx change them in the store.
     fn open_profiles { mut app: App, profile: u64 } {
         let mut first = profile
         if store::find_profile_at{ store = app.store, profile } == null { first = if store::count_profiles{ store = app.store } > 0 { store::get_profile{ store = app.store, at = 0 }.id } else { 0 } }
@@ -20,7 +21,9 @@ namespace zultree3 {
 
     fn load_profile { mut app: App, profile: u64 } {
         let f = &app.dialog.form
-        for text in [&f.name, &f.more, &f.last, &f.was, &f.remote, &f.branch, &f.account] { list::clear{ list = &text.* } }
+        for text in [&f.name, &f.more, &f.last, &f.was] { list::clear{ list = &text.* } }
+        f.checks[0] = false
+        app.adding = Adding::none
         set_account_note{ &app, step = NOTE_PLAIN, text = "", words = "" }
         app.dialog.kind = DialogKind::profiles{ profile }
         let p = find_profile{ app, profile } ifnull { return }
@@ -28,50 +31,40 @@ namespace zultree3 {
         set_text{ into = &f.more, text = p.author }
         set_text{ into = &f.last, text = p.email }
         set_text{ into = &f.was, text = p.ssh_key }
-        set_text{ into = &f.account, text = p.account.name }
-        if p.matches.len > 0 {
-            set_text{ into = &f.remote, text = p.matches[0].host }
-            set_text{ into = &f.branch, text = p.matches[0].owner }
-        }
         note_change{ &app }
     }
 
-    // Whether the fields say something else than the profile, and it has a name still.
+    fn has_profile_name { app: App } -> bool { return see_name{ text = app.dialog.form.name }.len > 0 }
+
+    fn get_profile_status { app: App, profile: u64, changed: bool } -> Status {
+        let lang = app.lang
+        if profile == 0 { return Status::hint{ text = tr::profile_none{ lang } } }
+        if not has_profile_name{ app } { return Status::bad{ text = tr::profile_no_name{ lang } } }
+        if changed { return Status::hint{ text = tr::profile_unsaved{ lang } } }
+        return if app.dialog.form.checks[0] { Status::good{ text = tr::profile_saved{ lang } } } else { Status::nothing }
+    }
+
+    // Whether the fields say something else than the profile.
     fn has_new_profile { app: App, profile: u64 } -> bool {
         let p = find_profile{ app, profile } ifnull { return false }
         let f = &app.dialog.form
-        if see_name{ text = f.name }.len == 0 { return false }
-        let host: []u8 = if p.matches.len > 0 { p.matches[0].host } else { "" }
-        let owner: []u8 = if p.matches.len > 0 { p.matches[0].owner } else { "" }
-        if see_account{ app, profile } != p.account { return true }
-        return see_name{ text = f.name } != p.name or see_name{ text = f.more } != p.author or see_name{ text = f.last } != p.email or see_name{ text = f.was } != p.ssh_key or see_name{ text = f.remote } != host or see_name{ text = f.branch } != owner
+        return see_name{ text = f.name } != p.name or see_name{ text = f.more } != p.author or see_name{ text = f.last } != p.email or see_name{ text = f.was } != p.ssh_key
     }
 
-    // Servers past the first are only in the store's file, and stay.
     fn keep_profile { mut app: App, profile: u64 } {
-        if not has_new_profile{ app, profile } { return }
-        keep_fields{ &app, profile } iferr err{ error } { note_trouble{ &app, error } }
+        if not has_new_profile{ app, profile } or not has_profile_name{ app } { return }
+        keep_fields{ &app, profile } iferr err{ error } {
+            note_trouble{ &app, error }
+            return
+        }
+        app.dialog.form.checks[0] = true
         note_change{ &app }
     }
 
     fn keep_fields { mut app: App, profile: u64 } -> ! {
         let old = find_profile{ app, profile } ifnull { return }
         let f = &app.dialog.form
-        let mut keep = work::make_keep{ heap = app.heap }
-        defer work::free_keep{ &keep }
-        let host = see_name{ text = f.remote }
-        let matches = try work::keep_room(store::Match){ keep = &keep, count = old.matches.len + 1 }
-        let mut n: usize = 0
-        if host.len > 0 {
-            matches[0] = store::Match{ host, owner = see_name{ text = f.branch } }
-            n = 1
-        }
-        for m at i in old.matches {
-            if i == 0 { continue }
-            matches[n] = m
-            n = n + 1
-        }
-        try store::change_profile{ store = &app.store, profile = store::Profile{ id = profile, name = see_name{ text = f.name }, author = see_name{ text = f.more }, email = see_name{ text = f.last }, ssh_key = see_name{ text = f.was }, account = see_account{ app, profile }, matches = matches[..n] } }
+        try store::change_profile{ store = &app.store, profile = store::Profile{ id = profile, name = see_name{ text = f.name }, author = see_name{ text = f.more }, email = see_name{ text = f.last }, ssh_key = see_name{ text = f.was }, accounts = old.accounts, matches = old.matches } }
         try give_profiles{ &app }
     }
 
@@ -96,7 +89,7 @@ namespace zultree3 {
     fn show_profiles { mut ui: ui::Ui, mut app: App, profile: u64 } {
         let lang = ui.lang
         let t = ui.theme
-        let frame = begin_still_frame{ &ui, name = "profiles", title = tr::profiles_title{ lang }, size = FrameSize{ width = 760.0, height = 580.0 }, busy = is_busy{ app } }
+        let frame = begin_still_frame{ &ui, name = "profiles", title = tr::profiles_title{ lang }, size = FrameSize{ width = 760.0, height = 620.0 }, busy = is_busy{ app } }
         let both = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 16.0, .. } }
         // While it signs in, all but that waits.
         let still = not is_busy{ app }
@@ -129,40 +122,81 @@ namespace zultree3 {
             ui::end{ &ui, scope = card }
         }
         let f = &app.dialog.form
+        let nameless = profile != 0 and not has_profile_name{ app }
         let mut entered = false
         {
             let col = ui::begin_scroll{ &ui, id = "profile fields", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 8.0, .. }, .. } }
-            if add_form_field{ &ui, name = "profile name", label = tr::profile_name{ lang }, text = &f.name, hint = tr::profile_name_hint{ lang }, enabled } { entered = true }
-            if add_form_field{ &ui, name = "profile author", label = tr::profile_author{ lang }, text = &f.more, hint = "Jane Dev", enabled } { entered = true }
-            if add_form_field{ &ui, name = "profile email", label = tr::profile_email{ lang }, text = &f.last, hint = "jane@company.com", enabled } { entered = true }
+            if add_profile_text{ &ui, name = "profile name", label = tr::profile_name{ lang }, text = &f.name, example = tr::profile_name_hint{ lang }, enabled, wrong = nameless, width = ui::GROW } { entered = true }
+            add_profile_heading{ &ui, text = tr::profile_commits{ lang } }
+            {
+                let pair = begin_field_pair{ &ui }
+                if add_profile_text{ &ui, name = "profile author", label = tr::profile_author{ lang }, text = &f.more, example = "Jane Dev", enabled, wrong = false, width = ui::take{ part = 0.5 } } { entered = true }
+                if add_profile_text{ &ui, name = "profile email", label = tr::profile_email{ lang }, text = &f.last, example = "jane@company.com", enabled, wrong = false, width = ui::take{ part = 0.5 } } { entered = true }
+                ui::end{ &ui, scope = pair }
+            }
+            add_profile_heading{ &ui, text = tr::profile_signs_in{ lang } }
+            show_accounts_field{ &ui, &app, profile }
             {
                 let part = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 3.0, .. } }
                 add_form_label{ &ui, label = tr::profile_key{ lang } }
                 let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::center, .. } }
-                if add_bare_field{ &ui, name = "profile key", text = &f.was, hint = "~/.ssh/id_work", enabled } { entered = true }
+                if add_bare_field{ &ui, name = "profile key", text = &f.was, hint = write_example{ &ui, example = "~/.ssh/id_work" }, enabled } { entered = true }
                 if ui::add_button{ &ui, label = tr::button_browse{ lang }, opts = ui::Opts{ id = "browse", enabled, .. } } {
                     set_text{ into = &app.wish_text, text = get_parent_of{ path = see_name{ text = f.was } } }
                     app.wish = Wish{ kind = WishKind::pick_key }
                 }
                 ui::end{ &ui, scope = row }
-                add_form_note{ &ui, text = tr::profile_key_note{ lang } }
                 ui::end{ &ui, scope = part }
             }
-            show_account_field{ &ui, &app, profile }
-            if add_noted_field{ &ui, name = "profile host", label = tr::profile_host{ lang }, text = &f.remote, hint = "github.com", note = tr::profile_host_note{ lang }, enabled } { entered = true }
-            if add_noted_field{ &ui, name = "profile owner", label = tr::profile_owner{ lang }, text = &f.branch, hint = "your-org", note = tr::profile_owner_note{ lang }, enabled } { entered = true }
+            add_profile_heading{ &ui, text = tr::profile_repos{ lang } }
+            show_repos_field{ &ui, &app, profile, enabled }
             ui::end{ &ui, scope = col }
         }
         ui::end{ &ui, scope = both }
-        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_save{ lang }, can_go = has_new_profile{ app, profile }, plain = true, away = tr::button_close{ lang }, entered, .. } }
+        let changed = has_new_profile{ app, profile }
+        let right = profile == 0 or has_profile_name{ app }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_save{ lang }, can_go = changed and right, status = get_profile_status{ app, profile, changed }, away = tr::button_close{ lang }, entered, .. } }
         if pressed == Pressed::go { keep_profile{ &app, profile } }
-        if adds and still { add_new_profile{ &app, shown = profile } } else if pick != 0 and pick != profile and still and app.asking_profile == 0 {
+        // What can't be saved isn't left behind: the status says what is wrong with it.
+        let leaves = still and (right or not changed)
+        if adds and leaves { add_new_profile{ &app, shown = profile } } else if pick != 0 and pick != profile and leaves and app.asking_profile == 0 {
             keep_profile{ &app, profile }
             load_profile{ &app, profile = pick }
         }
         answer_frame{ &app, pressed }
         if app.asking_profile != 0 { show_profile_question{ &ui, &app, shown = profile } }
-        if app.leaving.len > 0 { show_sign_out_question{ &ui, &app, profile } }
+        match app.adding {
+            none => {}
+            account => { show_add_account{ &ui, &app, profile } }
+            owner => { show_add_owner{ &ui, &app, profile } }
+        }
+        if app.leaving.len > 0 { show_sign_out_question{ &ui, &app } }
+    }
+
+    fn add_profile_heading { mut ui: ui::Ui, text: []u8 } {
+        let t = ui.theme
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ top = 6.0, .. }, .. } }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.text, font = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = el }
+    }
+
+    // Two fields beside each other, as wide.
+    fn begin_field_pair { mut ui: ui::Ui } -> ui::Scope {
+        return ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 10.0, .. } }
+    }
+
+    fn write_example { mut ui: ui::Ui, example: []u8 } -> []u8 {
+        ui::write_fmt{ &ui, text = tr::profile_example{ lang = ui.lang, example, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    fn add_profile_text { mut ui: ui::Ui, name: []u8, label: []u8, mut text: git::Text, example: []u8, enabled: bool, wrong: bool, width: ui::Size } -> bool {
+        let hint = write_example{ &ui, example }
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width, gap = 3.0, .. } }
+        add_form_label{ &ui, label }
+        let entered = add_checked_field{ &ui, name, &text, hint, enabled, wrong }
+        ui::end{ &ui, scope = col }
+        return entered
     }
 
     // What the file picker answered.
@@ -181,12 +215,24 @@ namespace zultree3 {
     fn show_profile_row { mut ui: ui::Ui, mut app: App, p: store::Profile, over: bool, selected: bool } {
         let t = ui.theme
         let key = ui::push_key{ &ui, key = p.id }
+        let mut name = p.name
+        let mut email = p.email
+        // The one shown, as it is typed; copied, as the fields may move their text in this frame.
+        if app.dialog.kind is profiles{ profile } { if profile == p.id {
+            let typed = see_name{ text = app.dialog.form.name }
+            if typed.len > 0 {
+                ui::write_fmt{ &ui, text = @fmt("{}", typed) }
+                name = ui::take_text{ &ui }
+            }
+            ui::write_fmt{ &ui, text = @fmt("{}", see_name{ text = app.dialog.form.last }) }
+            email = ui::take_text{ &ui }
+        } }
         let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 1.0, .. } }
-        ui::add_text{ &ui, text = p.name, style = ui::TextStyle{ color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
-        if p.email.len > 0 { ui::add_text{ &ui, text = p.email, style = ui::TextStyle{ size = get_small{ theme = t }, color = if selected { t.text } else { t.text_muted }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } } }
+        ui::add_text{ &ui, text = name, style = ui::TextStyle{ color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        if email.len > 0 { ui::add_text{ &ui, text = email, style = ui::TextStyle{ size = get_small{ theme = t }, color = if selected { t.text } else { t.text_muted }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } } }
         ui::end{ &ui, scope = col }
         let id = ui::make_id{ ui, name = "profile row" }
-        ui::describe_text{ &ui, id, role = ui::Role::label, label = "profile row", value = 0.0, flags = if selected { ui::NODE_SELECTED } else { 0 }, text = p.name }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "profile row", value = 0.0, flags = if selected { ui::NODE_SELECTED } else { 0 }, text = name }
         if over { if add_flat_button{ &ui, name = "delete profile", icon = ui::lucide::trash, tip = tr::profiles_delete{ lang = ui.lang }, enabled = true } {
             app.asking_profile = p.id
             app.asking_fresh = true

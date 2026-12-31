@@ -9,21 +9,25 @@
 use std::{arena, ascii, heap, json, list}
 
 namespace store {
-    // A server the profile is for, all of it or one owner's repos there (`owner` empty: all).
+    // A server the profile is for besides its accounts' own repos, all of it or one owner's there (`owner` empty: all).
     #json_gen::codec
     struct Match { host: []u8, owner: []u8 = "" }
 
     // Who it signs in as on `host`, over https: a name that the credential manager keeps the secret of, which
-    // is never here. Without a name it is none.
+    // is never here.
     #json_gen::codec
     struct Account { host: []u8 = "", name: []u8 = "" }
 
-    // `name` is the profile's, `author` and `email` what git commits as; `ssh_key` the path of the
-    // key it signs in with, empty for the user's own ssh.
+    // What a profile had before it had several: one, which without a name was none.
     #json_gen::codec
-    struct Profile { id: u64, name: []u8, author: []u8, email: []u8, ssh_key: []u8 = "", account: Account = Account{ .. }, matches: []Match = [] }
+    struct LoneAccount { account: Account = Account{ .. } }
 
-    struct HeldProfile { block: []mut u8, matches: []mut Match, profile: Profile }
+    // `name` is the profile's, `author` and `email` what git commits as; `ssh_key` the path of the
+    // key it signs in with, empty for the user's own ssh. `accounts` has one a host at most.
+    #json_gen::codec
+    struct Profile { id: u64, name: []u8, author: []u8, email: []u8, ssh_key: []u8 = "", accounts: []Account = [], matches: []Match = [] }
+
+    struct HeldProfile { block: []mut u8, accounts: []mut Account, matches: []mut Match, profile: Profile }
 
     error no_profile
 
@@ -31,14 +35,23 @@ namespace store {
     fn hold_profile { heap: *mut heap::Heap, id: u64, profile: Profile } -> !HeldProfile {
         let mut texts = list::new([]u8){ realloc = heap::alloc, heap }
         defer list::free{ list = &texts }
-        for t in [profile.name, profile.author, profile.email, profile.ssh_key, profile.account.host, profile.account.name] { try list::push{ list = &texts, item = t } }
+        for t in [profile.name, profile.author, profile.email, profile.ssh_key] { try list::push{ list = &texts, item = t } }
+        for a in profile.accounts {
+            try list::push{ list = &texts, item = a.host }
+            try list::push{ list = &texts, item = a.name }
+        }
         for m in profile.matches {
             try list::push{ list = &texts, item = m.host }
             try list::push{ list = &texts, item = m.owner }
         }
         let matches = try std::alloc::make(Match, heap::Heap){ realloc = heap::alloc, heap, count = profile.matches.len }
+        let accounts = std::alloc::make(Account, heap::Heap){ realloc = heap::alloc, heap, count = profile.accounts.len } iferr err{ error } {
+            free_matches{ heap, matches }
+            return error
+        }
         let block = join_texts{ heap, texts = list::items{ list = texts } } iferr err{ error } {
             free_matches{ heap, matches }
+            free_accounts{ heap, accounts }
             return error
         }
         let mut at: usize = 0
@@ -46,13 +59,15 @@ namespace store {
         let author = cut_text{ block, &at, len = profile.author.len }
         let email = cut_text{ block, &at, len = profile.email.len }
         let ssh_key = cut_text{ block, &at, len = profile.ssh_key.len }
-        let account_host = cut_text{ block, &at, len = profile.account.host.len }
-        let account = Account{ host = account_host, name = cut_text{ block, &at, len = profile.account.name.len } }
+        for a at i in profile.accounts {
+            let host = cut_text{ block, &at, len = a.host.len }
+            accounts[i] = Account{ host, name = cut_text{ block, &at, len = a.name.len } }
+        }
         for m at i in profile.matches {
             let host = cut_text{ block, &at, len = m.host.len }
             matches[i] = Match{ host, owner = cut_text{ block, &at, len = m.owner.len } }
         }
-        return HeldProfile{ block, matches, profile = Profile{ id, name, author, email, ssh_key, account, matches } }
+        return HeldProfile{ block, accounts, matches, profile = Profile{ id, name, author, email, ssh_key, accounts, matches } }
     }
 
     fn cut_text { block: []u8, mut at: usize, len: usize } -> []u8 {
@@ -64,7 +79,12 @@ namespace store {
         _ = std::alloc::resize(Match, heap::Heap){ realloc = heap::alloc, heap, mem = matches, count = 0 } iferr {}
     }
 
+    fn free_accounts { heap: *mut heap::Heap, accounts: []mut Account } {
+        _ = std::alloc::resize(Account, heap::Heap){ realloc = heap::alloc, heap, mem = accounts, count = 0 } iferr {}
+    }
+
     fn free_profile { heap: *mut heap::Heap, held: HeldProfile } {
+        free_accounts{ heap, accounts = held.accounts }
         free_matches{ heap, matches = held.matches }
         free_text{ heap, text = held.block }
     }
@@ -109,6 +129,65 @@ namespace store {
         store.dirty = true
     }
 
+    // `account` in place of the profile's on the same host, or beside those it has.
+    fn set_account { mut store: Store, profile: u64, account: Account } -> ! { try change_accounts{ &store, profile, host = account.host, account } }
+
+    // The profile's account on `host` goes, if it has one.
+    fn drop_account { mut store: Store, profile: u64, host: []u8 } -> ! { try change_accounts{ &store, profile, host, account = null } }
+
+    fn change_accounts { mut store: Store, profile: u64, host: []u8, account: ?Account } -> ! {
+        let at = find_profile_at{ store, profile } ifnull { return no_profile }
+        let mut own = get_profile{ store, at }
+        let mut all = list::new(Account){ realloc = heap::alloc, heap = store.heap }
+        defer list::free{ list = &all }
+        let mut fresh = account
+        for a in own.accounts {
+            if not is_same_word{ a = a.host, b = host } { try list::push{ list = &all, item = a } } else if let f = fresh {
+                try list::push{ list = &all, item = f }
+                fresh = null
+            }
+        }
+        if let f = fresh { try list::push{ list = &all, item = f } }
+        own.accounts = list::items{ list = all }
+        try change_profile{ &store, profile = own }
+    }
+
+    fn find_account { profile: Profile, host: []u8 } -> ?Account {
+        for a in profile.accounts { if is_same_word{ a = a.host, b = host } { return a } }
+        return null
+    }
+
+    // Whether the profile is for all that `of` says as it is; an account's own repos it always is for.
+    fn has_match { profile: Profile, of: Match } -> bool {
+        for m in profile.matches { if is_same_word{ a = m.host, b = of.host } and is_same_word{ a = m.owner, b = of.owner } { return true } }
+        let a = find_account{ profile, host = of.host } ifnull { return false }
+        return is_same_word{ a = a.name, b = of.owner }
+    }
+
+    // One it has already isn't added again.
+    fn add_match { mut store: Store, profile: u64, of: Match } -> ! {
+        let at = find_profile_at{ store, profile } ifnull { return no_profile }
+        let mut own = get_profile{ store, at }
+        if has_match{ profile = own, of } { return }
+        let mut all = list::new(Match){ realloc = heap::alloc, heap = store.heap }
+        defer list::free{ list = &all }
+        for m in own.matches { try list::push{ list = &all, item = m } }
+        try list::push{ list = &all, item = of }
+        own.matches = list::items{ list = all }
+        try change_profile{ &store, profile = own }
+    }
+
+    // The one at `at` of the profile's `matches` goes.
+    fn drop_match { mut store: Store, profile: u64, at: usize } -> ! {
+        let place = find_profile_at{ store, profile } ifnull { return no_profile }
+        let mut own = get_profile{ store, at = place }
+        let mut all = list::new(Match){ realloc = heap::alloc, heap = store.heap }
+        defer list::free{ list = &all }
+        for m at i in own.matches { if i != at { try list::push{ list = &all, item = m } } }
+        own.matches = list::items{ list = all }
+        try change_profile{ &store, profile = own }
+    }
+
     // Takes the profile away, and off the repos it is pinned to.
     fn remove_profile { mut store: Store, profile: u64 } -> ! {
         let at = find_profile_at{ store, profile } ifnull { return no_profile }
@@ -118,13 +197,16 @@ namespace store {
         store.dirty = true
     }
 
-    // The profile for a remote at `url`: the first that names its host and its owner, else the first
-    // that is for all of its host. Null for none, and for a URL that is a folder.
+    // The profile for a remote at `url`: the first that names its host and its owner; else the first one of
+    // whose accounts the owner is; else the first that is for all of its host. Null for none, and for a
+    // URL that is a folder.
     fn match_profile { profiles: []Profile, url: []u8 } -> ?u64 {
         let parts = git::part_url{ url } ifnull { return null }
         let owner = git::get_owner{ url = parts }
         let mut whole: ?u64 = null
+        let mut own: ?u64 = null
         for p in profiles {
+            if own == null { if let a = find_account{ profile = p, host = parts.host } { if is_same_word{ a = a.name, b = owner } { own = p.id } } }
             for m in p.matches {
                 if not is_same_word{ a = m.host, b = parts.host } { continue }
                 if m.owner.len == 0 {
@@ -134,7 +216,7 @@ namespace store {
                 }
             }
         }
-        return whole
+        return if own != null { own } else { whole }
     }
 
     // Letters of either case are alike, as in a host's name.
@@ -146,7 +228,13 @@ namespace store {
 
     fn read_profile_entry { mut store: Store, mut scratch: arena::Arena, raw: json::Raw } -> ! {
         let mut reader = json::Reader{ input = raw.text, .. }
-        let profile = try read_profile{ &reader, heap = &scratch, realloc = arena::alloc }
+        let mut profile = try read_profile{ &reader, heap = &scratch, realloc = arena::alloc }
+        let mut lone: [1]Account
+        if profile.accounts.len == 0 {
+            let mut again = json::Reader{ input = raw.text, .. }
+            lone[0] = (try read_lone_account{ reader = &again, heap = &scratch, realloc = arena::alloc }).account
+            if lone[0].name.len > 0 { profile.accounts = lone[..] }
+        }
         if profile.name.len == 0 { return empty_text }
         try check_id{ &store, id = profile.id }
         let held = try hold_profile{ heap = store.heap, id = profile.id, profile }

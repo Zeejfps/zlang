@@ -66,6 +66,7 @@ namespace zultree3 {
         moving: Moving = Moving{ .. },
         asking_profile: u64 = 0, asking_fresh: bool = false,       // the profile to be deleted, asked about
         leaving: git::Text,                                        // the account to be signed out of, asked about; empty for none
+        leaving_host: git::Text, adding: Adding = Adding::none,    // where that is; what is being added to a profile, over the dialog
         icons: Icons, icon: IconDraft = IconDraft{ .. },
         sweep: Sweep,
         views: Views,
@@ -88,9 +89,11 @@ namespace zultree3 {
         mark: ui_pic::Picture = ui_pic::Picture{ .. },             // the icon in it
     }
 
+    enum Adding: u8 { none, account, owner }
+
     fn make_app { heap: *mut heap::Heap, store: store::Store, work: work::Work, terminals: Terminals, known: agents::Agents, windows: bool, lang: l10n::Lang } -> App {
         let mut app = App{
-            heap, store, work, terminals, agents = make_agents_panel{ heap, known }, todos = make_todos_panel{ heap }, tabs = make_tabs{ heap }, repos = make_repos_panel{ heap }, notices = make_notices{ heap }, dialog = make_dialog{ heap }, under = make_dialog{ heap }, leaving = git::make_text{ heap }, details = make_details{ heap }, views = make_views{ heap }, icons = make_icons{ heap }, sweep = make_sweep{ heap },
+            heap, store, work, terminals, agents = make_agents_panel{ heap, known }, todos = make_todos_panel{ heap }, tabs = make_tabs{ heap }, repos = make_repos_panel{ heap }, notices = make_notices{ heap }, dialog = make_dialog{ heap }, under = make_dialog{ heap }, leaving = git::make_text{ heap }, leaving_host = git::make_text{ heap }, details = make_details{ heap }, views = make_views{ heap }, icons = make_icons{ heap }, sweep = make_sweep{ heap },
             keys = [ui::Shortcut{ .. }; COMMAND_COUNT], wish_text = git::make_text{ heap }, outside = Outside{ said = git::make_text{ heap }, .. }, dropped = git::make_text{ heap }, windows, lang, ..
         }
         read_shortcuts{ store = app.store, into = app.keys[..] }

@@ -896,8 +896,8 @@ namespace work_tests {
         try work::start{ &proc, &fs, &threads, &clock, work, group = &crew, wake = work::ring{ bell = woken, _ } }
         try work::list_repo{ &work, repo = 1, path = s.dir, under = 0 }
         let profiles: [_]store::Profile = [
-            store::Profile{ id = 5, name = "work", author = "", email = "", account = store::Account{ host = "github.com", name = "ann-acme" }, matches = [store::Match{ host = "github.com", owner = "acme" }], .. },
-            store::Profile{ id = 6, name = "home", author = "", email = "", account = store::Account{ host = "github.com", name = "ann" }, .. },
+            store::Profile{ id = 5, name = "work", author = "", email = "", accounts = [store::Account{ host = "github.com", name = "ann-acme" }], matches = [store::Match{ host = "github.com", owner = "acme" }], .. },
+            store::Profile{ id = 6, name = "home", author = "", email = "", accounts = [store::Account{ host = "github.com", name = "ann" }], .. },
         ]
         try work::set_profiles{ &work, profiles = profiles[..], pins = [] }
         let to = try scene::join{ heap = &h, a = s.root, b = "cloned" }

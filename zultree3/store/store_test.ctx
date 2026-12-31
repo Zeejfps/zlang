@@ -48,7 +48,7 @@ namespace store_tests {
         let b = try store::add_repo{ store = &s, name = "b", path = "C:/b", group = 0, under = 0, windows = true }
         let tree = try store::add_repo{ store = &s, name = "a-tree", path = "C:/a-tree", group = 0, under = a, windows = true }
         let me = try store::add_profile{ store = &s, profile = store::Profile{ id = 0, name = "me", author = "Ann", email = "ann@x.y", ssh_key = "C:/key", matches = [store::Match{ host = "github.com", owner = "ann" }], .. } }
-        _ = try store::add_profile{ store = &s, profile = store::Profile{ id = 0, name = "work", author = "Ann", email = "ann@acme.y", account = store::Account{ host = "github.com", name = "ann-acme" }, .. } }
+        _ = try store::add_profile{ store = &s, profile = store::Profile{ id = 0, name = "work", author = "Ann", email = "ann@acme.y", accounts = [store::Account{ host = "github.com", name = "ann-acme" }, store::Account{ host = "git.corp", name = "ann" }], .. } }
         try store::pin_profile{ store = &s, repo = a, profile = me }
         try store::set_active{ store = &s, repo = b }
         try store::set_draft{ store = &s, repo = b, message = "half a\n\nmessage", amend = true }
@@ -82,8 +82,8 @@ namespace store_tests {
         @expect(&t, r.settings.terminal == store::TerminalView{ size = 16, lines = 1000, shell = "cmd /k x" })
         @expect(&t, r.settings.diff.blanks == store::Blanks::all)
         let p = store::get_profile{ store = r, at = 0 }
-        @expect(&t, p.matches == [store::Match{ host = "github.com", owner = "ann" }] and p.account == store::Account{ .. })
-        @expect(&t, store::get_profile{ store = r, at = 1 }.account == store::Account{ host = "github.com", name = "ann-acme" })
+        @expect(&t, p.matches == [store::Match{ host = "github.com", owner = "ann" }] and p.accounts.len == 0)
+        @expect(&t, store::get_profile{ store = r, at = 1 }.accounts == [store::Account{ host = "github.com", name = "ann-acme" }, store::Account{ host = "git.corp", name = "ann" }])
         // No id is used twice, also after the last one is gone.
         try store::remove_profile{ store = &r, profile = me }
         @expect(&t, store::get_pinned{ store = r, repo = a } == 0)
@@ -103,7 +103,31 @@ namespace store_tests {
         @expect(&t, s.condition == store::Condition::good{ left_out = 0 })
         @require(&t, store::count_profiles{ store = s } == 1)
         let p = store::get_profile{ store = s, at = 0 }
-        @expect(&t, p.ssh_key == "/k" and p.account == store::Account{ .. } and p.matches.len == 1)
+        @expect(&t, p.ssh_key == "/k" and p.accounts.len == 0 and p.matches.len == 1)
+        store::free{ store = &s }
+    }
+
+    // As it was written while a profile had one account; then one more, another in its place, and none.
+    #test
+    fn a_lone_account_is_the_first_of_several { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let place = try start{ &proc, &fs, heap = &h, name = "lone" }
+        defer end{ &fs, place }
+        let text: []u8 = "{\"version\":1,\"next_id\":4,\"groups\":[{\"id\":1,\"name\":\"g\"}],\"profiles\":[{\"id\":2,\"name\":\"me\",\"author\":\"Ann\",\"email\":\"a@x.y\",\"account\":{\"host\":\"github.com\",\"name\":\"ann\"}},{\"id\":3,\"name\":\"no\",\"author\":\"\",\"email\":\"\",\"account\":{\"host\":\"\",\"name\":\"\"}}]}"
+        try store::write_file{ &fs, heap = &h, dir = place.dir, name = "store.json", bytes = text }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir = place.dir, ungrouped = name_first{ _ } }
+        @require(&t, s.condition == store::Condition::good{ left_out = 0 } and store::count_profiles{ store = s } == 2)
+        @expect(&t, store::get_profile{ store = s, at = 0 }.accounts == [store::Account{ host = "github.com", name = "ann" }] and store::get_profile{ store = s, at = 1 }.accounts.len == 0)
+        try store::set_account{ store = &s, profile = 2, account = store::Account{ host = "codeberg.org", name = "ann" } }
+        try store::set_account{ store = &s, profile = 2, account = store::Account{ host = "GitHub.com", name = "bo" } }
+        @expect(&t, store::get_profile{ store = s, at = 0 }.accounts == [store::Account{ host = "GitHub.com", name = "bo" }, store::Account{ host = "codeberg.org", name = "ann" }])
+        // Its accounts' own repos it is for already.
+        for of in [store::Match{ host = "github.com", owner = "BO" }, store::Match{ host = "github.com", owner = "acme" }, store::Match{ host = "git.corp", .. }, store::Match{ host = "GITHUB.com", owner = "Acme" }] { try store::add_match{ store = &s, profile = 2, of } }
+        @expect(&t, store::get_profile{ store = s, at = 0 }.matches == [store::Match{ host = "github.com", owner = "acme" }, store::Match{ host = "git.corp", .. }])
+        try store::drop_match{ store = &s, profile = 2, at = 0 }
+        @expect(&t, store::get_profile{ store = s, at = 0 }.matches == [store::Match{ host = "git.corp", .. }] and store::get_profile{ store = s, at = 0 }.accounts.len == 2)
+        for host in ["github.com", "codeberg.org", "other.org"] { try store::drop_account{ store = &s, profile = 2, host } }
+        @expect(&t, store::get_profile{ store = s, at = 0 }.accounts.len == 0)
         store::free{ store = &s }
     }
 
@@ -301,6 +325,22 @@ namespace store_tests {
         let rows: [_][]u8 = ["https://github.com/acme/x.git", "git@github.com:acme/x.git", "ssh://git@github.com:22/other/x", "https://git.corp/a/b", "https://gitlab.com/acme/x", "C:/repos/x", "", "https://GITHUB.com/ACME/x.git"]
         let want: [_]?u64 = [2, 2, 1, 2, null, null, null, 2]
         for url at i in rows { @expect(&t, store::match_profile{ profiles = all[..], url } == want[i]) }
+    }
+
+    // A profile is for its accounts' own repos, whatever else it is for.
+    #test
+    fn matches_an_accounts_own_repos { mut t: Test } {
+        let accounts: [_]store::Account = [store::Account{ host = "git.corp", name = "bo" }, store::Account{ host = "github.com", name = "Ann" }]
+        let all: [_]store::Profile = [
+            store::Profile{ id = 1, name = "host", author = "", email = "", matches = [store::Match{ host = "github.com", .. }], .. },
+            store::Profile{ id = 2, name = "elsewhere", author = "", email = "", accounts = accounts[..], matches = [store::Match{ host = "git.corp", .. }], .. },
+            store::Profile{ id = 3, name = "own", author = "", email = "", accounts = accounts[..], .. },
+            store::Profile{ id = 4, name = "acme", author = "", email = "", matches = [store::Match{ host = "github.com", owner = "acme" }], .. },
+        ]
+        let rows: [_][]u8 = ["https://github.com/ann/x.git", "git@github.com:ANN/x.git", "https://github.com/acme/x", "https://github.com/other/x", "https://gitlab.com/ann/x", "https://git.corp/bo/x"]
+        let want: [_]?u64 = [2, 2, 4, 1, null, 2]
+        for url at i in rows { @expect(&t, store::match_profile{ profiles = all[..], url } == want[i]) }
+        @expect(&t, store::match_profile{ profiles = [store::Profile{ id = 5, name = "none", author = "", email = "", .. }], url = rows[0] } == null)
     }
 
     // Everything the store makes is given back, whichever way it was read. The system keeps some

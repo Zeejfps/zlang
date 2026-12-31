@@ -182,7 +182,7 @@ namespace git_account_tests {
         let mut others = git::make_args{ heap = &h }
         try git::add_args{ args = &others, more = plain }
         try git::add_args{ args = &others, more = ["GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=test.mine", "GIT_CONFIG_VALUE_0=yes"] }
-        let mut own = try git::make_profile_env{ &proc, &fs, heap = &h, names = scene::NAMES, others = list::items{ list = others }, profile = git::Profile{ name = "", email = "", account = git::Account{ host = "github.com", name = "ann" }, .. } }
+        let mut own = try git::make_profile_env{ &proc, &fs, heap = &h, names = scene::NAMES, others = list::items{ list = others }, profile = git::Profile{ name = "", email = "", accounts = [git::Account{ host = "git.corp", name = "cy" }, git::Account{ host = "github.com", name = "ann" }, git::Account{ host = "git.other", name = "di" }], .. } }
         defer git::free_profile_env{ env = &own }
         for e in list::items{ list = own.entries } { try git::set_env{ env = &others, entry = e } }
         s.said.env = list::items{ list = others }
@@ -198,6 +198,14 @@ namespace git_account_tests {
         try scene::git{ &proc, &fs, &t, &s, args = ["remote", "set-url", "origin", "https://git.example/acme/x.git"] }
         @expect(&t, git::fetch{ &proc, &fs, said = &s.said, dir = s.dir, options = git::FetchOptions{ .. }, tell = tell{ _ } } is git::needs_sign_in)
         @expect(&t, try fake::take_log{ &fs, f } == "get git.example -")
+        // Each host has its own.
+        for c in [["git.corp", "get git.corp cy"], ["git.other", "get git.other di"]] {
+            let mut url = git::make_text{ heap = &h }
+            try git::push_fmt{ into = &url, text = @fmt("https://{}/acme/x.git", c[0]) }
+            try scene::git{ &proc, &fs, &t, &s, args = ["remote", "set-url", "origin", list::items{ list = url }] }
+            @expect(&t, git::fetch{ &proc, &fs, said = &s.said, dir = s.dir, options = git::FetchOptions{ .. }, tell = tell{ _ } } is git::needs_sign_in)
+            @expect(&t, try fake::take_log{ &fs, f } == c[1])
+        }
         try scene::git{ &proc, &fs, &t, &s, args = ["remote", "set-url", "origin", "https://bo@github.com/acme/x.git"] }
         @expect(&t, git::fetch{ &proc, &fs, said = &s.said, dir = s.dir, options = git::FetchOptions{ .. }, tell = tell{ _ } } is git::needs_sign_in)
         @expect(&t, try fake::take_log{ &fs, f } == "get github.com bo")
@@ -229,7 +237,7 @@ namespace git_account_tests {
         @expect(&t, git::fetch{ &proc, &fs, said = &s.said, dir = s.dir, options = git::FetchOptions{ .. }, tell = tell{ _ } } is git::needs_sign_in)
         @expect(&t, try fake::take_log{ &fs, f } == "" and try scene::read{ &fs, &s, path = ".git/other" } == "get\n")
 
-        let ann = git::Profile{ name = "Ann", email = "ann@example.com", account = git::Account{ name = "ann", .. }, .. }
+        let ann = git::Profile{ name = "Ann", email = "ann@example.com", accounts = [git::Account{ name = "ann", .. }], .. }
         let mut others = git::make_args{ heap = &h }
         try git::add_args{ args = &others, more = plain }
         let mut own = try git::make_profile_env{ &proc, &fs, heap = &h, names = scene::NAMES, others = plain, profile = ann }

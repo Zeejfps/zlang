@@ -36,7 +36,7 @@ namespace tour_tests {
         @expect(&t, count_lines{ text = log, line = "github logout ann" } == 1)
         @expect(&t, try fake::read{ &fs, f, name = "accounts" } == "github.com ann-acme\n")
         let kept = try read_store{ &fs, b, name = "accounts" }
-        @expect(&t, git::find_text{ text = kept, part = "\"account\":{\"host\":\"github.com\",\"name\":\"ann-acme\"}" } != null)
+        @expect(&t, git::find_text{ text = kept, part = "\"accounts\":[{\"host\":\"github.com\",\"name\":\"ann-acme\"}]" } != null)
         clear_bench{ &fs, b }
     }
 

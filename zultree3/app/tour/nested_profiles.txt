@@ -13,14 +13,68 @@ click "profiles/profile author"
 type "Ann at Work"
 click "profiles/profile email"
 type "ann@work.example"
-click "profiles/profile host"
-type "git.example"
-click "profiles/profile owner"
-type "harbor-co"
 frames 2
+text "profiles/status" "Not saved yet."
 key enter
 frames 2
 expect "profiles/go" disabled
+text "profiles/status" "Saved."
+# Whose repos it is for, which is kept at once. Where that is, is filled in.
+click "profiles/add owner"
+frames 3
+expect "new owner/owner name" focused
+text "new owner/owner host" "github.com"
+type "harbor-co"
+click "new owner/owner host"
+key a ctrl
+key delete
+frames 2
+expect "new owner/go" disabled
+text "new owner/status" "An owner needs a host too, such as github.com."
+type "https://git.example"
+frames 2
+text "new owner/status" "The host is a server’s name alone, such as github.com."
+key a ctrl
+type "git.example"
+frames 2
+shot {shot}-owner.png
+key enter
+frames 3
+text "profiles/#0/owner" "git.example harbor-co"
+# The same again isn't added, and all of a server is.
+click "profiles/add owner"
+frames 3
+type "harbor-co"
+click "new owner/owner host"
+key a ctrl
+type "git.example"
+frames 2
+expect "new owner/go" disabled
+text "new owner/status" "The profile is used for these already."
+click "new owner/owner name"
+key a ctrl
+key delete
+frames 2
+key enter
+frames 3
+text "profiles/#1/owner" "git.example *"
+click "profiles/#1/remove owner"
+frames 3
+expect "profiles/#0/remove owner" enabled
+# Without a name it can't be saved, nor left behind.
+click "profiles/profile name"
+key a ctrl
+key delete
+frames 2
+expect "profiles/go" disabled
+text "profiles/status" "Give the profile a name."
+click "add profile"
+frames 3
+text "profiles/profile author" "Ann at Work"
+click "profiles/profile name"
+type "Work"
+frames 2
+text "profiles/status" "Saved."
 click "add profile"
 frames 3
 key a ctrl

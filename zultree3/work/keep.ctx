@@ -58,14 +58,22 @@ namespace work {
     }
 
     // Profiles, for a task to choose from.
+    fn keep_accounts { keep: *mut Keep, accounts: []git::Account } -> ![]git::Account {
+        let out = try keep_room(git::Account){ keep, count = accounts.len }
+        for a at i in accounts { out[i] = git::Account{ host = try keep_text{ keep, text = a.host }, name = try keep_text{ keep, text = a.name } } }
+        return out
+    }
+
     fn keep_profiles { keep: *mut Keep, profiles: []store::Profile } -> ![]store::Profile {
         let out = try keep_room(store::Profile){ keep, count = profiles.len }
         for p at i in profiles {
             let matches = try keep_room(store::Match){ keep, count = p.matches.len }
             for m at k in p.matches { matches[k] = store::Match{ host = try keep_text{ keep, text = m.host }, owner = try keep_text{ keep, text = m.owner } } }
+            let accounts = try keep_room(store::Account){ keep, count = p.accounts.len }
+            for a at k in p.accounts { accounts[k] = store::Account{ host = try keep_text{ keep, text = a.host }, name = try keep_text{ keep, text = a.name } } }
             out[i] = store::Profile{
                 id = p.id, name = try keep_text{ keep, text = p.name }, author = try keep_text{ keep, text = p.author }, email = try keep_text{ keep, text = p.email },
-                ssh_key = try keep_text{ keep, text = p.ssh_key }, account = store::Account{ host = try keep_text{ keep, text = p.account.host }, name = try keep_text{ keep, text = p.account.name } }, matches,
+                ssh_key = try keep_text{ keep, text = p.ssh_key }, accounts, matches,
             }
         }
         return out

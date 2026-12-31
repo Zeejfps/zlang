@@ -3,7 +3,7 @@
 // branch_dialogs.ctx and clean_dialog.ctx, of remotes in sync_dialogs.ctx, of tags and stashes in
 // tag_dialogs.ctx and stash_dialogs.ctx, those that merge, rebase and reset in merge_dialogs.ctx and
 // reset_dialog.ctx, of terminals in terminal_dialogs.ctx, of the Files tab in disk_dialogs.ctx, of worktrees and submodules in worktree_dialogs.ctx and module_dialogs.ctx, the
-// identity profiles in profiles_dialog.ctx with their accounts in accounts.ctx, a repo's icon in icon_dialog.ctx, and Clone is clone_dialog.ctx's.
+// identity profiles in profiles_dialog.ctx with their accounts in accounts.ctx and their repos in profile_repos.ctx, a repo's icon in icon_dialog.ctx, and Clone is clone_dialog.ctx's.
 
 use std::{Fs, heap, list}
 

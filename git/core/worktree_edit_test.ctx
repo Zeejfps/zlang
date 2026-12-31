@@ -208,7 +208,7 @@ namespace git_worktree_action_tests {
         let mut h = heap::new{ &mem }
         let mut s = try start{ &t, &proc, &fs, heap = &h, name = "settings" } ifnull { return }
         defer scene::end{ &fs, &s }
-        try git::write_profile{ &proc, &fs, said = &s.said, dir = s.dir, profile = git::Profile{ name = "-Bob", email = "bob@example.com", ssh_command = "ssh -i 'a b'", account = git::Account{ name = "bob", .. } } }
+        try git::write_profile{ &proc, &fs, said = &s.said, dir = s.dir, profile = git::Profile{ name = "-Bob", email = "bob@example.com", ssh_command = "ssh -i 'a b'", accounts = [git::Account{ name = "bob", .. }] } }
         let keys: [_][]u8 = ["config", "--local", "--get-regexp", "^(user|core\\.ssh|credential)"]
         @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = keys[..] } == "core.sshcommand ssh -i 'a b'\nuser.name -Bob\nuser.email bob@example.com\ncredential.https://github.com.username bob")
         // Another without an SSH command and an account: the last one's go.

@@ -1,0 +1,89 @@
+// The repos a profile is used for by itself, in Manage profiles: its accounts' own, each while the account is
+// there, and those of the owners that are added, or of a whole server. store::match_profile goes by them. What is
+// done to the list is done at once, and doesn't wait for Save.
+//
+//   show_repos_field     the list, and the button that adds to it
+//   show_add_owner       the dialog for one more, over the profiles
+
+use std::list
+
+namespace zultree3 {
+    fn show_repos_field { mut ui: ui::Ui, mut app: App, profile: u64, enabled: bool } {
+        let t = ui.theme
+        let lang = ui.lang
+        let p = find_profile{ app, profile }
+        let accounts: []store::Account = if let own = p { own.accounts } else { [] }
+        let matches: []store::Match = if let own = p { own.matches } else { [] }
+        let mut gone: ?usize = null
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 6.0, .. } }
+        let card = begin_rows_card{ &ui }
+        if accounts.len + matches.len == 0 {
+            let row = begin_account_row{ &ui, id = ui::NO_ID }
+            ui::add_text{ &ui, text = tr::profile_for_none{ lang }, style = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = row }
+        }
+        for i in 0..accounts.len + matches.len {
+            let key = ui::push_key{ &ui, key = @as(u64, i) }
+            let of = if i < accounts.len { store::Match{ host = accounts[i].host, owner = accounts[i].name } } else { matches[i - accounts.len] }
+            let id = ui::make_id{ ui, name = "owner" }
+            let row = begin_account_row{ &ui, id }
+            add_account_text{ &ui, text = of.host, color = t.text_muted, width = ui::fix{ size = HOST_WIDTH } }
+            if of.owner.len > 0 { add_account_text{ &ui, text = of.owner, color = t.text, width = ui::GROW } } else { add_account_text{ &ui, text = tr::profile_every_repo{ lang }, color = t.text, width = ui::GROW } }
+            if i < accounts.len {
+                let note = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ padding = ui::Insets{ right = 5.0, .. }, .. } }
+                ui::add_text{ &ui, text = tr::profile_from_account{ lang }, style = ui::TextStyle{ color = t.text_muted, size = get_small{ theme = t }, .. }, box = ui::Box{ .. } }
+                ui::end{ &ui, scope = note }
+            } else if add_flat_button{ &ui, name = "remove owner", icon = ui::lucide::x, tip = tr::profile_remove_owner{ lang }, enabled } { gone = i - accounts.len }
+            ui::end{ &ui, scope = row }
+            ui::write_fmt{ &ui, text = @fmt("{} {}", of.host, if of.owner.len > 0 { of.owner } else { "*" }) }
+            let said = ui::take_text{ &ui }
+            ui::describe_text{ &ui, id, role = ui::Role::label, label = "owner", value = 0.0, flags = 0, text = said }
+            if ui::measure_text{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size }, text = of.host } > ui::to_pixels{ ui, length = HOST_WIDTH } { ui::add_tooltip{ &ui, anchor = id, text = said } }
+            ui::end{ &ui, scope = key }
+        }
+        ui::end{ &ui, scope = card }
+        if ui::add_button{ &ui, label = tr::profile_add_owner{ lang }, opts = ui::Opts{ id = "add owner", enabled, .. } } {
+            // Where the profile has an account, or where most repos are.
+            set_text{ into = &app.dialog.form.server, text = if accounts.len > 0 { accounts[0].host } else { git::GITHUB } }
+            list::clear{ list = &app.dialog.form.account }
+            app.adding = Adding::owner
+            app.asking_fresh = true
+        }
+        ui::end{ &ui, scope = col }
+        // After the last row, as it takes the profile's texts away.
+        if let at = gone { note_repos{ &app, done = store::drop_match{ store = &app.store, profile, at } } }
+    }
+
+    fn note_repos { mut app: App, done: ! } {
+        done iferr err{ error } { note_trouble{ &app, error } }
+        give_profiles{ &app } iferr err{ error } { note_trouble{ &app, error } }
+        note_change{ &app }
+    }
+
+    fn show_add_owner { mut ui: ui::Ui, mut app: App, profile: u64 } {
+        let lang = ui.lang
+        let f = &app.dialog.form
+        let frame = begin_frame{ &ui, name = "new owner", title = tr::profile_new_owner{ lang }, size = SMALL, busy = false }
+        if app.asking_fresh {
+            let id = ui::make_id{ ui, name = "owner name" }
+            ui::set_focus{ &ui, id }
+        }
+        app.asking_fresh = false
+        let mut entered = false
+        let pair = begin_field_pair{ &ui }
+        let half = ui::take{ part = 0.5 }
+        if add_profile_text{ &ui, name = "owner host", label = tr::profile_host{ lang }, text = &f.server, example = "github.com", enabled = true, wrong = is_wrong_host{ host = see_name{ text = f.server } }, width = half } { entered = true }
+        if add_profile_text{ &ui, name = "owner name", label = tr::profile_owner{ lang }, text = &f.account, example = "your-org", enabled = true, wrong = is_wrong_user{ name = see_name{ text = f.account } }, width = half } { entered = true }
+        ui::end{ &ui, scope = pair }
+        let of = store::Match{ host = see_name{ text = f.server }, owner = see_name{ text = f.account } }
+        let had = if let p = find_profile{ app, profile } { store::has_match{ profile = p, of } } else { false }
+        let mut can_go = false
+        let mut status = Status::hint{ text = tr::profile_owner_blank{ lang } }
+        if of.host.len == 0 { if of.owner.len > 0 { status = Status::bad{ text = tr::profile_no_host{ lang } } } } else if is_wrong_host{ host = of.host } { status = Status::bad{ text = tr::profile_bad_host{ lang } } } else if is_wrong_user{ name = of.owner } { status = Status::bad{ text = tr::profile_bad_owner{ lang } } } else if had { status = Status::hint{ text = tr::profile_has_owner{ lang } } } else { can_go = true }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_add{ lang }, can_go, entered, status, .. } }
+        if pressed == Pressed::none { return }
+        if pressed == Pressed::go { note_repos{ &app, done = store::add_match{ store = &app.store, profile, of } } }
+        app.adding = Adding::none
+        note_change{ &app }
+    }
+}

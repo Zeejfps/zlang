@@ -27,8 +27,8 @@ namespace zultree3 {
 
     // `failed`: `words` are git's, whole, empty where there are no more than `text` says; `signs_in`: an account
     // helps, and there is a button that leads there. `bad`: what is
-    // wrong with what a field says. `going`: busy, and `part` of it is done.
-    union Status { nothing, hint{ text: []u8 }, ask{ text: []u8 }, bad{ text: []u8 }, busy{ text: []u8 }, going{ text: []u8, part: f32 }, failed{ text: []u8, words: []u8, signs_in: bool } }
+    // wrong with what a field says. `good`: that something was done, in a dialog that stays. `going`: busy, and `part` of it is done.
+    union Status { nothing, hint{ text: []u8 }, ask{ text: []u8 }, bad{ text: []u8 }, good{ text: []u8 }, busy{ text: []u8 }, going{ text: []u8, part: f32 }, failed{ text: []u8, words: []u8, signs_in: bool } }
 
     // `go` empty: there is only Close. `also` is a second button, left of the others. `away`: Cancel by
     // another name. `room`: the longest the main button may say, which it is as wide as. `entered`: Enter was pressed in a field. `fresh`: the dialog has just opened, and has no
@@ -138,6 +138,11 @@ namespace zultree3 {
                 text = said
                 icon = ui::lucide::circle_alert
                 ink = t.danger
+            }
+            good{ text = said } => {
+                text = said
+                icon = ui::lucide::circle_check
+                ink = t.success
             }
             going{ text = said, part = done } => {
                 text = said

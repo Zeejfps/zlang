@@ -108,6 +108,9 @@ welcome-hint = Open one from your computer, clone one, or make a new one. You ca
 status-stop = Stop
 status-no-identity = No identity
 identity-auto = Auto-detect by remote
+# In the menu, where the repo is under no profile: why.
+identity-no-match = No profile matches this repo’s remote
+identity-own = This repo’s git config has its own name
 identity-write = Pin to repo (write git config)
 identity-manage = Manage profiles…
 # The profile that the address matches, in place of a choice.
@@ -505,20 +508,35 @@ profiles-delete-body = Delete “{ $name }”?
 profiles-delete-note = This profile will be permanently removed.
 profile-name = Profile name
 profile-name-hint = Work
-profile-author = Author name
-profile-email = Author email
-profile-key = SSH key (optional)
-profile-key-note = Used for fetch and push from repos matched by this profile.
-profile-account = GitHub account (optional)
-# @arg host: []u8
-profile-account-on = Account on { $host } (optional)
-profile-account-note = Used for fetch and push over https. A name in the remote’s own address goes first. Git Credential Manager keeps the password.
-account-none = None
-# An account of the profile's that isn't signed in any more.
+# In an empty field: what could be in it.
+# @arg example: []u8
+profile-example = e.g. { $example }
+profile-commits = Commits as
+profile-author = Name
+profile-email = Email
+profile-signs-in = Signs in with
+profile-key = SSH key, for SSH remotes (optional)
+profile-accounts = Accounts, for https remotes (optional)
+# The list is empty.
+account-none = None. Git signs in as it is set up to.
 # @arg name: []u8
-account-out = { $name } (not signed in)
-account-sign-in = Sign in with GitHub…
-account-get = Get it…
+# @arg host: []u8
+account-on = { $name } on { $host }
+# Beside an account of the profile's that isn't signed in any more.
+account-out = Signed out
+account-remove = Remove from this profile
+account-add = Add account…
+account-other = Other server…
+account-new = Add account
+account-user = Username
+account-bad-user = A username has no spaces, slashes or colons.
+account-password = Git asks for the password or token when it is first needed, and your credential helper keeps it.
+# There is one account a server.
+# @arg name: []u8
+# @arg host: []u8
+account-replaces = This replaces { $name } on { $host }.
+account-sign-in = Sign in to GitHub…
+account-get = Get Git Credential Manager…
 account-no-manager = Git Credential Manager, which signs in and keeps the passwords, isn’t installed. Git for Windows brings it.
 account-old-manager = This Git Credential Manager is too old to list accounts. A newer Git for Windows brings a newer one.
 account-waiting = Waiting for your browser. Sign in to GitHub there.
@@ -537,10 +555,26 @@ account-sign-out = Sign out
 # @arg name: []u8
 account-sign-out-body = Sign out of “{ $name }”?
 account-sign-out-note = Other programs that use Git Credential Manager, such as Git in a terminal, lose it too.
-profile-host = Match: host
-profile-host-note = Repos whose remote is on this host use this profile.
-profile-owner = Match: owner (optional)
-profile-owner-note = Limit to one org or user. Leave blank to match any repo on the host.
+profile-repos = Used automatically for
+profile-host = Host
+profile-owner = Owner (optional)
+# Of the owners a profile is for, one that its account is.
+profile-from-account = from your account
+# In the place of an owner.
+profile-every-repo = Every repo
+profile-remove-owner = Remove from this profile
+profile-add-owner = Add owner…
+profile-new-owner = Add owner
+profile-owner-blank = A user or an organization. Leave it blank for every repo on the host.
+profile-has-owner = The profile is used for these already.
+profile-for-none = None. Add an owner, or pick this profile in the status bar.
+profile-no-name = Give the profile a name.
+profile-no-host = An owner needs a host too, such as github.com.
+profile-bad-host = The host is a server’s name alone, such as github.com.
+profile-bad-owner = The owner is one name alone, such as your-org.
+profile-unsaved = Not saved yet.
+profile-saved = Saved.
+profile-none = Add a profile with + to choose who you commit and sign in as.
 
 ## A repo's icon.
 icon-title = Customize Icon

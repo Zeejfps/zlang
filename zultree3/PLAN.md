@@ -124,7 +124,7 @@ changed commit in a diff.
 **Todos**: a list for each repo, which its worktrees share and a submodule has its own of; kept in the app's store, so nothing of it is
 in the repository. Alt+7 goes to the field for a new one.
 
-**Identity profiles**: named profiles (name, email, SSH key, GitHub account), matched by the remote's
+**Identity profiles**: named profiles (name, email, SSH key, an account a server), matched by the remote's
 host and owner or pinned to a repo; the status bar shows the one in use. Several GitHub accounts are
 signed in at once, through Git Credential Manager, which keeps the tokens; a profile has a name alone.
 
@@ -206,7 +206,7 @@ Each step ends with its tests passing and one local commit on the branch `zultre
 - [x] 10. Merge, rebase, cherry-pick, revert, reset and conflicts.
 - [x] 11. Worktrees, submodules, identity profiles and repo icons.
 - [x] 11b. GitHub accounts: sign in with the browser, several at once, through Git Credential Manager,
-      which keeps the tokens; a profile names its account, and fetch, pull, push and clone use it.
+      which keeps the tokens; a profile names its accounts, one a server, and fetch, pull, push and clone use it.
 - [x] The terminal (TERMINAL.md).
 - [x] `main` merged in, with its new rules for tasks (`ctxlang/docs/todo/task-rule.md`): a task gets copies and
       handles, no pointers, and contracts are gone. `work/`, `term/`, `git/`, `app/`, and `watch` and `pty` in std

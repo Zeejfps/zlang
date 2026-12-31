@@ -8,7 +8,9 @@ click "identity menu/manage profiles"
 frames 4
 click "add profile"
 frames 3
-click "profiles/sign in"
+click "profiles/add account"
+frames 3
+click "account menu/sign in"
 frames 3
 expect "profiles/profile author" disabled
 expect "profiles/go" disabled
@@ -23,7 +25,9 @@ shot {root}/hold.png
 frames 4
 text "profiles/account note" "The sign-in was cancelled."
 expect "profiles/profile author" enabled
-click "profiles/sign in"
+click "profiles/add account"
+frames 3
+click "account menu/sign in"
 frames 3
 shot {root}/hold.png
 frames 4

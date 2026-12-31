@@ -11,17 +11,43 @@ click "profiles/profile author"
 type "Ann Example"
 click "profiles/profile email"
 type "ann@acme.example"
-click "profiles/profile account"
+click "profiles/add account"
 frames 3
 shot {shot}-list.png
-key down
-key down
-key enter
+click "account menu/#1/known"
 frames 4
+click "profiles/add account"
+frames 3
+click "account menu/other server"
+frames 3
+type "codeberg.org"
+click "new account/account user"
+type "ann"
+frames 2
+shot {shot}-other.png
+click "new account/go"
+frames 4
+text "profiles/#0/owner" "github.com ann-acme"
+text "profiles/#1/owner" "codeberg.org ann"
+click "profiles/add owner"
+frames 3
+type "harbor-co"
+key enter
+frames 3
+text "profiles/#2/owner" "github.com harbor-co"
 shot {shot}.png
-click "profiles/sign in"
+click "profiles/add account"
+frames 3
+click "account menu/sign in"
 frames 5
 shot {shot}-refused.png
-click "profiles/sign out"
+click "profiles/go"
+frames 2
+text "profiles/status" "Saved."
+click "profiles/cancel"
+frames 4
+# It is for its account's own repos, and this one is another's.
+click "status identity"
 frames 3
-shot {shot}-leave.png
+expect "identity menu/no profile" disabled
+shot {shot}-no-match.png

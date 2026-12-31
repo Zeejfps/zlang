@@ -5,49 +5,86 @@ shot {shot}-fetch.png
 click "help"
 frames 5
 # There is no profile yet, and the accounts are seen all the same.
-expect "profiles/sign in" enabled
+click "profiles/add account"
+frames 3
+expect "account menu/sign in" enabled
+expect "account menu/other server" disabled
+key escape
+frames 2
 click "add profile"
 frames 3
 key a ctrl
 type "Acme"
-click "profiles/profile host"
-type "github.com"
+click "profiles/add owner"
 frames 3
-value "profiles/profile account" 0
-expect "profiles/sign out" disabled
-click "profiles/sign in"
+type "acme"
+key enter
+frames 3
+text "profiles/#0/owner" "github.com acme"
+click "profiles/add account"
+frames 3
+click "account menu/sign in"
 frames 5
 text "profiles/account note" "Signed in as ann-acme. This profile uses it now."
-value "profiles/profile account" 2
+text "profiles/#0/account" "github.com ann-acme"
 shot {shot}-in.png
 # What else was typed waits for Save.
 expect "profiles/go" enabled
 click "profiles/go"
 frames 2
 expect "profiles/go" disabled
-click "profiles/profile account"
+# One that is signed in already takes its place, at once.
+click "profiles/add account"
 frames 3
-key up
-key enter
+click "account menu/#0/known"
 frames 3
-value "profiles/profile account" 1
-expect "profiles/go" enabled
-click "profiles/sign out"
+text "profiles/#0/account" "github.com ann"
+expect "profiles/go" disabled
+# The row's menu.
+move 700 386
+frames 2
+down 1
+frames 1
+up 1
+frames 3
+shot {shot}-row-menu.png
+click "account menu 0/sign out"
 frames 3
 expect "sign out account/cancel" focused
 shot {shot}-leave.png
 click "sign out account/go"
 frames 5
 text "profiles/account note" "Signed out."
-# It isn't there any more, and the profile's own is picked again.
-value "profiles/profile account" 2
-expect "profiles/sign out" disabled
-click "profiles/profile account"
+# It isn't there any more, which the profile's row says.
+expect "profiles/#0/sign in again" enabled
+shot {shot}-out.png
+# One on another server is a name that is typed.
+click "profiles/add account"
 frames 3
-key up
+click "account menu/other server"
+frames 3
+expect "new account/account server" focused
+type "https://codeberg.org"
+frames 2
+expect "new account/go" disabled
+text "new account/status" "The host is a server’s name alone, such as github.com."
+key a ctrl
+type "codeberg.org"
+click "new account/account user"
+type "ann"
+frames 2
+shot {shot}-other.png
 key enter
 frames 3
-value "profiles/profile account" 1
+text "profiles/#1/account" "codeberg.org ann"
+click "profiles/add account"
+frames 3
+click "account menu/#0/known"
+frames 3
+text "profiles/#0/account" "github.com ann-acme"
+shot {shot}-two.png
+click "profiles/#1/remove account"
+frames 3
 expect "profiles/go" disabled
 click "profiles/cancel"
 frames 4
@@ -72,7 +109,7 @@ expect "#2/failed"
 shot {shot}-clone.png
 click "clone/to accounts"
 frames 5
-value "profiles/profile account" 1
+text "profiles/#0/account" "github.com ann-acme"
 key escape
 frames 4
 text "clone/clone url" "https://github.com/acme/other.git"

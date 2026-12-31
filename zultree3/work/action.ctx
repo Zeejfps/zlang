@@ -78,7 +78,7 @@ namespace work {
         deinit_submodule{ path: []u8, force: bool },
         remove_submodule{ path: []u8, force: bool },
         // Upkeep
-        write_profile{ name: []u8, email: []u8, ssh_command: []u8, account: git::Account },
+        write_profile{ name: []u8, email: []u8, ssh_command: []u8, accounts: []git::Account },
         clear_profile,
         use_untracked_cache,
         write_commit_graph{ paths: bool },
@@ -209,7 +209,7 @@ namespace work {
             stage_submodule{ path } => Action::stage_submodule{ path = try keep_text{ keep, text = path } },
             deinit_submodule{ path, force } => Action::deinit_submodule{ path = try keep_text{ keep, text = path }, force },
             remove_submodule{ path, force } => Action::remove_submodule{ path = try keep_text{ keep, text = path }, force },
-            write_profile{ name, email, ssh_command, account } => Action::write_profile{ name = try keep_text{ keep, text = name }, email = try keep_text{ keep, text = email }, ssh_command = try keep_text{ keep, text = ssh_command }, account = git::Account{ host = try keep_text{ keep, text = account.host }, name = try keep_text{ keep, text = account.name } } },
+            write_profile{ name, email, ssh_command, accounts } => Action::write_profile{ name = try keep_text{ keep, text = name }, email = try keep_text{ keep, text = email }, ssh_command = try keep_text{ keep, text = ssh_command }, accounts = try keep_accounts{ keep, accounts } },
             clear_profile => Action::clear_profile,
             use_untracked_cache => Action::use_untracked_cache,
             write_commit_graph{ paths } => Action::write_commit_graph{ paths },

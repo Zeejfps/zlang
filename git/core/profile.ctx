@@ -11,9 +11,9 @@ namespace git {
     // (account.ctx), whatever helper is set, and on another the set helper's.
     struct Account { host: []u8 = GITHUB, name: []u8 = "" }
 
-    // `ssh_command` is a shell's command, as core.sshCommand is; empty for the user's own ssh. An `account`
-    // without a name is none: the credential helper is left to choose.
-    struct Profile { name: []u8, email: []u8, ssh_command: []u8 = "", account: Account = Account{ .. } }
+    // `ssh_command` is a shell's command, as core.sshCommand is; empty for the user's own ssh. `accounts`:
+    // one a host at most; on a host without one the credential helper is left to choose.
+    struct Profile { name: []u8, email: []u8, ssh_command: []u8 = "", accounts: []Account = [] }
 
     // One line, as each of these is: a line break would be a setting of its own.
     fn check_setting { value: []u8 } -> ! {
@@ -27,25 +27,35 @@ namespace git {
 
     fn check_values { profile: Profile } -> ! {
         for value in [profile.name, profile.email, profile.ssh_command] { try check_setting{ value } }
-        if profile.account.name.len > 0 { try check_account{ host = profile.account.host, name = profile.account.name } }
+        for a in profile.accounts { try check_account{ host = a.host, name = a.name } }
     }
 
     // Writes `profile` in the repository's own config, over whatever it had there: without an SSH
-    // command, one left of another profile goes, and so does an account on the same host. Its worktrees share
+    // command, one left of another profile goes, and so does an account on the same host, or on GitHub. Its worktrees share
     // it. Every git goes by it: so the credential manager is written too, by the name that any git finds it by.
     fn write_profile { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, profile: Profile } -> ! {
         try check_profile{ profile }
         try write_setting{ &proc, &fs, &said, dir, key = "user.name", value = profile.name }
         try write_setting{ &proc, &fs, &said, dir, key = "user.email", value = profile.email }
         try write_setting{ &proc, &fs, &said, dir, key = "core.sshCommand", value = profile.ssh_command }
+        let mut on_github = false
+        for a in profile.accounts {
+            if a.host.len == GITHUB.len and starts_with_any_case{ text = a.host, prefix = GITHUB } { on_github = true }
+            try write_account{ &proc, &fs, &said, dir, account = a }
+        }
+        if not on_github { try write_account{ &proc, &fs, &said, dir, account = Account{ .. } } }
+    }
+
+    // Without a name the one that is written on its host goes.
+    fn write_account { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, account: Account } -> ! {
         let mut key = make_text{ heap = said.heap }
         defer list::free{ list = &key }
-        try push_fmt{ into = &key, text = @fmt("credential.https://{}.username", profile.account.host) }
-        try write_setting{ &proc, &fs, &said, dir, key = list::items{ list = key }, value = profile.account.name }
-        if not is_github_host{ host = profile.account.host } { return }
+        try push_fmt{ into = &key, text = @fmt("credential.https://{}.username", account.host) }
+        try write_setting{ &proc, &fs, &said, dir, key = list::items{ list = key }, value = account.name }
+        if not is_github_host{ host = account.host } { return }
         list::clear{ list = &key }
-        try push_fmt{ into = &key, text = @fmt("credential.https://{}.helper", profile.account.host) }
-        let wanted = profile.account.name.len > 0 and not ((try find_given_manager{ &proc, &fs, names = said.names, env = said.env }) is none)
+        try push_fmt{ into = &key, text = @fmt("credential.https://{}.helper", account.host) }
+        let wanted = account.name.len > 0 and not ((try find_given_manager{ &proc, &fs, names = said.names, env = said.env }) is none)
         try set_manager{ &proc, &fs, &said, dir, key = list::items{ list = key }, wanted }
     }
 
@@ -100,7 +110,7 @@ namespace git {
     }
 
     // What makes a git run as `profile`, over what the repository and the user have set; a name or an email
-    // that is empty stays as they have it. A commit that is made again keeps its author. The account is the one
+    // that is empty stays as they have it. A commit that is made again keeps its author. An account is the one
     // git asks for on its host, over https, whatever is set, unless the remote's URL has a name itself. On GitHub's it
     // asks GCM alone, whose names the accounts are, and not the helpers that are set; those stay where the program is
     // told that there is no GCM (`names`).
@@ -109,7 +119,11 @@ namespace git {
     // settings (GIT_CONFIG_COUNT) stay. Free it with free_profile_env.
     fn make_profile_env { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, names: Names, others: [][]u8, profile: Profile } -> !ProfileEnv {
         try check_values{ profile }
-        let manager = if profile.account.name.len > 0 and is_github_host{ host = profile.account.host } { try find_given_manager{ &proc, &fs, names, env = others } } else { GivenManager::none }
+        let mut manager = GivenManager::none
+        for a in profile.accounts { if is_github_host{ host = a.host } {
+            manager = try find_given_manager{ &proc, &fs, names, env = others }
+            break
+        } }
         let mut env = ProfileEnv{ text = make_text{ heap }, spans = list::new(Span){ realloc = heap::alloc, heap }, entries = make_args{ heap } }
         fill_profile_env{ &env, profile, settings = count_settings{ &proc, others }, manager } iferr err{ error } {
             free_profile_env{ &env }
@@ -135,18 +149,17 @@ namespace git {
             try push_fmt{ into = &env.text, text = @fmt("{}={}", key, values[i]) }
             try list::push{ list = &env.spans, item = Span{ at, len = env.text.len - at } }
         }
-        let account = profile.account
-        if account.name.len > 0 {
-            let count: u64 = if manager is none { 1 } else { 3 }
-            let at = env.text.len
-            try push_fmt{ into = &env.text, text = @fmt("GIT_CONFIG_COUNT={}", settings + count) }
-            try list::push{ list = &env.spans, item = Span{ at, len = env.text.len - at } }
+        let mut next = settings
+        for account in profile.accounts {
+            let count: u64 = if manager is none or not is_github_host{ host = account.host } { 1 } else { 3 }
+            let first = next
+            next = next + count
             for i in 0..count {
                 let from = env.text.len
-                try push_fmt{ into = &env.text, text = @fmt("GIT_CONFIG_KEY_{}=credential.https://{}.{}", settings + i, account.host, if i == 0 { "username" } else { "helper" }) }
+                try push_fmt{ into = &env.text, text = @fmt("GIT_CONFIG_KEY_{}=credential.https://{}.{}", first + i, account.host, if i == 0 { "username" } else { "helper" }) }
                 try list::push{ list = &env.spans, item = Span{ at = from, len = env.text.len - from } }
                 let value = env.text.len
-                try push_fmt{ into = &env.text, text = @fmt("GIT_CONFIG_VALUE_{}=", settings + i) }
+                try push_fmt{ into = &env.text, text = @fmt("GIT_CONFIG_VALUE_{}=", first + i) }
                 // An empty helper takes those that are set out; then comes GCM.
                 if i == 0 { _ = try add_text{ text = &env.text, bytes = account.name } }
                 if i == 2 { match manager {
@@ -158,6 +171,11 @@ namespace git {
                 } }
                 try list::push{ list = &env.spans, item = Span{ at = value, len = env.text.len - value } }
             }
+        }
+        if next > settings {
+            let at = env.text.len
+            try push_fmt{ into = &env.text, text = @fmt("GIT_CONFIG_COUNT={}", next) }
+            try list::push{ list = &env.spans, item = Span{ at, len = env.text.len - at } }
         }
         for span in list::items{ list = env.spans } { try list::push{ list = &env.entries, item = view{ text = env.text, span } } }
     }

@@ -51,6 +51,11 @@ namespace zultree3 {
         if count > 0 { ui::add_menu_separator{ &ui } }
         let pinned = store::get_pinned{ store = app.store, repo } != 0
         if ui::add_menu_item{ &ui, label = tr::identity_auto{ lang }, opts = ui::Opts{ id = "auto detect", icon = ui::lucide::globe, enabled = pinned, .. } } { unpins = true }
+        // Git's own settings are in effect then, which look like a profile where the names are the same.
+        if own == null and count > 0 { if let id = see_data(work::Identity){ seen = work::get_identity{ work = app.work, repo } } {
+            let why = if work::has_own_identity{ identity = id.git } { tr::identity_own{ lang } } else { tr::identity_no_match{ lang } }
+            _ = ui::add_menu_item{ &ui, label = why, opts = ui::Opts{ id = "no profile", icon = ui::lucide::info, enabled = false, .. } }
+        } }
         if let p = own {
             let whole = git::trim{ text = p.author }.len > 0 and git::trim{ text = p.email }.len > 0
             if ui::add_menu_item{ &ui, label = tr::identity_write{ lang }, opts = ui::Opts{ id = "write identity", icon = ui::lucide::pin, enabled = whole, .. } } { write_identity{ &app, repo, profile = p } }
@@ -87,7 +92,13 @@ namespace zultree3 {
             note_trouble{ &app, error }
             return
         } }
-        act{ &app, repo, action = work::Action::write_profile{ name = git::trim{ text = profile.author }, email = git::trim{ text = profile.email }, ssh_command = see_text{ text = command }, account = if profile.account.name.len > 0 { git::Account{ host = profile.account.host, name = profile.account.name } } else { git::Account{ .. } } } }
+        let mut accounts = list::new(git::Account){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &accounts }
+        for a in profile.accounts { list::push{ list = &accounts, item = git::Account{ host = a.host, name = a.name } } iferr err{ error } {
+            note_trouble{ &app, error }
+            return
+        } }
+        act{ &app, repo, action = work::Action::write_profile{ name = git::trim{ text = profile.author }, email = git::trim{ text = profile.email }, ssh_command = see_text{ text = command }, accounts = list::items{ list = accounts } } }
     }
 
     // ---- in a dialog
