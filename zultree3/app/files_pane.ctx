@@ -305,7 +305,7 @@ namespace zultree3 {
     // spacer; without one they begin it, `left` units in, so that their icons are over what begins below.
     const HEAD_TITLED: f32 = 10.0
     const HEAD_OVER_TREE: f32 = 6.0
-    const HEAD_OVER_CARDS: f32 = 8.0
+    const HEAD_OVER_FILES: f32 = 5.0
 
     fn begin_part_head { mut ui: ui::Ui, left: f32 } -> ui::Scope {
         let t = ui.theme

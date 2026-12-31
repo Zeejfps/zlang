@@ -21,7 +21,7 @@ frames 1
 click "stage selected"
 frames 5
 text "staged" "2 of 3 files staged"
-move 1000 251
+move 1000 197
 frames 1
 down 1
 up 1
@@ -86,7 +86,7 @@ value "a.txt/check" 1
 click "a.txt/check"
 frames 6
 text "staged" "0 of 3 files staged"
-move 300 152
+move 300 141
 down 1
 up 1
 frames 3

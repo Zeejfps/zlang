@@ -125,7 +125,7 @@ namespace zultree3 {
     fn show_change_stack { mut ui: ui::Ui, mut app: App, view: *mut View, room: i32, narrow: bool } -> MenuAsk {
         // As they are by now: a key or a button before this may have had the lists made again.
         let of = get_files_of{ view }
-        let ask = show_files_stack{ &ui, &app, pane = &view.changes.files, of, with = StackLooks{ look = diffview::StackLook{ .. }, folded = false, width = room } }
+        let ask = show_files_stack{ &ui, &app, pane = &view.changes.files, of, with = StackLooks{ look = diffview::LIST_LOOK, folded = false, width = room } }
         match ask {
             check{ file, on } => { move_checked{ &app, view, which = [file], on } }
             action{ file, id, pick } => { act_on_part{ &app, view, file = @as(usize, file), act = @as(PartAct, id), pick } iferr err{ error } { note_trouble{ &app, error } } }
@@ -218,7 +218,7 @@ namespace zultree3 {
     // `narrow`: there is no tree, whose buttons for all files are here then.
     fn show_stack_head { mut ui: ui::Ui, mut app: App, view: *mut View, narrow: bool } {
         let pane = &view.changes
-        let head = begin_part_head{ &ui, left = HEAD_OVER_CARDS }
+        let head = begin_part_head{ &ui, left = HEAD_OVER_FILES }
         if narrow { add_all_buttons{ &ui, &app, view } }
         add_view_buttons{ &ui, &app, pane = &pane.files, any = pane.lists.files.len > 0 }
         ui::end{ &ui, scope = head }

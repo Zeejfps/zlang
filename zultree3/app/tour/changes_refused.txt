@@ -4,13 +4,13 @@ key digit_4 alt
 frames 6
 click "tree files/#0"
 frames 5
-move 1200 183
+move 1200 161
 frames 2
 click "a.txt/#0/Stage"
 frames 8
 value "a.txt/check" 0
 # To be tried once more.
-move 1200 185
+move 1200 163
 frames 2
 expect "a.txt/#0/Stage"
 expect "#1/help"

@@ -57,7 +57,7 @@ namespace diffview {
     // under it.
     struct StackLook { margin: f32 = 12.0, gap: f32 = 12.0, header: f32 = 38.0, inset: f32 = 0.0, apart: f32 = 0.0 }
 
-    // For a narrow view of files that are folded at first: they are its list, of plain rows.
+    // Files with next to nothing around them: a folded one is a plain row, so that all folded are a list.
     const LIST_LOOK: StackLook = StackLook{ margin = 0.0, gap = 0.0, header = 28.0, inset = 4.0, apart = 6.0 }
 
     // One file and nothing around it.

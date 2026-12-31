@@ -4,7 +4,7 @@ key digit_4 alt
 frames 4
 click "tree files/#0"
 frames 4
-move 1200 183
+move 1200 161
 frames 2
 click "a.txt/#0/Discard"
 frames 3
@@ -12,7 +12,7 @@ shot {shot}-hunk.png
 # Enter alone is no yes: it is Cancel's.
 key enter
 frames 2
-move 1200 183
+move 1200 161
 frames 2
 click "a.txt/#0/Discard"
 frames 3
