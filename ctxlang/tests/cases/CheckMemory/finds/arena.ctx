@@ -2,8 +2,8 @@ use std::{Io, alloc, arena, io}
 fn main { mut io: Io } {
     let mut buf: [65536]u8
     let mut a = arena::new{ buf = buf[..] }
-    let n = alloc::make(u8, arena::Arena){ realloc = arena::alloc, heap = &a, count = 8192 } iferr { return }
-    n[5000] = 7
+    let n = alloc::make(u8, arena::Arena){ realloc = arena::alloc, heap = &a, count = 40000 } iferr { return }
+    n[20000] = 7
     arena::reset{ heap = &a }
-    io::println_u64{ &io, n = @as(u64, n[5000]) }
+    io::println_u64{ &io, n = @as(u64, n[20000]) }
 }

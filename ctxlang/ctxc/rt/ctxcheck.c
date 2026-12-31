@@ -15,7 +15,11 @@
 #include "ctxrt.h"
 #include <string.h>
 
+#if defined(__APPLE__) && defined(__aarch64__)
+#define PAGE 16384u                             // what Apple's processors protect at a time
+#else
 #define PAGE 4096u
+#endif
 #define STEP (1u << 16)                         // what is given memory at a time, at least
 #define DEAD 0xDD
 

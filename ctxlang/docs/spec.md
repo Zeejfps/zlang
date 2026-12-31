@@ -1745,7 +1745,7 @@ heap: panic: memory read after it was freed: byte 0 of a block of 16
 1. **The heap.** Each block of `heap::alloc` is on pages of its own. Reading or writing a freed or resized block stops the program, and so does freeing one twice, with where the block was made and freed. When the program ends, the blocks never freed are listed, by where they were made; that isn't an error.
 2. **Arenas.** What an arena handed out is gone after its `reset`, a `restore` before it, or the end of the arena's own memory, and using it stops the program.
 3. **The stack.** A local whose address is taken is in memory of its own, gone when its function returns.
-4. No address is used again, so a pointer to what is gone never reaches something new. Memory goes a page at a time, 4 KiB: what shares its page with something live is filled with the byte 0xDD instead, and using it gives that.
+4. No address is used again, so a pointer to what is gone never reaches something new. Memory goes a page at a time, 4 KiB, or 16 KiB on a Mac with an Apple processor: what shares its page with something live is filled with the byte 0xDD instead, and using it gives that.
 5. It finds what the run does, in whichever thread does it, and nothing that didn't happen. Memory a C library allocates isn't checked. It is slower and takes more memory, most of it address space, and takes nothing from a program built without it. Under it `checked::ON` (§17) is true.
 
 ## 15. Capabilities and the entry point

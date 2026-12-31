@@ -21,7 +21,7 @@
 //|     at main ({dir}/heap.ctx:5:19)
 //|   at main ({dir}/heap.ctx:8:45)
 
-// What an arena handed out, after a reset.
+// What an arena handed out, after a reset: enough to have pages of its own, of a Mac's 16 KiB too.
 //# $ ctxc run --check-memory {dir}/arena.ctx
 //# exit: 134
 //# stderr:
