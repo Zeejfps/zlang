@@ -36,6 +36,7 @@
 //   await PATH TEXT          run frames until the node at PATH has TEXT somewhere in its text value, for
 //                            what another task or program is still to bring: between two frames the
 //                            host rests, up to 20 s in all; past that the line fails
+//   until PATH FLAG          the same, until the node at PATH has the flag, one of `expect`'s
 //   text PATH TEXT           the node's text value (a text field's text, `ui::describe_text`) is TEXT
 //   wake LEAST MOST          the last frame asked to be woken (`Requests.wake`) from LEAST to MOST
 //                            seconds on, and not to animate
@@ -64,7 +65,7 @@ namespace ui_test {
     // milliseconds or until something wakes the host. A failed step stops the script.
     union ScriptAction { step, shoot{ path: []u8 }, resize{ width: i32, height: i32 }, idle{ seconds: f32, least: i32, most: i32 }, answer_folder{ path: ?[]u8 }, rest }
 
-    // How often `await` looks, ten milliseconds apart.
+    // How often `await` and `until` look, ten milliseconds apart.
     const AWAIT_TURNS: u32 = 2000
 
     // What a script came to: lines read, lines that failed, frames run, and whether the host stopped
@@ -202,6 +203,15 @@ namespace ui_test {
             }
             let shown: []u8 = if let node = ui::find_node{ ui, path = words[1] } { node.text } else { "no such node" }
             io::print_fmt{ &io, text = @fmt("script: \"{}\" never had \"{}\", but:\n{}\n", words[1], words[2], shown) }
+            return false
+        }
+        if is_word{ a = verb, b = "until" } and words.len == 3 {
+            for _ in 0..AWAIT_TURNS {
+                if not step_script{ &ui, &run, host, count = 1 } { return false }
+                if let node = ui::find_node{ ui, path = words[1] } { if has_node_flag{ node, name = words[2] } { return true } }
+                if not host{ &ui, action = ScriptAction::rest } { return false }
+            }
+            io::print_fmt{ &io, text = @fmt("script: \"{}\" never was {}\n", words[1], words[2]) }
             return false
         }
         if is_word{ a = verb, b = "text" } and words.len == 3 {

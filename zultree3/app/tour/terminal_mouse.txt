@@ -29,6 +29,6 @@ down 1
 frames 1
 up 1
 hold
-frames 3
-expect "terminal.copy" enabled
+# The selection is made by the terminal's own task.
+until "terminal.copy" enabled
 shot {shot}.png
