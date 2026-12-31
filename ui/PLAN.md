@@ -4630,7 +4630,7 @@ monospace face and leaves the hook it fills.
   face, or the closest registered (bold italic: bold, then italic), else the regular one, so a
   machine without them still shows the text (section 1.2's synthetic bold stays out).
   `ui_fonts::add_style_faces` adds the platform's (Windows: Segoe UI Semibold, Italic and Semibold
-  Italic, Cascadia Mono or Consolas; macOS: Helvetica's bold and oblique faces, Menlo; Linux: DejaVu
+  Italic, Cascadia Mono or Consolas; macOS: SF's Semibold, Italic and Semibold Italic, Menlo; Linux: DejaVu
   Sans' and DejaVu Sans Mono, or Noto's), `make_text_ui` takes them (`styles`), and
   `ui_desk::add_styles` is the desk programs' (demo_gl, tasks, windows, zultree), saying on the
   console which the platform lacks. `set_theme` keeps them, as it keeps the font and the icons.

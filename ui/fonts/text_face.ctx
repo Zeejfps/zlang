@@ -10,10 +10,10 @@
 //   let ui = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, styles, lang, cap = ui::Capacity{ .. } }   // a window's Ui
 //
 // The style faces are the platform's (Segoe UI Semibold, Semibold Italic and Italic with Cascadia
-// Mono or Consolas on Windows; Helvetica's bold and oblique faces with Menlo on macOS; DejaVu Sans'
+// Mono or Consolas on Windows; SF's Semibold, Italic and Semibold Italic with Menlo on macOS; DejaVu Sans'
 // with DejaVu Sans Mono, or Noto's, on Linux): ui draws bold text in a bold face and never makes
 // one (ui/PLAN.md section 1.2), so a style whose face is not there shows in the regular face
-// (`ui::get_style_font`). Only Windows' have been run.
+// (`ui::get_style_font`). Only Windows' and macOS' have been run.
 
 use std::{arena, target}
 
@@ -32,9 +32,12 @@ namespace ui_fonts {
     const ITALIC_WINDOWS: [1]StyleFile = [StyleFile{ path = "C:/Windows/Fonts/segoeuii.ttf", .. }]
     const BOLD_ITALIC_WINDOWS: [2]StyleFile = [StyleFile{ path = "C:/Windows/Fonts/seguisbi.ttf", .. }, StyleFile{ path = "C:/Windows/Fonts/segoeuiz.ttf", .. }]
     const MONO_WINDOWS: [2]StyleFile = [StyleFile{ path = "C:/Windows/Fonts/CascadiaMono.ttf", .. }, StyleFile{ path = "C:/Windows/Fonts/consola.ttf", .. }]
-    const BOLD_MACOS: [2]StyleFile = [StyleFile{ path = "/System/Library/Fonts/Helvetica.ttc", index = 1 }, StyleFile{ path = "/System/Library/Fonts/Supplemental/Arial Bold.ttf", .. }]
-    const ITALIC_MACOS: [2]StyleFile = [StyleFile{ path = "/System/Library/Fonts/Helvetica.ttc", index = 2 }, StyleFile{ path = "/System/Library/Fonts/Supplemental/Arial Italic.ttf", .. }]
-    const BOLD_ITALIC_MACOS: [2]StyleFile = [StyleFile{ path = "/System/Library/Fonts/Helvetica.ttc", index = 3 }, StyleFile{ path = "/System/Library/Fonts/Supplemental/Arial Bold Italic.ttf", .. }]
+    // SF's files are variable ones: the Semibold is a named instance (NOTO_VF_BOLD says how). Not Helvetica's
+    // bold: hinted, its `i` has no gap under the dot at the size of a program's text.
+    const SF_SEMIBOLD: u32 = 6 << 16
+    const BOLD_MACOS: [2]StyleFile = [StyleFile{ path = "/System/Library/Fonts/SFNS.ttf", index = SF_SEMIBOLD }, StyleFile{ path = "/System/Library/Fonts/Supplemental/Arial Bold.ttf", .. }]
+    const ITALIC_MACOS: [2]StyleFile = [StyleFile{ path = "/System/Library/Fonts/SFNSItalic.ttf", .. }, StyleFile{ path = "/System/Library/Fonts/Supplemental/Arial Italic.ttf", .. }]
+    const BOLD_ITALIC_MACOS: [2]StyleFile = [StyleFile{ path = "/System/Library/Fonts/SFNSItalic.ttf", index = SF_SEMIBOLD }, StyleFile{ path = "/System/Library/Fonts/Supplemental/Arial Bold Italic.ttf", .. }]
     const MONO_MACOS: [2]StyleFile = [StyleFile{ path = "/System/Library/Fonts/Menlo.ttc", .. }, StyleFile{ path = "/System/Library/Fonts/Monaco.ttf", .. }]
     // Linux's are where Debian and Ubuntu, Arch (two), Fedora, openSUSE (two) and stock Fedora keep
     // them. Stock Fedora has only Noto's variable files, whose bold is a named instance: the index's
