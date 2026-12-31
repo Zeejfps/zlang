@@ -63,6 +63,9 @@ namespace ui_sdl {
 
     fn take_native_change { mut sdl: Sdl, mut host: Host } -> bool { return false }
 
+    // Points a logical unit on SDL's display `display` (display.ctx).
+    fn read_native_display_scale { mut sdl: Sdl, display: i32 } -> f32 { return read_macos_display_scale{ &sdl, display } }
+
     fn is_native_watching { host: Host } -> bool { return false }
 
     // ---- the terminal it was started from (common/console.ctx): it has it already

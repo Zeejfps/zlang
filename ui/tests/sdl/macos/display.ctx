@@ -1,0 +1,18 @@
+// A logical unit's size on a Mac's display (ui/sdl/macos/display.ctx), from the display's size alone.
+use std::{Test}
+
+#test
+fn makes_a_unit_a_96th_of_an_inch { mut t: Test } {
+    // a 14 inch MacBook Pro: 1512 points across 301 mm, 127.6 an inch
+    let laptop = ui_sdl::get_points_a_unit{ points = 1512.0, mm = 301.0 }
+    @expect(&t, laptop > 1.328 and laptop < 1.330)
+    // a 27 inch monitor of 2560 points across 597 mm, 108.9 an inch
+    let desk = ui_sdl::get_points_a_unit{ points = 2560.0, mm = 597.0 }
+    @expect(&t, desk > 1.134 and desk < 1.135)
+    // fewer than 96 an inch is a point a unit; a panel that says it is tiny is held
+    @expect(&t, ui_sdl::get_points_a_unit{ points = 1920.0, mm = 1430.0 } == 1.0)
+    @expect(&t, ui_sdl::get_points_a_unit{ points = 1920.0, mm = 10.0 } == 1.5)
+    // sizes that are not known
+    @expect(&t, ui_sdl::get_points_a_unit{ points = 1920.0, mm = 0.0 } == 1.0 and ui_sdl::get_points_a_unit{ points = 0.0, mm = 300.0 } == 1.0)
+    @expect(&t, ui_sdl::get_points_a_unit{ points = 1920.0, mm = -5.0 } == 1.0)
+}

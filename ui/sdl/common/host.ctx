@@ -415,7 +415,8 @@ namespace ui_sdl {
 
     // A window's sizes at `zoom`: the scale is the monitor's times the zoom, as plan section 2.8
     // has a tool do. The monitor's scale is the drawable's pixels per window coordinate where the
-    // OS scales the window (macOS), and the display's (`get_display_scale`) where it does not.
+    // OS scales the window, and the display's (`get_display_scale`) where it does not; on macOS, which
+    // scales the window by whole numbers alone, it is both, the display's as `read_monitors` had it.
     fn get_sizes { mut sdl: Sdl, host: Host, window: Window, zoom: f32 } -> Sizes {
         let z = if zoom > 0.0 { zoom } else { 1.0 }
         let w = get_sdl_window{ host, window } ifnull { return Sizes{ width = 1, height = 1, scale = z, pointer_scale = 1.0 } }
@@ -428,15 +429,18 @@ namespace ui_sdl {
         let window_w = if ww > 0 { @as(f32, ww) } else { 1.0 }
         let pixel_w = if pw > 0 { @as(f32, pw) } else { 1.0 }
         let per_window = pixel_w / window_w
-        let monitor = if per_window > 1.01 { per_window } else { get_display_scale{ &sdl, display = SDL_GetWindowDisplayIndex{ &sdl, window = w } } }
+        let display = SDL_GetWindowDisplayIndex{ &sdl, window = w }
+        let monitor = if target::OS == Os::macos { per_window * (if display >= 0 and display < @as(i32, @min(host.monitor_count, MAX_MONITORS)) { host.monitors[@as(usize, display)].scale } else { 1.0 }) }
+            else if per_window > 1.01 { per_window } else { get_display_scale{ &sdl, display } }
         return Sizes{ width = if pw > 0 { pw } else { 1 }, height = if ph > 0 { ph } else { 1 }, scale = monitor * z, pointer_scale = per_window }
     }
 
     // Window coordinates a logical unit on display `display`: its DPI over 96 where windows are
-    // placed in pixels (Windows, which `init` makes hand over real pixels, and X11), 1 on macOS,
-    // whose window coordinates are points; 1 where SDL does not know.
+    // placed in pixels (Windows, which `init` makes hand over real pixels, and X11); on macOS, whose
+    // window coordinates are points, from the points an inch (macos/display.ctx); 1 where neither is known.
     fn get_display_scale { mut sdl: Sdl, display: i32 } -> f32 {
-        if target::OS == Os::macos or display < 0 { return 1.0 }
+        if display < 0 { return 1.0 }
+        if target::OS == Os::macos { return read_native_display_scale{ &sdl, display } }
         let mut dpi: f32 = 0.0
         if SDL_GetDisplayDPI{ &sdl, display, ddpi = &dpi, hdpi = null, vdpi = null } != 0 or not (dpi > 0.0) { return 1.0 }
         return dpi / 96.0

@@ -15,7 +15,7 @@
 //
 // Every window draws with the one GL device: the staged level (its glyph atlas among it) is staged
 // for each window as it is drawn, so glyphs are rasterised once for all of them.
-use std::{Fs, Io, alloc, arena, io}
+use std::{Fs, Io, Os, alloc, arena, io, target}
 
 namespace ui_desk {
     const STEP_DT: f32 = 0.0166667                  // a headless or scripted frame's time: a 60th of a second
@@ -114,6 +114,7 @@ namespace ui_desk {
             size_hidden{ &desk, &sdl, slot = 0, center = true }
         } else {
             fit_window{ &desk, &sdl, slot = 0, width = opts.width, height = opts.height }
+            center_main{ &desk, &sdl, width = opts.width, height = opts.height }
         }
         return desk
     }
@@ -274,12 +275,26 @@ namespace ui_desk {
         hold_least_size{ &desk, &sdl, slot, sizes }
     }
 
+    // The main window, opened at `width` by `height` logical units, centred on its monitor and no larger
+    // than fits there: it was made before the monitor's scale was known. A script keeps the size it asked for.
+    fn center_main { mut desk: Desk, mut sdl: ui_sdl::Sdl, width: f32, height: f32 } {
+        let monitors = ui_sdl::get_monitors{ host = &desk.host }
+        if desk.scripted or monitors.len == 0 { return }
+        let w = desk.windows[0]
+        let frame = ui_sdl::get_window_frame{ &sdl, host = desk.host, window = w.window }
+        let at = ui_sdl::find_overlapping_monitor{ monitors, rect = ui_sdl::get_window_rect{ &sdl, host = desk.host, window = w.window } } ifnull ui_sdl::find_main_monitor{ monitors }
+        let spot = ui_sdl::center_window{ monitors, at, width = width * w.zoom, height = height * w.zoom, frame }
+        ui_sdl::put_spot{ &sdl, host = desk.host, window = w.window, spot }
+    }
+
     // In a window: when the monitor's scale changed (the window went to another display), the
-    // window keeps its logical size; and its least size follows the scale.
+    // window keeps its logical size; and its least size follows the scale. On macOS it keeps its size
+    // in points, as every window there does: one made smaller as it is dragged onto a display could
+    // be back on the one it came from, and grow again.
     fn follow_monitor { mut desk: Desk, mut sdl: ui_sdl::Sdl, slot: usize, sizes: ui_sdl::Sizes } {
         let w = desk.windows[slot]
         let monitor = sizes.scale / w.zoom
-        if w.monitor > 0.0 and monitor != w.monitor {
+        if target::OS != Os::macos and w.monitor > 0.0 and monitor != w.monitor {
             let ratio = monitor / w.monitor
             ui_sdl::set_window_size{ &sdl, host = desk.host, window = w.window, width = ui::round_pixels{ v = @as(f32, sizes.width) * ratio },
                 height = ui::round_pixels{ v = @as(f32, sizes.height) * ratio }, pointer_scale = sizes.pointer_scale }

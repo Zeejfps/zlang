@@ -77,6 +77,9 @@ namespace ui_sdl {
     }
 
     // Whether the host watches more than SDL's queue: the bus, or a zenity's output.
+    // macOS's alone: SDL's DPI says it here (common/host.ctx, `get_display_scale`).
+    fn read_native_display_scale { mut sdl: Sdl, display: i32 } -> f32 { return 1.0 }
+
     fn is_native_watching { host: Host } -> bool {
         return host.watch.native.connection != null or has_zenity_out{ folders = host.folders.* }
     }

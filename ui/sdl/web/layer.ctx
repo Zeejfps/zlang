@@ -59,6 +59,9 @@ namespace ui_sdl {
 
     // The page is told of a change outside SDL's queue.
     fn take_native_change { mut sdl: Sdl, mut host: Host } -> bool { return ui_web_take_theme_change{ &sdl } != 0 }
+    // macOS's alone: SDL's DPI says it here (common/host.ctx, `get_display_scale`).
+    fn read_native_display_scale { mut sdl: Sdl, display: i32 } -> f32 { return 1.0 }
+
     fn is_native_watching { host: Host } -> bool { return false }
 
     // ---- the terminal (common/console.ctx): what is printed goes to the browser's console

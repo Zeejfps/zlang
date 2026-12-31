@@ -103,7 +103,9 @@ namespace ui_desk {
             let size = ui_sdl::get_sizes{ &sdl, host = desk.host, window = w.window, zoom = w.zoom }
             if size.width == drawn.width and size.height == drawn.height { continue }
             // Told before SDL was, which has the window's old size still: the scale worked out from it is wrong.
-            if size.scale != w.monitor * w.zoom { continue }
+            // (Within a rounding, `monitor` being a scale divided by the zoom, and less than a pixel of a window makes.)
+            let known = w.monitor * w.zoom
+            if size.scale > known * 1.00001 or size.scale < known * 0.99999 { continue }
             let program = watch.deliver{ data = watch.data, _ }
             if not redraw_size{ desk, &sdl, &io, &fs, ui = &watch.uis[slot], slot, program } { desk.quit = true }
             if desk.quit { return }

@@ -1,0 +1,75 @@
+// ui_sdl: how large a logical unit is on a Mac's display. A unit is 1/96 inch, as on Windows and X11,
+// but a point is not: a MacBook's panel has about 128 to the inch, so at a point a unit everything
+// there is a quarter smaller than it was drawn to be. SDL's DPI is in pixels, and of the mode the
+// display is in now; CoreGraphics is asked instead.
+//
+// The points an inch are the display's DEFAULT mode's, not the current one's: who picks "Larger Text"
+// or "More Space" in System Settings means to have everything larger or smaller, this program too.
+//
+// CoreGraphics is opened by SDL_LoadObject (SDL has it open already), so a program links nothing new.
+namespace ui_sdl {
+    struct CgSize { width: f64, height: f64 }
+    struct CgPoint { x: f64, y: f64 }
+
+    type CgFindDisplays = extern fn{ mut sdl: Sdl, point: CgPoint, most: u32, ids: *mut u32, count: *mut u32 } -> i32
+    type CgMeasure = extern fn{ mut sdl: Sdl, display: u32 } -> CgSize
+    type CgCopyModes = extern fn{ mut sdl: Sdl, display: u32, options: ?*mut u8 } -> ?*mut u8
+    type CgModeFlags = extern fn{ mut sdl: Sdl, mode: *mut u8 } -> u32
+    type CgModeWidth = extern fn{ mut sdl: Sdl, mode: *mut u8 } -> usize
+    type CfCount = extern fn{ mut sdl: Sdl, array: *mut u8 } -> i64
+    type CfGetAt = extern fn{ mut sdl: Sdl, array: *mut u8, index: i64 } -> ?*mut u8
+
+    const MODE_IS_DEFAULT: u32 = 4                 // kDisplayModeDefaultFlag
+    const UNITS_AN_INCH: f64 = 96.0
+    const MOST_POINTS_A_UNIT: f32 = 1.5
+
+    // Points a logical unit on a display `points` wide in its default mode and `mm` millimetres wide:
+    // from 1 (a desktop monitor's or a television's, read from further away) to MOST_POINTS_A_UNIT (a
+    // display may give any size as its own). 1 where either is not known.
+    fn get_points_a_unit { points: f64, mm: f64 } -> f32 {
+        if not (points > 0.0) or not (mm > 0.0) { return 1.0 }
+        let scale = @as(f32, points / (mm / 25.4) / UNITS_AN_INCH)
+        if not (scale > 1.0) { return 1.0 }
+        return @min(scale, MOST_POINTS_A_UNIT)
+    }
+
+    fn read_macos_display_scale { mut sdl: Sdl, display: i32 } -> f32 {
+        let mut bounds = Rect{ x = 0, y = 0, w = 0, h = 0 }
+        if SDL_GetDisplayBounds{ &sdl, display, rect = &bounds } != 0 { return 1.0 }
+        let lib = SDL_LoadObject{ &sdl, file = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics" } ifnull { return 1.0 }
+        defer { SDL_UnloadObject{ &sdl, handle = lib } }
+        let find = SDL_LoadFunction{ &sdl, handle = lib, name = "CGGetDisplaysWithPoint" } ifnull { return 1.0 }
+        let measure = SDL_LoadFunction{ &sdl, handle = lib, name = "CGDisplayScreenSize" } ifnull { return 1.0 }
+        // SDL's index names no CoreGraphics display: the one its middle is on.
+        let middle = CgPoint{ x = @as(f64, bounds.x) + @as(f64, bounds.w) * 0.5, y = @as(f64, bounds.y) + @as(f64, bounds.h) * 0.5 }
+        let mut id: u32 = 0
+        let mut count: u32 = 0
+        if @cast(CgFindDisplays, find){ &sdl, point = middle, most = 1, ids = &id, count = &count } != 0 or count == 0 { return 1.0 }
+        let size = @cast(CgMeasure, measure){ &sdl, display = id }
+        let points = read_default_width{ &sdl, lib, display = id } ifnull @as(f64, bounds.w)
+        return get_points_a_unit{ points, mm = size.width }
+    }
+
+    // How many points wide the display's default mode is, or null when it lists none.
+    fn read_default_width { mut sdl: Sdl, lib: *mut u8, display: u32 } -> ?f64 {
+        let cf = SDL_LoadObject{ &sdl, file = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation" } ifnull { return null }
+        defer { SDL_UnloadObject{ &sdl, handle = cf } }
+        let copy_modes = SDL_LoadFunction{ &sdl, handle = lib, name = "CGDisplayCopyAllDisplayModes" } ifnull { return null }
+        let get_flags = SDL_LoadFunction{ &sdl, handle = lib, name = "CGDisplayModeGetIOFlags" } ifnull { return null }
+        let get_width = SDL_LoadFunction{ &sdl, handle = lib, name = "CGDisplayModeGetWidth" } ifnull { return null }
+        let get_count = SDL_LoadFunction{ &sdl, handle = cf, name = "CFArrayGetCount" } ifnull { return null }
+        let get_at = SDL_LoadFunction{ &sdl, handle = cf, name = "CFArrayGetValueAtIndex" } ifnull { return null }
+        let release = SDL_LoadFunction{ &sdl, handle = cf, name = "CFRelease" } ifnull { return null }
+        let modes = @cast(CgCopyModes, copy_modes){ &sdl, display, options = null } ifnull { return null }
+        defer { @cast(CfRelease, release){ &sdl, object = modes } }
+        let count = @cast(CfCount, get_count){ &sdl, array = modes }
+        let mut i: i64 = 0
+        while i < count {
+            if let mode = @cast(CfGetAt, get_at){ &sdl, array = modes, index = i } {
+                if (@cast(CgModeFlags, get_flags){ &sdl, mode } & MODE_IS_DEFAULT) != 0 { return @as(f64, @cast(CgModeWidth, get_width){ &sdl, mode }) }
+            }
+            i = i + 1
+        }
+        return null
+    }
+}
