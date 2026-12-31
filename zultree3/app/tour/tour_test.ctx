@@ -49,6 +49,7 @@ namespace tour_tests {
         let light_large: [6][]u8 = ["--theme", "light", "--scale", "1.5", "--size", "1100x700"]
         let small: [4][]u8 = ["--theme", "dark", "--size", "520x380"]
         let titled: [5][]u8 = ["--theme", "dark", "--size", "520x380", "--title-bar"]
+        let titled_macos: [5][]u8 = ["--theme", "dark", "--size", "520x380", "--title-bar-macos"]
         let other: [4][]u8 = ["--theme", "dark", "--lang", "en-XA"]
         let mut all = list::new(Running){ realloc = heap::alloc, heap = &h }
         for tour in [
@@ -70,6 +71,7 @@ namespace tour_tests {
             Tour{ name = "light-1.5x", script = "pictures.txt", more = light_large[..], .. },
             Tour{ name = "small", script = "small.txt", more = small[..], .. },
             Tour{ name = "title-bar", script = "small.txt", more = titled[..], .. },
+            Tour{ name = "title-bar-macos", script = "small.txt", more = titled_macos[..], .. },
             Tour{ name = "en-XA", script = "small.txt", more = other[..], .. },
         ] { try list::push{ list = &all, item = try start{ &t, &proc, &fs, d, app, tour } } }
         for r in list::items{ list = all } { try finish{ &t, &proc, &fs, &d, run = r } }

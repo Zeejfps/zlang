@@ -332,20 +332,23 @@ namespace zultree3 {
         if picked { run_command{ &app, command, repo } }
     }
 
-    // The menus and, where the window's title bar is the app's to draw (Windows 11), all of that: the
-    // icon at its left, and at its right the buttons that minimise, maximise and close the window, which
-    // it is moved by between them.
+    // The menus and, where the window's title bar is the app's to draw, all of that, which the window is
+    // moved by where nothing is. On Windows 11 the icon is at its left, and at its right the buttons that
+    // minimise, maximise and close the window; on macOS the system's own buttons are at its left, over
+    // the bar, and there is no icon, as in no title bar there.
     fn show_menu_bar { mut ui: ui::Ui, mut app: App } {
         let lang = ui.lang
         let titled = app.title.enabled
         app.title.id = if titled { ui::make_id{ ui, name = "menu bar" } } else { ui::NO_ID }
+        let mut room: ?i32 = null
+        if app.title.buttons is system{ room = taken } { room = taken }
         let mut box = ui::Box{ fill = ui::get_chrome{ theme = ui.theme }, .. }
         if titled {
             box.height = ui::fix{ size = TITLE_HEIGHT }
-            box.padding = ui::Insets{ left = 10.0, .. }
+            box.padding = ui::Insets{ left = 10.0 + @as(f32, room ifnull 0) / ui::get_scale{ ui }, .. }
         }
         let bar = ui::begin_menu_bar{ &ui, opts = ui::Opts{ box, .. } }
-        if titled { add_app_icon{ &ui, &app } }
+        if titled and room == null { add_app_icon{ &ui, &app } }
         // In the higher title bar a menu's name has room above and below the colour it has when it is open.
         let names = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = if titled { ui::fix{ size = 26.0 } } else { ui::GROW }, gap = if titled { 2.0 } else { 0.0 }, align_y = ui::Align::center, .. } }
         for menu in [Menu::file, Menu::repo, Menu::view] {

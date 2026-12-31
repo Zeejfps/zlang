@@ -19,6 +19,7 @@
 //   --claude DIR, --codex DIR    where Claude Code and Codex keep their sessions, in place of the user's; a headless run
 //                        looks at neither without it
 //   --title-bar          a headless run draws the title bar too, which is the app's own on Windows 11
+//   --title-bar-macos    the same as it is on macOS: with room for the system's buttons, which aren't in the picture
 //   --hold PATH          a scripted run stands still while a file is at PATH, for another program to do
 //                        something meanwhile that the app is to see
 //   --unsettled          a scripted run waits for what is read, and not for what is done: to see it on its way
@@ -47,7 +48,7 @@ const WRITE_AFTER: u64 = 1000000000
 // The longest a scripted frame waits for git, in nanoseconds.
 const PATIENCE: u64 = 20000000000
 
-struct Options { host: ui_desk::Options, app_data: ?[]u8 = null, repo: ?[]u8 = null, shots: ?[]u8 = null, now: u64 = 0, theme: ?ui::ThemeChoice = null, sized: bool = false, timing: bool = false, hold: ?[]u8 = null, unsettled: bool = false, shell: [16][]u8 = [""; 16], shell_len: usize = 0, replay: ?[]u8 = null, title_bar: bool = false, claude: ?[]u8 = null, codex: ?[]u8 = null }
+struct Options { host: ui_desk::Options, app_data: ?[]u8 = null, repo: ?[]u8 = null, shots: ?[]u8 = null, now: u64 = 0, theme: ?ui::ThemeChoice = null, sized: bool = false, timing: bool = false, hold: ?[]u8 = null, unsettled: bool = false, shell: [16][]u8 = [""; 16], shell_len: usize = 0, replay: ?[]u8 = null, title_bar: bool = false, title_room: bool = false, claude: ?[]u8 = null, codex: ?[]u8 = null }
 
 fn main {
     mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, mut clock: Clock,
@@ -63,7 +64,7 @@ fn main {
         }
     }
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree3 [--app-data DIR] [--repo PATH] [--now SECONDS] [--theme dark|light|system] [--scale S] [--size WxH] [--lang TAG] [--headless] [--script PATH] [--frames N] [--shot PATH] [--shots DIR] [--timing] [--title-bar] [--shell WORD]... [--replay FILE] [--claude DIR] [--codex DIR] [--hold PATH] [--unsettled] [--font PATH] [--icons PATH] | zultree3 --licenses" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree3 [--app-data DIR] [--repo PATH] [--now SECONDS] [--theme dark|light|system] [--scale S] [--size WxH] [--lang TAG] [--headless] [--script PATH] [--frames N] [--shot PATH] [--shots DIR] [--timing] [--title-bar] [--title-bar-macos] [--shell WORD]... [--replay FILE] [--claude DIR] [--codex DIR] [--hold PATH] [--unsettled] [--font PATH] [--icons PATH] | zultree3 --licenses" } }
         return 2
     }
     let mut folder_buf: [4096]u8
@@ -202,8 +203,9 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             i = i + 1
             continue
         }
-        if args[i] == "--title-bar" {
+        if args[i] == "--title-bar" or args[i] == "--title-bar-macos" {
             o.title_bar = true
+            o.title_room = args[i] == "--title-bar-macos"
             i = i + 1
             continue
         }
@@ -330,7 +332,7 @@ fn run {
     let mut d = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "zultree", opts = host, least_width = 480.0, least_height = 320.0, log }
     defer ui_desk::close{ desk = &d, &sdl }
     d.provider = ui_fonts::get_provider{ lib = &lib }
-    dress_window{ &shell, desk = &d, &sdl, size = ui_desk::Size{ width = host.width, height = host.height }, drawn = opts.title_bar }
+    dress_window{ &shell, desk = &d, &sdl, size = ui_desk::Size{ width = host.width, height = host.height }, drawn = opts.title_bar, room = if opts.title_room { ui::round_pixels{ v = 70.0 * host.scale } } else { null } }
     // Other tests go on beside a headless run, and so does the user.
     if d.headless { ui_sdl::keep_clipboard_apart{ host = &d.host } }
     shell.app.outside.stands_in = d.headless
@@ -514,11 +516,12 @@ fn redraw_window { mut session: Resized, mut desk: ui_desk::Desk, mut sdl: ui_sd
 }
 
 // The window's icon and, where it can be the app's, its title bar (app.title). `drawn`: a headless run
-// draws one too.
-fn dress_window { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, size: ui_desk::Size, drawn: bool } {
+// draws one too, with `room` pixels for the system's buttons.
+fn dress_window { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, size: ui_desk::Size, drawn: bool, room: ?i32 } {
     let heap = shell.app.heap
     if desk.headless {
         shell.app.title.enabled = drawn
+        if let taken = room { shell.app.title.buttons = ui::TitleButtons::system{ room = taken } }
         return
     }
     if let icon = (image::decode{ realloc = heap::alloc, heap, bytes = ICON_PNG, kind = image::Kind::png, limits = image::Limits{ .. } } iferr { null }) {
@@ -529,8 +532,13 @@ fn dress_window { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sd
     let dark = ui_sdl::get_system_theme{ &sdl, host = &desk.host } == ui_sdl::SystemTheme::dark
     let choice = shell.theme ifnull get_choice{ theme = shell.app.store.settings.theme }
     let theme = zultree3::make_theme{ dark = ui::is_choice_dark{ choice, system_dark = dark } }
+    // macOS: under the system's buttons, in a window that stays as large as it was.
+    if ui_sdl::share_title_bar{ &sdl, host = &desk.host } { return }
     // What was the system's title bar is the app's room now, which the size is not to have grown by.
-    if ui_sdl::extend_title_bar{ &sdl, host = &desk.host, color = ui::get_chrome{ theme } } { ui_desk::fit_window{ &desk, &sdl, slot = 0, width = size.width, height = size.height } }
+    if ui_sdl::extend_title_bar{ &sdl, host = &desk.host, color = ui::get_chrome{ theme } } {
+        ui_desk::fit_window{ &desk, &sdl, slot = 0, width = size.width, height = size.height }
+        ui_desk::center_main{ &desk, &sdl, width = size.width, height = size.height }
+    }
 }
 
 // The title bar as the system has it now: whether the window is maximised, and the button under the pointer.
