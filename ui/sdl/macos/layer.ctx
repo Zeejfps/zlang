@@ -199,4 +199,5 @@ namespace ui_sdl {
         _ = send_object{ &sdl, receiver = context, selector = update }
     }
     fn find_subclass_library { mut sdl: Sdl, host: Host } -> ?*mut u8 { return null }
+    fn find_timer_library { mut sdl: Sdl, host: Host } -> ?*mut u8 { return null }
 }

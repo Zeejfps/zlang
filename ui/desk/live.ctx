@@ -6,8 +6,10 @@ use std::{Fs, Io, Os, arena, target}
 
 namespace ui_desk {
     // A bound Program cannot be stored in native callback data. A named redraw
-    // function receives only frame and drawn turns. The regular program owns
-    // events, tasks and ticks, including the resize events queued by SDL.
+    // function receives only tick, frame and drawn turns: a tick before each new size
+    // is drawn, and on Windows every LIVE_EVERY ms of the drag, to take what other
+    // tasks made meanwhile; what it owes is drawn. The regular program owns events
+    // and all else, including the resize events queued by SDL.
     type LiveProgram(S) = fn{ mut session: S, mut desk: Desk, mut sdl: ui_sdl::Sdl,
         mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: Turn } -> Reply
     struct LiveSession(S) { session: *mut S, program: LiveProgram(S) }
@@ -39,6 +41,10 @@ namespace ui_desk {
             return run{ &desk, &sdl, &io, &fs, &heap, uis, opts, program }
         }
         return run{ &desk, &sdl, &io, &fs, &heap, uis, opts, program }
+    }
+
+    fn tick_live { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, program: Program } {
+        take_reply{ &desk, reply = program{ &desk, &sdl, &io, &fs, &ui, turn = Turn::tick } }
     }
 
     // The event pump may already have queued clicks or text for the next normal

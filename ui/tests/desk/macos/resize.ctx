@@ -52,5 +52,5 @@ fn draws_while_an_edge_is_dragged { mut t: Test, mut io: Io, mut fs: Fs, mut mem
     desk.polling = false
     ui_sdl::set_window_size{ &sdl, host = desk.host, window, width = 500, height = 300, pointer_scale = 1.0 }
     _ = run{ &sdl, mode, seconds = 0.05, once = 0 }
-    @expect(&t, session.frames == 3 * (ui_desk::UNSEEN_FRAMES + 1) and seen.frames == 1 and session.ticks == 0 and ui_desk::is_clean{ desk })
+    @expect(&t, session.frames == 3 * (ui_desk::UNSEEN_FRAMES + 1) and seen.frames == 1 and session.ticks == 3 and ui_desk::is_clean{ desk })
 }

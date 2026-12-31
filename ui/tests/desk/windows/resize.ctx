@@ -47,7 +47,13 @@ fn draws_during_the_native_size_loop { mut t: Test, mut io: Io, mut fs: Fs, mut 
         @expect(&t, uis[0].draw.width == width)
         @expect(&t, uis[0].draw.width == size.width and uis[0].draw.height == size.height)
         @expect(&t, uis[0].input.pending.keys == 1)
+        @expect(&t, session.ticks == @as(u32, i) + 1)
     }
+    // The edge held still: the timer's tick, and a frame of a shown window only where one is owed.
+    @expect(&t, live.set_timer != null and live.kill_timer != null)
+    desk.windows[0].owed = 0
+    _ = send{ &sdl, window = hwnd, msg = 0x0113, wparam = ui_desk::LIVE_TIMER, lparam = 0 }
+    @expect(&t, session.ticks == 3 and session.frames == 2 * (ui_desk::UNSEEN_FRAMES + 1))
     desk.polling = false
     _ = send{ &sdl, window = hwnd, msg = 5, wparam = 0, lparam = 310 * 65536 + 620 }
     @expect(&t, session.frames == 2 * (ui_desk::UNSEEN_FRAMES + 1))
@@ -55,5 +61,5 @@ fn draws_during_the_native_size_loop { mut t: Test, mut io: Io, mut fs: Fs, mut 
     _ = send{ &sdl, window = hwnd, msg = 0x0232, wparam = 0, lparam = 0 }
     _ = send{ &sdl, window = hwnd, msg = 5, wparam = 0, lparam = 310 * 65536 + 620 }
     desk.polling = false
-    @expect(&t, session.frames == 2 * (ui_desk::UNSEEN_FRAMES + 1) and seen.frames == 1 and session.ticks == 0 and ui_desk::is_clean{ desk })
+    @expect(&t, session.frames == 2 * (ui_desk::UNSEEN_FRAMES + 1) and seen.frames == 1 and session.ticks == 3 and ui_desk::is_clean{ desk })
 }

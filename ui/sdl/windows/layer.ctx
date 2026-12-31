@@ -226,4 +226,10 @@ namespace ui_sdl {
         open_title_calls{ &sdl, watch = host.title }
         return host.title.comctl
     }
+
+    // user32, which SetTimer and KillTimer are in, opened with them.
+    fn find_timer_library { mut sdl: Sdl, host: Host } -> ?*mut u8 {
+        open_title_calls{ &sdl, watch = host.title }
+        return host.title.user32
+    }
 }

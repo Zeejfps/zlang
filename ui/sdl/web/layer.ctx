@@ -135,4 +135,5 @@ namespace ui_sdl {
     fn find_run_loop_library { mut sdl: Sdl, host: Host } -> ?*mut u8 { return null }
     fn fit_native_surface { mut sdl: Sdl, host: Host } {}
     fn find_subclass_library { mut sdl: Sdl, host: Host } -> ?*mut u8 { return null }
+    fn find_timer_library { mut sdl: Sdl, host: Host } -> ?*mut u8 { return null }
 }

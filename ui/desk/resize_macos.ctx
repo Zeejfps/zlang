@@ -107,6 +107,8 @@ namespace ui_desk {
             let known = w.monitor * w.zoom
             if size.scale > known * 1.00001 or size.scale < known * 0.99999 { continue }
             let program = watch.deliver{ data = watch.data, _ }
+            tick_live{ desk, &sdl, &io, &fs, ui = &watch.uis[slot], program }
+            if desk.quit { return }
             if not redraw_size{ desk, &sdl, &io, &fs, ui = &watch.uis[slot], slot, program } { desk.quit = true }
             if desk.quit { return }
         }

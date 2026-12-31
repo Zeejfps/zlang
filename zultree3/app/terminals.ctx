@@ -183,14 +183,27 @@ namespace zultree3 {
                 termview::leave{ view = &t.view, session = s }
                 continue
             }
-            if term::take_frame{ session = s } != null {
-                termview::note_frame{ view = &t.view }
-                redraw{ root }
-            }
+            take_screen{ t, s, root, redraw }
         }
         if follow_agents{ &proc, &app } { changed = true }
         if follow_removal{ &app } { changed = true }
         return changed
+    }
+
+    fn take_screen { t: *mut Terminal, s: term::Session, root: u8, redraw: &fn{ root: u8 } } {
+        if term::take_frame{ session = s } == null { return }
+        termview::note_frame{ view = &t.view }
+        redraw{ root }
+    }
+
+    // Between frames too, while the system has the loop for a drag of a window's edge: the screens alone, which
+    // follow the window's size. The rest is follow_terminals', once it is over.
+    fn follow_screens { app: App, redraw: &fn{ root: u8 } } {
+        for t in list::items{ list = app.terminals.all } {
+            let s = t.session ifnull { continue }
+            let root = find_shown_root{ app, tab = t.tab } ifnull { continue }
+            take_screen{ t, s, root, redraw }
+        }
     }
 
     // The windows that have a terminal's tab, in front or not, and the one of the dialog that names them.

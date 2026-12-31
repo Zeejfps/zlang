@@ -494,12 +494,13 @@ fn tell_alerts { mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut app: zultree
     }
 }
 
-// A window drawn while its edge is dragged, when Windows keeps the loop to itself: laid out anew and
-// no more, as what was pressed or typed, and the work that is done, are the next turn's.
+// A window drawn while its edge is dragged, when Windows keeps the loop to itself: laid out anew, with
+// the terminals' screens as they are now, and no more, as what was pressed or typed, and the work that is done, are the next turn's.
 struct Resized { shell: *mut Shell }
 
 fn redraw_window { mut session: Resized, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn } -> ui_desk::Reply {
     match turn {
+        tick => { zultree3::follow_screens{ app = session.shell.app.*, redraw = owe_root{ &desk, docks = session.shell.docks, _ } } }
         frame{ window } => {
             let docks = session.shell.docks ifnull { return ui_desk::Reply{ .. } }
             let root = ui_desk::find_window_root{ docks, window } ifnull { return ui_desk::Reply{ .. } }

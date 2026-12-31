@@ -2,6 +2,9 @@
 // SDL queues resize events but cannot return them to pump until the drag ends.
 // Subclass each window for the lifetime of run_live and draw after SDL processes
 // WM_SIZE, on the same thread and GL context. Windows still owns the drag.
+// No WM_SIZE comes while the edge is held still, or while a window is moved, and
+// what a wake says is there waits in SDL's queue: a timer of the window's, for as
+// long as the drag lasts, draws what is owed then.
 use std::{Fs, Io}
 
 namespace ui_desk {
@@ -10,9 +13,14 @@ namespace ui_desk {
     type AttachResize = extern fn{ mut sdl: ui_sdl::Sdl, window: *mut u8, proc: ResizeProc, id: u64, data: *mut ResizeLoop } -> i32
     type DetachResize = extern fn{ mut sdl: ui_sdl::Sdl, window: *mut u8, proc: ResizeProc, id: u64 } -> i32
     type NextResize = extern fn{ mut sdl: ui_sdl::Sdl, window: *mut u8, msg: u32, wparam: u64, lparam: i64 } -> i64
+    type SetTimer = extern fn{ mut sdl: ui_sdl::Sdl, window: *mut u8, id: u64, ms: u32, call: ?*mut u8 } -> u64
+    type KillTimer = extern fn{ mut sdl: ui_sdl::Sdl, window: *mut u8, id: u64 } -> i32
+    const LIVE_TIMER: u64 = 0x7569
+    const LIVE_EVERY: u32 = 10                      // the least there is
     struct ResizeLoop {
         desk: *mut Desk, uis: []mut ui::Ui, data: *mut u8, deliver: LiveTurn,
         attach: AttachResize, detach: DetachResize, next: NextResize,
+        set_timer: ?SetTimer = null, kill_timer: ?KillTimer = null,
         watched: [16]?ui_sdl::Window = [null; 16], sizing: ?*mut u8 = null,
     }
 
@@ -21,8 +29,13 @@ namespace ui_desk {
         let attach = ui_sdl::SDL_LoadFunction{ &sdl, handle = lib, name = "SetWindowSubclass" } ifnull { return null }
         let detach = ui_sdl::SDL_LoadFunction{ &sdl, handle = lib, name = "RemoveWindowSubclass" } ifnull { return null }
         let next = ui_sdl::SDL_LoadFunction{ &sdl, handle = lib, name = "DefSubclassProc" } ifnull { return null }
-        return ResizeLoop{ desk = &desk, uis, data, deliver, attach = @cast(AttachResize, attach), detach = @cast(DetachResize, detach),
+        let mut live = ResizeLoop{ desk = &desk, uis, data, deliver, attach = @cast(AttachResize, attach), detach = @cast(DetachResize, detach),
             next = @cast(NextResize, next), .. }
+        if let user = ui_sdl::find_timer_library{ &sdl, host = desk.host } {
+            if let set = ui_sdl::SDL_LoadFunction{ &sdl, handle = user, name = "SetTimer" } { live.set_timer = @cast(SetTimer, set) }
+            if let kill = ui_sdl::SDL_LoadFunction{ &sdl, handle = user, name = "KillTimer" } { live.kill_timer = @cast(KillTimer, kill) }
+        }
+        return live
     }
 
     fn watch_turn { mut live: ResizeLoop, program: Program, mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs,
@@ -58,10 +71,20 @@ namespace ui_desk {
     #c_callback
     fn on_resize_message { mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs,
         window: *mut u8, msg: u32, wparam: u64, lparam: i64, id: u64, data: *mut ResizeLoop } -> i64 {
-        if msg == 0x0231 { data.sizing = window } // WM_ENTERSIZEMOVE
-        if msg == 0x0232 { data.sizing = null }   // WM_EXITSIZEMOVE
-        let result = data.next{ &sdl, window, msg, wparam, lparam }
-        if msg != 0x0005 or wparam == 1 or data.sizing != window { return result } // WM_SIZE, SIZE_MINIMIZED
+        if msg == 0x0231 { // WM_ENTERSIZEMOVE
+            data.sizing = window
+            if let set = data.set_timer { _ = set{ &sdl, window, id = LIVE_TIMER, ms = LIVE_EVERY, call = null } }
+        }
+        if msg == 0x0232 { // WM_EXITSIZEMOVE
+            data.sizing = null
+            if let kill = data.kill_timer { _ = kill{ &sdl, window, id = LIVE_TIMER } }
+            // The input that waits is the next turn's, whose frame may have been drawn meanwhile.
+            if id < 16 { if let watched = data.watched[@as(usize, id)] { owe_frame{ desk = data.desk, window = watched } } }
+        }
+        let timed = msg == 0x0113 and wparam == LIVE_TIMER // WM_TIMER
+        let result = if timed { @as(i64, 0) } else { data.next{ &sdl, window, msg, wparam, lparam } }
+        let sized = msg == 0x0005 and wparam != 1 // WM_SIZE, SIZE_MINIMIZED
+        if not (sized or timed) or data.sizing != window { return result }
         let desk = data.desk
         if not desk.polling or desk.quit or id >= 16 { return result }
         let slot = @as(usize, id)
@@ -69,7 +92,18 @@ namespace ui_desk {
         desk.polling = false
         defer { desk.polling = true }
         let program = data.deliver{ data = data.data, _ }
-        if not redraw_size{ desk, &sdl, &io, &fs, ui = &data.uis[slot], slot, program } { desk.quit = true }
+        tick_live{ desk, &sdl, &io, &fs, ui = &data.uis[slot], program }
+        if sized {
+            if not desk.quit and not redraw_size{ desk, &sdl, &io, &fs, ui = &data.uis[slot], slot, program } { desk.quit = true }
+            return result
+        }
+        for i in 0..desk.windows.len {
+            let w = desk.windows[i]
+            if desk.quit { break }
+            if i >= data.uis.len or not w.open or w.owed == 0 or data.watched[i] != w.window { continue }
+            if not ui_sdl::is_window_shown{ &sdl, host = desk.host, window = w.window } { continue }
+            if not redraw_size{ desk, &sdl, &io, &fs, ui = &data.uis[i], slot = i, program } { desk.quit = true }
+        }
         return result
     }
 }
