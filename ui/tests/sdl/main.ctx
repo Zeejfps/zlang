@@ -352,14 +352,17 @@ fn converts_keys_and_modifiers { mut t: Test, mut io: Io } -> ! {
     @expect(&t, none)
     // Each modifier bit, left and right: KMOD_LSHIFT 0x1, RSHIFT 0x2, LCTRL 0x40, RCTRL 0x80,
     // LALT 0x100, RALT 0x200; Num Lock (0x1000) and Caps Lock (0x2000) are none.
+    // A Mac's right Option alone says that it is that one.
+    let right = if std::target::OS == std::Os::macos { ui::MOD_ALT | ui::MOD_ALT_TYPES } else { ui::MOD_ALT }
     let mods = is_key_event{ e = to_core_key{ code = 'n', mods = 0x1, down = true }, key = ui::Key::n, mods = ui::MOD_SHIFT, down = true }
         and is_key_event{ e = to_core_key{ code = 'n', mods = 0x2, down = true }, key = ui::Key::n, mods = ui::MOD_SHIFT, down = true }
         and is_key_event{ e = to_core_key{ code = 'n', mods = 0x40, down = true }, key = ui::Key::n, mods = ui::MOD_CTRL, down = true }
         and is_key_event{ e = to_core_key{ code = 'n', mods = 0x80, down = true }, key = ui::Key::n, mods = ui::MOD_CTRL, down = true }
         and is_key_event{ e = to_core_key{ code = 'n', mods = 0x100, down = true }, key = ui::Key::n, mods = ui::MOD_ALT, down = true }
-        and is_key_event{ e = to_core_key{ code = 'n', mods = 0x200, down = true }, key = ui::Key::n, mods = ui::MOD_ALT, down = true }
+        and is_key_event{ e = to_core_key{ code = 'n', mods = 0x200, down = true }, key = ui::Key::n, mods = right, down = true }
+        and is_key_event{ e = to_core_key{ code = 'n', mods = 0x300, down = true }, key = ui::Key::n, mods = ui::MOD_ALT, down = true }
         and is_key_event{ e = to_core_key{ code = 'n', mods = 0x3000, down = true }, key = ui::Key::n, mods = 0, down = true }
-        and is_key_event{ e = to_core_key{ code = 'n', mods = 0x2C1, down = false }, key = ui::Key::n, mods = ui::MOD_SHIFT | ui::MOD_CTRL | ui::MOD_ALT, down = false }
+        and is_key_event{ e = to_core_key{ code = 'n', mods = 0x2C1, down = false }, key = ui::Key::n, mods = ui::MOD_SHIFT | ui::MOD_CTRL | right, down = false }
     // keys: each modifier, left and right, and all three at once; Num and Caps Lock are not modifiers
     @expect(&t, mods)
 }

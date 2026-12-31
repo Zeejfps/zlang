@@ -6,8 +6,12 @@
 // A key that types is told with its text, which the system brings after the stroke (ui's KeyStroke.typed says
 // where it belongs): dead keys, AltGr and other layouts are the system's to know. One that types but
 // brought no text is part of a composition, and is nothing to the program.
+//
+// On a Mac the left Option is Alt, as programs in a terminal know it (Alt+B, a word back), and the right one
+// types, as the system has it: many layouts have @, [, { and | only there. The system types with both, so what
+// it typed with the left one is dropped, and so is the accent that it began.
 
-use std::utf8
+use std::{Os, target, utf8}
 
 namespace termview {
     // The key's place, and what it types with nothing held, 0 for nothing: on a US keyboard, as ui names keys.
@@ -57,7 +61,8 @@ namespace termview {
     fn make_press { stroke: ui::KeyStroke, text: []u8 } -> ?vt::KeyPress {
         let place = get_key_place{ key = stroke.key }
         if place.key == vt::Key::none { return null }
-        let mods = make_mods{ mods = stroke.mods }
+        let mut mods = make_mods{ mods = stroke.mods }
+        if stroke.alt_types and place.letter != 0 { mods.alt = false }
         let mut own = text
         if place.letter != 0 and text.len == 0 {
             if not mods.control and not mods.alt { return null }
@@ -99,6 +104,10 @@ namespace termview {
                     let mut own = stroke
                     own.typed = stroke.typed + @as(u32, n)
                     text = ui::take_typed_before{ &ui, key = own }
+                }
+                if target::OS == Os::macos and stroke.mods & ui::MOD_ALT != 0 and not stroke.alt_types {
+                    text = ""
+                    ui::drop_composition{ &ui }
                 }
             }
             return Typed::stroke{ stroke, text }

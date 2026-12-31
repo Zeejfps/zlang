@@ -28,6 +28,9 @@ namespace ui {
     const MOD_SHIFT: u8 = 1
     const MOD_CTRL: u8 = 2
     const MOD_ALT: u8 = 4
+    // Only in an event, with MOD_ALT: the Alt that is held is a Mac's right Option alone. It becomes
+    // the stroke's `alt_types`, and nothing else sees it: to a shortcut the two are one.
+    const MOD_ALT_TYPES: u8 = 8
     union Event {
         pointer_move{ x: i32, y: i32 },                    // device pixels
         pointer_button{ button: u8, down: bool, clicks: u8 },
@@ -63,6 +66,7 @@ namespace ui {
         cursor: Cursor = Cursor::arrow,
         wants_pointer: bool = false, wants_keys: bool = false,
         text_input: bool = false, text_rect: Rect = Rect{ .. },   // turn OS text input on; where the caret is, in device pixels
+        drop_composition: bool = false,                           // with `text_input`: what a dead key began is let go of
         copy: []u8 = "", paste: bool = false,                     // set the clipboard; send me a paste event
         paste_image: bool = false,                                // with `paste`: a picture on the clipboard comes before its text (Event::paste_image)
         animating: bool = false,                                  // something moves with time: draw another frame

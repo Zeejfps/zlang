@@ -259,6 +259,7 @@ namespace ui_sdl {
     const KMOD_SHIFT: u16 = 0x3
     const KMOD_CTRL: u16 = 0xC0
     const KMOD_ALT: u16 = 0x300
+    const KMOD_RALT: u16 = 0x200
     const KMOD_NUM: u16 = 0x1000
 
     struct CommonEvent { kind: u32, timestamp: u32 }

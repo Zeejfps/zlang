@@ -30,8 +30,9 @@ namespace ui {
     // `typed` is how many bytes of the frame's typed text had been pushed before it, so a widget
     // that reads both (a text field) takes them in the order they came (`take_typed_before`).
     // `after_press`: a left pointer press of the frame came before it, so it went to whatever that
-    // press gave the focus to (a selection's keys go by it: ui/core/select.ctx).
-    struct KeyStroke { key: Key = Key::none, mods: u8 = 0, repeat: bool = false, typed: u32 = 0, after_press: bool = false }
+    // press gave the focus to (a selection's keys go by it: ui/core/select.ctx). `alt_types`: its Alt
+    // is a Mac's right Option, for a widget that has the left one as Alt and types with this one.
+    struct KeyStroke { key: Key = Key::none, mods: u8 = 0, repeat: bool = false, typed: u32 = 0, after_press: bool = false, alt_types: bool = false }
 
     // Pointer buttons: 0 left, 1 right, 2 middle, 3 back, 4 forward. Others are ignored.
     const BUTTONS: usize = 5
@@ -76,7 +77,8 @@ namespace ui {
                 if input::is_finite{ x = dy } { ui.input.pending.wheel_y = ui.input.pending.wheel_y + dy }
                 return input::is_pointer_taken{ ui }
             }
-            key{ key, down, repeat, mods } => {
+            key{ key, down, repeat, mods = held } => {
+                let mods = held & (MOD_SHIFT | MOD_CTRL | MOD_ALT)
                 ui.input.pending.mods = mods
                 // Key::none only says which modifiers are held (a host sends it for Shift itself).
                 // Alt going down alone and coming up with nothing between is a stroke of its own,
@@ -86,11 +88,11 @@ namespace ui {
                         ui.input.alt_alone = mods == MOD_ALT
                     } else if ui.input.alt_alone and (mods & MOD_ALT) == 0 {
                         ui.input.alt_alone = false
-                        input::add_stroke{ &ui, stroke = KeyStroke{ key = Key::alt, mods = 0, repeat = false, typed = ui.input.pending.typed, after_press = ui.input.pending.pressed[0] } }
+                        input::add_stroke{ &ui, stroke = KeyStroke{ key = Key::alt, mods = 0, repeat = false, typed = ui.input.pending.typed, after_press = ui.input.pending.pressed[0], .. } }
                     }
                 } else if down {
                     ui.input.alt_alone = false
-                    input::add_stroke{ &ui, stroke = KeyStroke{ key, mods, repeat, typed = ui.input.pending.typed, after_press = ui.input.pending.pressed[0] } }
+                    input::add_stroke{ &ui, stroke = KeyStroke{ key, mods, repeat, typed = ui.input.pending.typed, after_press = ui.input.pending.pressed[0], alt_types = held & MOD_ALT_TYPES != 0 } }
                 } else if ui.input.pending.up_count < input::KEY_UPS {
                     ui.input.pending_ups[ui.input.pending.up_count] = key
                     ui.input.pending.up_count = ui.input.pending.up_count + 1
@@ -299,7 +301,7 @@ namespace ui {
         while get_keys{ ui }.len > from {
             let k = get_keys{ ui }[from]
             input::push_text{ &ui, text = take_typed_before{ &ui, key = k } }
-            _ = push_event{ &ui, event = Event::key{ key = k.key, down = true, repeat = k.repeat, mods = k.mods } }
+            _ = push_event{ &ui, event = Event::key{ key = k.key, down = true, repeat = k.repeat, mods = if k.alt_types { k.mods | MOD_ALT_TYPES } else { k.mods } } }
             take_key_at{ &ui, index = from }
         }
         input::push_text{ &ui, text = take_typed{ &ui } }
@@ -456,6 +458,10 @@ namespace ui {
         ui.input.asked.text_input = true
         ui.input.asked.text_rect = rect
     }
+
+    // Asks the host to let go of what a dead key began, which would go into the next letter typed: for a
+    // widget that took that key as something else (a terminal, whose Alt+E a Mac takes for an accent).
+    fn drop_composition { mut ui: Ui } { ui.input.asked.drop_composition = true }
 
     // Asks the host to put `text` on the clipboard. The text is copied into the Ui's copy buffer
     // (which copy_selection fills too), grown on the heap the program gave (give_heap) as far as

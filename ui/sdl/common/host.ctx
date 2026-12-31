@@ -904,6 +904,7 @@ namespace ui_sdl {
         if (mods & KMOD_SHIFT) != 0 { m = m | ui::MOD_SHIFT }
         if (mods & KMOD_CTRL) != 0 { m = m | ui::MOD_CTRL }
         if (mods & KMOD_ALT) != 0 { m = m | ui::MOD_ALT }
+        if target::OS == Os::macos and mods & KMOD_ALT == KMOD_RALT { m = m | ui::MOD_ALT_TYPES }
         return m
     }
 
@@ -930,11 +931,14 @@ namespace ui_sdl {
             let s = if pointer_scale > 0.0 { 1.0 / pointer_scale } else { 1.0 }
             let r = requests.text_rect
             let rect = Rect{ x = to_int{ v = @as(f32, r.x) * s }, y = to_int{ v = @as(f32, r.y) * s }, w = to_int{ v = @as(f32, r.w) * s }, h = to_int{ v = @as(f32, r.h) * s } }
-            if not host.text_input {
+            // SDL has no call that does it on every system, and a new start knows of no dead key.
+            let anew = requests.drop_composition and host.text_input
+            if anew { SDL_StopTextInput{ &sdl } }
+            if anew or not host.text_input {
                 SDL_StartTextInput{ &sdl }
                 host.text_input = true
             }
-            if rect.x != host.text_rect.x or rect.y != host.text_rect.y or rect.w != host.text_rect.w or rect.h != host.text_rect.h {
+            if anew or rect.x != host.text_rect.x or rect.y != host.text_rect.y or rect.w != host.text_rect.w or rect.h != host.text_rect.h {
                 SDL_SetTextInputRect{ &sdl, rect = &rect }
                 host.text_rect = rect
             }

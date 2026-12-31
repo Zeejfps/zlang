@@ -62,7 +62,7 @@ namespace term {
         size: vt::Size = vt::Size{ .. },
         theme: vt::Theme,
         scrollback: u32 = 10000,
-        option_is_alt: bool = false,
+        option_is_alt: bool = true,
         grace: u64 = 1000000000,
     }
 

@@ -7,7 +7,7 @@ namespace termview_tests {
 
     fn make_text { heap: *mut heap::Heap } -> list::List(u8, heap::Heap) { return list::new(u8){ realloc = heap::alloc, heap } }
 
-    struct KeyCase { key: ui::Key, mods: u8 = 0, text: []u8 = "", want: ?vt::KeyPress }
+    struct KeyCase { key: ui::Key, mods: u8 = 0, types: bool = false, text: []u8 = "", want: ?vt::KeyPress }
 
     #test
     fn strokes_are_the_programs_keys { mut t: Test } {
@@ -16,7 +16,7 @@ namespace termview_tests {
         let both = vt::Mods{ alt = true, control = true, .. }
         for c in [
             KeyCase{ key = ui::Key::a, text = "a", want = vt::KeyPress{ key = vt::Key::a, text = "a", letter = 'a', .. }, .. },
-            KeyCase{ key = ui::Key::z, mods = ui::MOD_SHIFT, text = "Z", want = vt::KeyPress{ key = vt::Key::z, text = "Z", letter = 'z', mods = vt::Mods{ shift = true, .. }, .. } },
+            KeyCase{ key = ui::Key::z, mods = ui::MOD_SHIFT, text = "Z", want = vt::KeyPress{ key = vt::Key::z, text = "Z", letter = 'z', mods = vt::Mods{ shift = true, .. }, .. }, .. },
             KeyCase{ key = ui::Key::digit_7, text = "7", want = vt::KeyPress{ key = vt::Key::digit_7, text = "7", letter = '7', .. }, .. },
             KeyCase{ key = ui::Key::f12, want = vt::KeyPress{ key = vt::Key::f12, .. }, .. },
             KeyCase{ key = ui::Key::tab, want = vt::KeyPress{ key = vt::Key::tab, .. }, .. },
@@ -24,14 +24,18 @@ namespace termview_tests {
             KeyCase{ key = ui::Key::left_bracket, mods = ui::MOD_CTRL, want = vt::KeyPress{ key = vt::Key::bracket_left, letter = '[', mods = ctrl, .. }, .. },
             KeyCase{ key = ui::Key::b, mods = ui::MOD_ALT, want = vt::KeyPress{ key = vt::Key::b, letter = 'b', mods = alt, .. }, .. },
             // AltGr comes as Ctrl and Alt, with what it types.
-            KeyCase{ key = ui::Key::q, mods = ui::MOD_CTRL | ui::MOD_ALT, text = "@", want = vt::KeyPress{ key = vt::Key::q, text = "@", letter = 'q', mods = both, .. } },
+            KeyCase{ key = ui::Key::q, mods = ui::MOD_CTRL | ui::MOD_ALT, text = "@", want = vt::KeyPress{ key = vt::Key::q, text = "@", letter = 'q', mods = both, .. }, .. },
             // Alt with Shift brings no text of its own.
             KeyCase{ key = ui::Key::period, mods = ui::MOD_ALT | ui::MOD_SHIFT, want = vt::KeyPress{ key = vt::Key::period, text = ">", letter = '.', mods = vt::Mods{ alt = true, shift = true, .. }, .. }, .. },
             KeyCase{ key = ui::Key::b, mods = ui::MOD_ALT | ui::MOD_SHIFT, want = vt::KeyPress{ key = vt::Key::b, text = "B", letter = 'b', mods = vt::Mods{ alt = true, shift = true, .. }, .. }, .. },
+            // A Mac's right Option types, and is Alt only with a key that doesn't; a dead key's stroke is none.
+            KeyCase{ key = ui::Key::l, mods = ui::MOD_ALT, types = true, text = "@", want = vt::KeyPress{ key = vt::Key::l, text = "@", letter = 'l', .. } },
+            KeyCase{ key = ui::Key::left, mods = ui::MOD_ALT, types = true, want = vt::KeyPress{ key = vt::Key::left, mods = alt, .. }, .. },
+            KeyCase{ key = ui::Key::e, mods = ui::MOD_ALT, types = true, want = null, .. },
             // A letter that typed nothing is part of a composition; Alt alone is no key of a terminal's.
             KeyCase{ key = ui::Key::a, want = null, .. }, KeyCase{ key = ui::Key::alt, want = null, .. },
         ] {
-            let got = termview::make_press{ stroke = ui::KeyStroke{ key = c.key, mods = c.mods, .. }, text = c.text }
+            let got = termview::make_press{ stroke = ui::KeyStroke{ key = c.key, mods = c.mods, alt_types = c.types, .. }, text = c.text }
             @expect(&t, got == c.want)
         }
         // Every key ui names but none and alt has a place.
@@ -68,6 +72,28 @@ namespace termview_tests {
         @expect(&t, all == ["A", "a", "V", "", "7", "`", "", "E", "è", "Enter", "", "日本"])
         @expect(&t, at == 1 and ui::get_keys{ ui }.len == 1)
         ui::end_frame{ &ui }
+    }
+
+    // What a Mac types with the left Option is dropped, with the accent it may have begun, and with the right one is
+    // the key's.
+    #test
+    fn options_differ { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = arena::new{ buf = mem::pages{ &mem, size = 1 << 28 } ifnull { return std::alloc::out_of_memory } }
+        let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }
+        let mac = std::target::OS == std::Os::macos
+        for right in [false, true] {
+            let mods = if right { ui::MOD_ALT | ui::MOD_ALT_TYPES } else { ui::MOD_ALT }
+            _ = ui::push_event{ &ui, event = ui::Event::key{ key = ui::Key::b, down = true, repeat = false, mods } }
+            ui::input::push_text{ &ui, text = "∫" }
+            ui::begin_frame{ &ui, frame = ui::FrameInfo{ width = 100, height = 100, scale = 1.0, dt = 0.016 } }
+            @expect(&t, ui::get_mods{ ui } == ui::MOD_ALT)
+            let mut at: usize = 0
+            let got = termview::take_typed_next{ &ui, &at, skips = is_tab{ _ } }
+            @expect(&t, got != null and got is stroke{ stroke, text } and stroke.alt_types == right and text == (if mac and not right { "" } else { "∫" }))
+            @expect(&t, termview::take_typed_next{ &ui, &at, skips = is_tab{ _ } } == null)
+            ui::end_frame{ &ui }
+            @expect(&t, ui::take_requests{ &ui }.drop_composition == (mac and not right))
+        }
     }
 
     fn view_text { text: list::List(u8, heap::Heap) } -> []u8 { return list::items{ list = text } }

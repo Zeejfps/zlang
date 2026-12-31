@@ -82,6 +82,7 @@ configure script and has never been tried. `zultree3-mac --licenses` prints the 
 - The window opens, is sharp on a Retina screen, resizes, and follows the system's dark and light.
 - Drag a tab out of the window: it gets a window of its own. Close that one: the tab comes back.
 - Ctrl+Shift+T opens a terminal. Type accents and use an input method. The shortcuts are Ctrl, not Command.
+  The left Option is Alt there (Option+B goes a word back); the right one types (`@` and `[` on a German keyboard).
 - In the terminal: `vim`, `less`, `git log -p`, `git add -p`, `top`. Resize while they run. Ctrl+C, Ctrl+Z and `fg`.
 - Copy and paste, inside the app and with another app. Paste several lines.
 - Close a terminal, and the app, while a shell runs: it asks. Then look with `ps` that nothing is left.

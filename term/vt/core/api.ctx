@@ -39,8 +39,9 @@ namespace vt {
 
     // `scrollback` is the least history kept, in lines; there are at times some 100000 cells more. `conpty`: the
     // program is behind Windows' ConPTY, which has a screen of its own: a resize then keeps to it, and keys go to
-    // it as it asks. `option_is_alt`: a Mac's Option key is Alt, and types no letters of its own.
-    struct Options { size: Size = Size{ .. }, theme: Theme, scrollback: u32 = 10000, conpty: bool = false, option_is_alt: bool = false }
+    // it as it asks. `option_is_alt`: on a Mac, a key told with Alt is sent as Alt's, as elsewhere; else Option
+    // is taken for a key that types, and only its text is sent.
+    struct Options { size: Size = Size{ .. }, theme: Theme, scrollback: u32 = 10000, conpty: bool = false, option_is_alt: bool = true }
 
     // The terminal keeps `heap`. What it and the library hold is of the heap, but for the cells of the screen
     // and the history, which the library takes from the system in pages of some 400 KB, and gives back at close.
