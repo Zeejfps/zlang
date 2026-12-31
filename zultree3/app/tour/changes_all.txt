@@ -67,6 +67,10 @@ key digit_1 alt
 key digit_2 alt
 key digit_5 alt
 key digit_6 alt
+# Todo's keys go to its field first, and hide it from there.
+key digit_7 alt
+frames 4
+key digit_7 alt
 resize 560 700
 frames 4
 shot {shot}-narrow.png
