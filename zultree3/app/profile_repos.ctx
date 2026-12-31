@@ -14,8 +14,8 @@ namespace zultree3 {
         let accounts: []store::Account = if let own = p { own.accounts } else { [] }
         let matches: []store::Match = if let own = p { own.matches } else { [] }
         let mut gone: ?usize = null
-        let col = begin_group{ &ui }
-        let head = begin_section{ &ui, name = "owners heading", title = tr::profile_repos{ lang }, tip = "" }
+        let col = begin_table{ &ui, name = "owners heading", title = tr::profile_repos{ lang }, tip = "" }
+        let head = begin_columns{ &ui, first = tr::profile_owner{ lang }, second = tr::profile_host{ lang } }
         if ui::add_button{ &ui, label = tr::profile_add_owner{ lang }, opts = ui::Opts{ id = "add owner", enabled, box = ui::Box{ height = ui::fix{ size = t.control_height - 4.0 }, .. }, .. } } {
             // Where the profile has an account, or where most repos are.
             set_text{ into = &app.dialog.form.server, text = if accounts.len > 0 { accounts[0].host } else { git::GITHUB } }
@@ -24,7 +24,7 @@ namespace zultree3 {
             app.adding = Adding::owner
             app.asking_fresh = true
         }
-        end_section{ &ui, head }
+        end_columns{ &ui, head }
         let text: []u8 = if accounts.len > 0 { if matches.len > 0 { tr::profile_for_both{ lang } } else { tr::profile_for_own{ lang } } } else if matches.len == 0 { tr::profile_for_none{ lang } } else { "" }
         let note = ui::make_id{ ui, name = "profile repos" }
         let el = ui::begin_element{ &ui, id = note, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, .. } }
@@ -42,7 +42,7 @@ namespace zultree3 {
             describe_pair{ &ui, id, label = "owner", name = if m.owner.len > 0 { m.owner } else { "*" }, host = m.host }
             ui::end{ &ui, scope = key }
         }
-        ui::end{ &ui, scope = col }
+        end_table{ &ui, table = col }
         // After the last row, as it takes the profile's texts away.
         if let at = gone {
             if at + 1 == matches.len { focus_on{ &ui, name = "add owner" } }

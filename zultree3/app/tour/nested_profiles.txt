@@ -31,7 +31,7 @@ key a ctrl
 type "https://git.example"
 frames 2
 expect "new owner/go" disabled
-text "new owner/status" "Enter a server name without a protocol or path."
+text "new owner/status" "Enter a host name without a protocol or path."
 key a ctrl
 type "git.example"
 frames 2

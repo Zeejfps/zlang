@@ -77,10 +77,10 @@ namespace zultree3 {
         let enabled = not look.busy
         let mut gone: ?usize = null
         let mut again: ?usize = null
-        let col = begin_group{ &ui }
-        let head = begin_section{ &ui, name = "accounts heading", title = tr::profile_accounts{ lang }, tip = tr::profile_accounts_tip{ lang } }
+        let col = begin_table{ &ui, name = "accounts heading", title = tr::profile_accounts{ lang }, tip = tr::profile_accounts_tip{ lang } }
+        let head = begin_columns{ &ui, first = tr::account_user{ lang }, second = tr::profile_host{ lang } }
         let wish = add_account_button{ &ui, &app, profile, look, label = tr::account_add{ lang } }
-        end_section{ &ui, head }
+        end_columns{ &ui, head }
         if accounts.len == 0 { add_section_note{ &ui, text = tr::account_none{ lang } } }
         for a at i in accounts {
             let key = ui::push_key{ &ui, key = @as(u64, i) }
@@ -99,7 +99,7 @@ namespace zultree3 {
             describe_pair{ &ui, id, label = "account", name = a.name, host = a.host }
             ui::end{ &ui, scope = key }
         }
-        ui::end{ &ui, scope = col }
+        end_table{ &ui, table = col }
         if let i = again { start_sign_in{ &app, host = accounts[i].host, name = accounts[i].name } } else if let i = gone {
             // The next row's cross has the place, and the focus, of the one that went.
             if i + 1 == accounts.len { focus_on{ &ui, name = "add account" } }
@@ -112,37 +112,49 @@ namespace zultree3 {
         ui::set_focus{ &ui, id }
     }
 
-    // A list and its heading in one frame, as the profiles' own beside it.
-    fn begin_group { mut ui: ui::Ui } -> ui::Scope {
-        let t = ui.theme
-        return ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = t.border_width }, fill = t.field, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, .. } }
-    }
+    // A label as a field has, and under it a table in a field's frame.
+    struct Table { part: ui::Scope, frame: ui::Scope }
 
-    // A group's heading: its name, and at the right what adds to it.
-    fn begin_section { mut ui: ui::Ui, name: []u8, title: []u8, tip: []u8 } -> ui::Scope {
+    fn begin_table { mut ui: ui::Ui, name: []u8, title: []u8, tip: []u8 } -> Table {
         let t = ui.theme
-        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height + 6.0 }, padding = ui::Insets{ left = 10.0, right = 5.0, .. }, gap = 10.0, align_y = ui::Align::center, .. } }
+        let part = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 3.0, .. } }
         let id = ui::make_id{ ui, name }
         let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ .. } }
-        ui::add_text{ &ui, text = title, style = ui::TextStyle{ color = t.text, font = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }, .. }, box = ui::Box{ .. } }
+        add_form_label{ &ui, label = title }
         ui::end{ &ui, scope = el }
         if tip.len > 0 { ui::add_tooltip{ &ui, anchor = id, text = tip } }
-        ui::add_spacer{ &ui }
+        let frame = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = t.border_width }, fill = t.field, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, .. } }
+        return Table{ part, frame }
+    }
+
+    fn end_table { mut ui: ui::Ui, table: Table } {
+        ui::end{ &ui, scope = table.frame }
+        ui::end{ &ui, scope = table.part }
+    }
+
+    // The columns' names, over the rows' own (begin_account_row), and at the right what adds a row.
+    fn begin_columns { mut ui: ui::Ui, first: []u8, second: []u8 } -> ui::Scope {
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = ui.theme.control_height + 4.0 }, padding = ui::Insets{ left = 8.0, right = 4.0, .. }, gap = 8.0, align_y = ui::Align::center, .. } }
+        for name at i in [first, second] {
+            let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = if i == 0 { ui::fix{ size = NAME_WIDTH } } else { ui::GROW }, .. } }
+            ui::add_text{ &ui, text = name, style = ui::TextStyle{ color = ui.theme.text_muted, size = get_small{ theme = ui.theme }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = el }
+        }
         return row
     }
 
-    fn end_section { mut ui: ui::Ui, head: ui::Scope } {
+    fn end_columns { mut ui: ui::Ui, head: ui::Scope } {
         ui::end{ &ui, scope = head }
         let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = ui.theme.border_width }, fill = ui.theme.border, .. } }
         ui::end{ &ui, scope = line }
     }
 
     fn add_section_note { mut ui: ui::Ui, text: []u8 } {
-        ui::add_text{ &ui, text, style = ui::TextStyle{ color = ui.theme.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 10.0, right = 10.0, top = 6.0, bottom = 6.0 }, .. } }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color = ui.theme.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 8.0, right = 8.0, top = 6.0, bottom = 6.0 }, .. } }
     }
 
     fn begin_account_row { mut ui: ui::Ui, id: ui::Id } -> ui::Scope {
-        return ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = ui.theme.control_height + 2.0 }, padding = ui::Insets{ left = 10.0, right = 5.0, .. }, gap = 8.0, align_y = ui::Align::center, .. } }
+        return ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = ui.theme.control_height + 2.0 }, padding = ui::Insets{ left = 8.0, right = 4.0, .. }, gap = 8.0, align_y = ui::Align::center, .. } }
     }
 
     // For a script, and whole for who can't read it all.

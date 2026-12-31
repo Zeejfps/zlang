@@ -52,7 +52,7 @@ expect "new account/account server" focused
 type "https://codeberg.org"
 frames 2
 expect "new account/go" disabled
-text "new account/status" "Enter a server name without a protocol or path."
+text "new account/status" "Enter a host name without a protocol or path."
 key a ctrl
 type "codeberg.org"
 click "new account/account user"

@@ -562,9 +562,9 @@ account-sign-out-here = Sign out on this computer
 account-sign-out-body = Sign out of { $name } on { $host }?
 account-sign-out-note = Other applications using Git Credential Manager will lose access too.
 profile-repos = Use automatically for
-profile-host = Server
+profile-host = Host
 profile-owner = Owner
-profile-whole = All repositories on this server
+profile-whole = All repositories on this host
 # In the place of an owner.
 profile-every-repo = All repositories
 profile-add-owner = Add owner…
@@ -576,7 +576,7 @@ profile-for-both = Each account’s own repositories, plus the following.
 profile-for-none = Add an owner, or choose this profile in the status bar.
 # @arg name: []u8
 profile-no-name = A profile needs a name. Kept “{ $name }”.
-profile-bad-host = Enter a server name without a protocol or path.
+profile-bad-host = Enter a host name without a protocol or path.
 profile-bad-owner = Enter a username or organization name.
 profile-saved = Saved.
 profile-none = Create a profile to choose how you commit and connect to repositories.
