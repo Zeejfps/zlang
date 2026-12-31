@@ -194,14 +194,15 @@ fn rasterises_a_bar_as_a_distance_field { mut t: Test, mut io: Io, mut fs: Fs, m
     @expect(&t, count > b.width * b.height / 2 and worst <= FIELD_TOLERANCE)
     // inside the bar above the midpoint, outside below: the centre and a corner
     @expect(&t, get_texel{ b, x = b.width / 2, y = b.height / 2 } > 128.0 and get_texel{ b, x = 0, y = 0 } < 128.0)
-    // Across the middle row: rising to the centre, falling after it, through the midpoint once each way.
+    // Across the middle row: rising to the centre, falling after it, through the midpoint once each way. The
+    // bar's centre may lie on either side of the middle texel's, which the steps next to it leave open.
     let row = b.height / 2
     let mut rising = true
     let mut falling = true
     for x in 1..b.width {
         let a = get_texel{ b, x = x - 1, y = row }
         let next = get_texel{ b, x, y = row }
-        if x <= b.width / 2 and next < a { rising = false }
+        if x < b.width / 2 and next < a { rising = false }
         if x > b.width / 2 + 1 and next > a { falling = false }
     }
     // the field is monotone across the bar's edges

@@ -38,7 +38,8 @@ namespace ui_check {
     // The platform's fonts, the first that exists of each kind: a Latin face, a face with CJK
     // characters, and an italic face.
     const LATIN_WINDOWS: [1][]u8 = ["C:/Windows/Fonts/segoeui.ttf"]
-    const LATIN_MACOS: [1][]u8 = ["/System/Library/Fonts/Helvetica.ttc"]
+    // Not Helvetica: its accented capitals reach above its own line, and its hinting moves a line's edges far.
+    const LATIN_MACOS: [2][]u8 = ["/System/Library/Fonts/Supplemental/Trebuchet MS.ttf", "/System/Library/Fonts/Helvetica.ttc"]
     const LATIN_LINUX: [2][]u8 = ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf"]
     const CJK_WINDOWS: [3][]u8 = ["C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/YuGothR.ttc", "C:/Windows/Fonts/simsun.ttc"]
     const CJK_MACOS: [2][]u8 = ["/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc"]
@@ -47,9 +48,10 @@ namespace ui_check {
     const ITALIC_MACOS: [1][]u8 = ["/System/Library/Fonts/Supplemental/Arial Italic.ttf"]
     const ITALIC_LINUX: [2][]u8 = ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf", "/usr/share/fonts/TTF/DejaVuSans-Oblique.ttf"]
     // Faces whose default figures are old-style (a '1' as high as an 'x', a '3' below the
-    // baseline) and which have the `lnum` and `tnum` features: Constantia, Georgia, EB Garamond.
+    // baseline) and which have the `lnum` and `tnum` features: Constantia, Skia (macOS' Georgia has
+    // neither), EB Garamond.
     const OLDSTYLE_WINDOWS: [1][]u8 = ["C:/Windows/Fonts/constan.ttf"]
-    const OLDSTYLE_MACOS: [1][]u8 = ["/System/Library/Fonts/Supplemental/Georgia.ttf"]
+    const OLDSTYLE_MACOS: [1][]u8 = ["/System/Library/Fonts/Supplemental/Skia.ttf"]
     const OLDSTYLE_LINUX: [2][]u8 = ["/usr/share/fonts/opentype/ebgaramond/EBGaramond12-Regular.otf", "/usr/share/fonts/OTF/EBGaramond12-Regular.otf"]
 
     // The Latin face: UI_FONT, else the platform's.

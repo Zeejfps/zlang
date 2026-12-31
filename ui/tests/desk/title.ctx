@@ -1,18 +1,24 @@
 // The main window with the title bar the program draws (ui_sdl::extend_title_bar, Windows 11): what is
 // saved of its place puts it back where it was. The window is never shown.
-use std::{Mem, Test, arena, mem}
+use std::{Mem, Test, arena, mem, test}
 
 #test
 fn a_window_with_its_own_title_bar_stays_where_it_is_put { mut t: Test, mut sdl: ui_sdl::Sdl, mut mem: Mem } -> ! {
     let mut heap = arena::new{ buf = mem::reserve{ &mem, size = 8388608 } ifnull { return std::alloc::out_of_memory } }
     try ui_sdl::init{ &sdl }
     defer ui_sdl::quit{ &sdl }
-    let mut host = ui_sdl::open_gl_window{ &sdl, realloc = arena::alloc, &heap, title = "ui title", width = 700, height = 500, hidden = true, resizable = true, clipboard = 64 } iferr { return }
+    let mut host = ui_sdl::open_gl_window{ &sdl, realloc = arena::alloc, &heap, title = "ui title", width = 700, height = 500, hidden = true, resizable = true, clipboard = 64 } iferr {
+        test::skip{ &t, why = "it needs a window with OpenGL" }
+        return
+    }
     defer ui_sdl::close_window{ &sdl, &host }
     // Hidden all the same, but a window of the desktop's to what follows.
     host.offscreen = false
     let main = ui_sdl::MAIN_WINDOW
-    if not ui_sdl::extend_title_bar{ &sdl, &host, color = ui::Color{ r = 20, g = 20, b = 20, .. } } { return }
+    if not ui_sdl::extend_title_bar{ &sdl, &host, color = ui::Color{ r = 20, g = 20, b = 20, .. } } {
+        test::skip{ &t, why = "only Windows 11 lets a program draw its title bar" }
+        return
+    }
     @expect(&t, ui_sdl::get_window_frame{ &sdl, host, window = main }.top == 0)
     ui_sdl::set_window_size{ &sdl, host, window = main, width = 640, height = 480, pointer_scale = 1.0 }
     let sized = ui_sdl::get_window_rect{ &sdl, host, window = main }
