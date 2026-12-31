@@ -11,6 +11,8 @@ namespace std {
         const SI_STATUS: usize = 24                 // siginfo_t's si_status
         const SIGCONT: i32 = 18
 
+        fn open_master { mut proc: os::Proc, flags: i32 } -> i32 { return os::posix_openpt{ &proc, flags } }
+
         fn open_line { mut proc: os::Proc, path: cstr } -> i32 {
             return proc_open{ &proc, path, flags = os::O_RDWR | O_NOCTTY | O_CLOEXEC, mode = 0 }
         }

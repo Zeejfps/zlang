@@ -128,7 +128,10 @@ namespace watch_tests {
         try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = "a/b/żółw 亀 🐢.txt" }
         list::clear{ list = &log.told }
         try write{ &fs, &heap, root, name = "a/b/żółw 亀 🐢.txt", bytes = "longer" }
-        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::changed, path = "a/b/żółw 亀 🐢.txt" }
+        // macOS says of a file made shortly before that it was made, whatever happened to it since.
+        while not has{ log, kind = Kind::changed, path = "a/b/żółw 亀 🐢.txt" } and not (proc::os{ &proc } == std::Os::macos and has{ log, kind = Kind::made, path = "a/b/żółw 亀 🐢.txt" }) {
+            try task::run_within{ cancel = &fs, nanoseconds = 10 * SECOND, run = read_into{ &fs, &heap, watch = w, &log, _ } }
+        }
         try rename{ &fs, &heap, root, from = "a/b/żółw 亀 🐢.txt", to = "a/b/é" }
         try await_rename{ &fs, &heap, watch = w, &log, from = "a/b/żółw 亀 🐢.txt", to = "a/b/é" }
         if proc::os{ &proc } != std::Os::macos { @expect(&t, has_rename{ log, from = "a/b/żółw 亀 🐢.txt", path = "a/b/é" }) }
@@ -482,7 +485,7 @@ namespace watch_tests {
 
     // A closed watch leaves no descriptor open (tests/cases/Watch looks at Windows' handles).
     #test
-    fn leaves_no_descriptor_open { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc } -> ! {
+    fn leaves_no_descriptor_open { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads } -> ! {
         if proc::os{ &proc } == std::Os::windows {
             test::skip{ &t, why = "Windows has no folder of a program's open files" }
             return
@@ -498,6 +501,14 @@ namespace watch_tests {
             watch::close{ &fs, watch = w }
             @expect(&t, watch::open{ &fs, path = "/no_such_folder", options = everything{} } is fs::not_found)
         }
-        @expect(&t, (try fs::list(Heap){ &fs, &heap, realloc = heap::alloc, path = open_files }).len == before)
+        // macOS closes the last few streams' own descriptors moments after they are released: 5 seconds
+        // at most for that.
+        let mut left = (try fs::list(Heap){ &fs, &heap, realloc = heap::alloc, path = open_files }).len
+        for _ in 0..1000 {
+            if left == before or proc::os{ &proc } != std::Os::macos { break }
+            thread::sleep{ &threads, nanoseconds = 5000000 }
+            left = (try fs::list(Heap){ &fs, &heap, realloc = heap::alloc, path = open_files }).len
+        }
+        @expect(&t, left == before)
     }
 }

@@ -523,7 +523,7 @@ namespace pty_tests {
     fn goes_on_while_something_holds_it { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
         let mut heap = heap::new{ &mem }
         if not pty_system::has_lasting_terminals{ &proc } {
-            test::skip{ &t, why = "a pseudo console ends with its program before Windows 11 24H2" }
+            test::skip{ &t, why = "a terminal ends with its program on macOS, and before Windows 11 24H2" }
             return
         }
         let path = try make_path{ &t, &fs, &heap, name = "pty_late" }

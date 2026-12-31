@@ -76,8 +76,9 @@ namespace pty_system {
     // and hand that on.
     fn ignore_interrupts { mut proc: Proc } { ignore_hangup{ &proc } }
 
-    // Whether a terminal goes on while something holds it, after its program has ended.
-    fn has_lasting_terminals { mut proc: Proc } -> bool { return true }
+    // Whether a terminal goes on while something holds it, after its program has ended: macOS revokes
+    // it when its session's leader ends.
+    fn has_lasting_terminals { mut proc: Proc } -> bool { return proc::os{ &proc } != std::Os::macos }
 
     // Waits until the terminal is closed (SIGHUP, 1, a set's first bit), which hold_hangup keeps from
     // ending the program meanwhile. SIG_BLOCK is 0 on Linux and 1 on macOS, where 0 is refused.

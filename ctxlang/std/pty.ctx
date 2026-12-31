@@ -50,6 +50,8 @@
 //     the console's code page, which is the system's until it sets it.
 //   - Before Windows 11 24H2 a pseudo console doesn't say when all that held it are gone, so there
 //     the terminal ends when the program does, and what it left running on it is told to close.
+//   - macOS takes the terminal away from all that hold it once the program has ended, so there too it
+//     ends then: what the program left running on it can no longer write to it.
 //   - Windows hands a program its starter's "Ctrl-C ignored" (a program started in a group of its
 //     own has it). `spawn` turns that off for this program, as SetConsoleCtrlHandler(NULL, FALSE)
 //     does, since it can't be turned off for a child alone.
