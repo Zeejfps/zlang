@@ -229,12 +229,35 @@ namespace ui_desk {
     // One frame of window `slot`, staged and drawn: into the offscreen target when headless, into
     // the window (then shown) otherwise. False when the backend failed.
     fn draw_window { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, slot: usize, program: Program } -> bool {
-        let drawn = render_window{ &desk, &sdl, &io, &fs, &ui, slot, program, resizing = false }
+        let drawn = render_settled{ &desk, &sdl, &io, &fs, &ui, slot, program, resizing = false }
         if slot == 0 { reveal_when_ready{ &desk, &sdl, drawn } }
         return drawn
     }
 
-    fn render_window { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, slot: usize, program: Program, resizing: bool } -> bool {
+    // The frames recorded unseen where a window's size changed. What is laid out by where things were in
+    // the last frame (a dock's panels, a picture as large as its panel) takes that many to come to rest,
+    // and one shown before has them where the old size had them: a flash, when a window is maximised.
+    const UNSEEN_FRAMES: u32 = 2
+
+    // A frame of a window at the size it has now, at rest. A script sees every frame as it is.
+    fn render_settled { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, slot: usize, program: Program, resizing: bool } -> bool {
+        let w = desk.windows[slot]
+        if not desk.headless and not desk.scripted and ui.draw.width > 0 {
+            let size = ui_sdl::get_sizes{ &sdl, host = desk.host, window = w.window, zoom = w.zoom }
+            if size.width != ui.draw.width or size.height != ui.draw.height {
+                if ui_sdl::make_current{ &sdl, host = &desk.host, window = w.window } is ok { ui_sdl::fit_native_surface{ &sdl, host = desk.host } }
+                for _ in 0..UNSEEN_FRAMES {
+                    if not render_window{ &desk, &sdl, &io, &fs, &ui, slot, program, resizing, show = false } { return false }
+                    // The program may have closed it, or ended.
+                    if desk.quit or not desk.windows[slot].open or desk.windows[slot].window != w.window { return true }
+                }
+            }
+        }
+        return render_window{ &desk, &sdl, &io, &fs, &ui, slot, program, resizing, show = true }
+    }
+
+    // `show`: it is drawn too, not only recorded, with its requests and its pictures seen to.
+    fn render_window { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, slot: usize, program: Program, resizing: bool, show: bool } -> bool {
         let w = desk.windows[slot]
         let window = w.window
         let dt = STEP_DT + w.idle_time
@@ -270,7 +293,7 @@ namespace ui_desk {
                 cursor_scale = ui_sdl::get_cursor_scale{ monitor = desk.windows[slot].monitor }, cursor_font = ui_sdl::find_cursor_font{ ui } }
         }
         take_reply{ &desk, reply = program{ &desk, &sdl, &io, &fs, &ui, turn = Turn::drawn{ window } } }
-        if not draw_staged{ &desk, &sdl, &io, &ui, slot, restage = true, show = true } { return false }
+        if show and not draw_staged{ &desk, &sdl, &io, &ui, slot, restage = true, show = true } { return false }
         desk.windows[slot].drawn_at = ui_sdl::get_seconds{ &sdl }
         // The textures the frame asked for, made for the next frame, which draws them; the ones it
         // gave back, freed now that it has been drawn (it may have drawn them a last time).

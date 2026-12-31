@@ -12,6 +12,7 @@ namespace ui_sdl {
     // A page is one window.
     const HAS_MANY_WINDOWS: bool = false
     // Nor does it see the user's folders: files are picked and given one at a time (common/folder.ctx).
+    const MAXIMIZES_UNSEEN: bool = false           // a hidden window can be maximised, and stays hidden
     const HAS_FOLDERS: bool = false
 
     // The most to ask of mem::reserve for an arena. A browser on Windows has all of it set aside for the page,

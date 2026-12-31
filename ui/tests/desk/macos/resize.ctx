@@ -39,15 +39,18 @@ fn draws_while_an_edge_is_dragged { mut t: Test, mut io: Io, mut fs: Fs, mut mem
         _ = run{ &sdl, mode, seconds = 0.05, once = 0 }
         let size = ui_sdl::get_sizes{ &sdl, host = desk.host, window, zoom = 1.0 }
         @expect(&t, desk.polling)
-        // One frame a size, however often the loop turns.
-        @expect(&t, session.frames == @as(u32, i) + 1)
+        // One frame shown a size, after those it comes to rest in, however often the loop turns.
+        @expect(&t, session.frames == (@as(u32, i) + 1) * (ui_desk::UNSEEN_FRAMES + 1))
         @expect(&t, uis[0].draw.width == size.width and uis[0].draw.height == size.height)
         // What was typed waits for the program's own next frame.
         @expect(&t, uis[0].input.pending.keys == 1)
     }
+    // A zoomed window's sizes come with no turn of the run loop between them.
+    ui_sdl::set_window_size{ &sdl, host = desk.host, window, width = 560, height = 300, pointer_scale = 1.0 }
+    @expect(&t, desk.polling and session.frames == 3 * (ui_desk::UNSEEN_FRAMES + 1))
     // Outside the pump nothing is drawn.
     desk.polling = false
     ui_sdl::set_window_size{ &sdl, host = desk.host, window, width = 500, height = 300, pointer_scale = 1.0 }
     _ = run{ &sdl, mode, seconds = 0.05, once = 0 }
-    @expect(&t, session.frames == 2 and seen.frames == 1 and session.ticks == 0 and ui_desk::is_clean{ desk })
+    @expect(&t, session.frames == 3 * (ui_desk::UNSEEN_FRAMES + 1) and seen.frames == 1 and session.ticks == 0 and ui_desk::is_clean{ desk })
 }

@@ -8,6 +8,7 @@ namespace ui_sdl {
 
     const NATIVE_GL: GlWish = DESKTOP_GL
     const HAS_MANY_WINDOWS: bool = true
+    const MAXIMIZES_UNSEEN: bool = false           // a hidden window can be maximised, and stays hidden
     const HAS_FOLDERS: bool = true
     // The most to ask of mem::reserve for an arena: address space, which costs nothing here.
     const ROOM_FOR_ARENA: usize = 4294967296

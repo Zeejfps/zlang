@@ -49,7 +49,7 @@ namespace ui_desk {
         ui.input.pending = idle
         ui.input.shortcut_count = 0
         ui.input.lost = 0
-        let ok = render_window{ &desk, &sdl, &io, &fs, &ui, slot, program, resizing = true }
+        let ok = render_settled{ &desk, &sdl, &io, &fs, &ui, slot, program, resizing = true }
         let time = ui.input.time
         ui.input = saved
         ui.input.time = time

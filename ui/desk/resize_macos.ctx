@@ -3,6 +3,9 @@
 // draws the windows whose size isn't the one they were last drawn at. Its order is before Core
 // Animation's own observer, so the frame is there when the new size is shown.
 //
+// A window that is zoomed (its title bar double-clicked) goes through its sizes in one call of AppKit's,
+// in which the run loop never waits: there each size's NSWindowDidResizeNotification draws it.
+//
 // Not SDL_AddEventWatch: SDL holds its lock while a watch runs, which a task that wakes the loop
 // waits for, and a frame may wait for what that task holds.
 use std::{Fs, Io}
@@ -16,11 +19,18 @@ namespace ui_desk {
     type AddObserver = extern fn{ mut sdl: ui_sdl::Sdl, run_loop: *mut u8, observer: *mut u8, mode: *mut u8 }
     type EndObserver = extern fn{ mut sdl: ui_sdl::Sdl, observer: *mut u8 }
 
+    type ResizeCall = extern fn{ mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, center: *mut u8, watch: *mut SizeWatch }
+    type GetCenter = extern fn{ mut sdl: ui_sdl::Sdl } -> ?*mut u8
+    type MakeName = extern fn{ mut sdl: ui_sdl::Sdl, allocator: ?*mut u8, text: cstr, encoding: u32 } -> ?*mut u8
+    type AddNoticed = extern fn{ mut sdl: ui_sdl::Sdl, center: *mut u8, watch: *mut SizeWatch, call: ResizeCall, name: *mut u8, object: ?*mut u8, behavior: i64 }
+    type EndNoticed = extern fn{ mut sdl: ui_sdl::Sdl, center: *mut u8, watch: *mut SizeWatch }
+
     const BEFORE_WAITING: u64 = 32                  // kCFRunLoopBeforeWaiting
 
     struct SizeWatch {
         desk: *mut Desk, uis: []mut ui::Ui, data: *mut u8, deliver: LiveTurn,
         observer: ?*mut u8 = null, invalidate: ?EndObserver = null, release: ?EndObserver = null,
+        center: ?*mut u8 = null, end_noticed: ?EndNoticed = null,
     }
 
     // `watch` stays where it is until `stop_size_watch`. Without the calls it needs nothing is
@@ -42,19 +52,44 @@ namespace ui_desk {
         watch.observer = observer
         watch.invalidate = @cast(EndObserver, invalidate)
         watch.release = @cast(EndObserver, release)
+        start_noticing{ &sdl, &watch, lib, release = @cast(EndObserver, release) }
+    }
+
+    // This process's own centre, which is AppKit's too.
+    fn start_noticing { mut sdl: ui_sdl::Sdl, mut watch: SizeWatch, lib: *mut u8, release: EndObserver } {
+        let get_center = ui_sdl::SDL_LoadFunction{ &sdl, handle = lib, name = "CFNotificationCenterGetLocalCenter" } ifnull { return }
+        let make_name = ui_sdl::SDL_LoadFunction{ &sdl, handle = lib, name = "CFStringCreateWithCString" } ifnull { return }
+        let add = ui_sdl::SDL_LoadFunction{ &sdl, handle = lib, name = "CFNotificationCenterAddObserver" } ifnull { return }
+        let end = ui_sdl::SDL_LoadFunction{ &sdl, handle = lib, name = "CFNotificationCenterRemoveEveryObserver" } ifnull { return }
+        let center = @cast(GetCenter, get_center){ &sdl } ifnull { return }
+        let name = @cast(MakeName, make_name){ &sdl, allocator = null, text = "NSWindowDidResizeNotification", encoding = 0x08000100 } ifnull { return }     // UTF-8
+        @cast(AddNoticed, add){ &sdl, center, &watch, call = on_window_resized, name, object = null, behavior = 4 }       // delivered at once
+        release{ &sdl, observer = name }
+        watch.center = center
+        watch.end_noticed = @cast(EndNoticed, end)
     }
 
     fn stop_size_watch { mut sdl: ui_sdl::Sdl, mut watch: SizeWatch } {
+        if let center = watch.center { if let end = watch.end_noticed { end{ &sdl, center, &watch } } }
+        watch.center = null
         let observer = watch.observer ifnull { return }
         if let invalidate = watch.invalidate { invalidate{ &sdl, observer } }
         if let release = watch.release { release{ &sdl, observer } }
         watch.observer = null
     }
 
-    // Called on the main thread alone, while run_live holds these capabilities. Outside the pump
-    // (a system's dialog run inside a turn) nothing is drawn: a frame may be half recorded.
+    // Both are called on the main thread alone, while run_live holds these capabilities.
     #c_callback
     fn on_run_loop_wait { mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, observer: *mut u8, activity: u64, watch: *mut SizeWatch } {
+        draw_resized{ &sdl, &io, &fs, watch = &watch.* }
+    }
+
+    #c_callback
+    fn on_window_resized { mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, center: *mut u8, watch: *mut SizeWatch } { draw_resized{ &sdl, &io, &fs, watch = &watch.* } }
+
+    // Outside the pump (a size the program sets, a system's dialog run inside a turn) nothing is drawn: a
+    // frame may be half recorded.
+    fn draw_resized { mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut watch: SizeWatch } {
         let desk = watch.desk
         if not desk.polling or desk.quit { return }
         desk.polling = false
@@ -67,8 +102,8 @@ namespace ui_desk {
             if not w.open or drawn.width == 0 { continue }
             let size = ui_sdl::get_sizes{ &sdl, host = desk.host, window = w.window, zoom = w.zoom }
             if size.width == drawn.width and size.height == drawn.height { continue }
-            ui_sdl::make_current{ &sdl, host = &desk.host, window = w.window } iferr { continue }
-            ui_sdl::fit_native_surface{ &sdl, host = desk.host }
+            // Told before SDL was, which has the window's old size still: the scale worked out from it is wrong.
+            if size.scale != w.monitor * w.zoom { continue }
             let program = watch.deliver{ data = watch.data, _ }
             if not redraw_size{ desk, &sdl, &io, &fs, ui = &watch.uis[slot], slot, program } { desk.quit = true }
             if desk.quit { return }

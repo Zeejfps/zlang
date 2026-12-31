@@ -219,7 +219,7 @@ namespace ui_sdl {
         return if (flags & WINDOW_MAXIMIZED) != 0 { WindowState::maximized } else { WindowState::normal }
     }
 
-    // Maximises a window that is shown: SDL shows one that is hidden by it. Put where it is to be when
+    // Maximises a window that is shown: SDL shows one that is hidden by it, but where MAXIMIZES_UNSEEN. Put where it is to be when
     // it is made normal again first (put_window).
     fn maximize_window { mut sdl: Sdl, host: Host, window: Window } {
         if host.offscreen { return }
