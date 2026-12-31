@@ -179,14 +179,18 @@ namespace tour_tests {
 
     fn get_after_slash { path: []u8 } -> []u8 { return path[(git::find_last_byte{ text = path, byte = '/' } ifnull 0) + 1..] }
 
-    // Deletes the file called `name` for good from the system's trash: false where it isn't there.
+    // Deletes the file called `name` for good from the system's trash, where the system lets it: false where it isn't there.
     fn take_from_trash { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, root: []u8, name: []u8 } -> !bool {
         if not git::is_windows{ &proc } {
             let home = proc::env{ &proc, name = "HOME" } ifnull { return false }
             for folder in ["/.local/share/Trash/files/", "/.Trash/"] {
                 let path = try store::join_texts{ heap, texts = [home, folder, name] }
                 if not (fs::get_kind{ &fs, path } is ok) { continue }
-                try fs::remove{ &fs, path }
+                fs::remove{ &fs, path } iferr err{ error } {
+                    // macOS shows that it is there, but lets only a program with Full Disk Access delete it: it stays.
+                    if proc::os{ &proc } == std::Os::macos and error is fs::permission_denied { return true }
+                    return error
+                }
                 _ = fs::remove{ &fs, path = try store::join_texts{ heap, texts = [home, "/.local/share/Trash/info/", name, ".trashinfo"] } } iferr {}
                 return true
             }

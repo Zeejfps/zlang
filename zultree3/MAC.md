@@ -56,6 +56,9 @@ fine, though the command then ends with exit code 1.
 The tests make their own repositories in the temporary folder. They don't use your repositories, git settings or accounts.
 The pictures they take are in `ui/out/`.
 
+The app's own tests (`ctxc test zultree3/app`) leave a small file, `c zultree3-discard-….txt`, in your Trash each time:
+macOS lets a program delete from there only with Full Disk Access.
+
 ## Start the app
 
 On demonstration repositories, with data of its own:
