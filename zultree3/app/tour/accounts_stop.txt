@@ -13,8 +13,7 @@ frames 3
 click "account menu/sign in"
 frames 3
 expect "profiles/profile author" disabled
-expect "profiles/go" disabled
-text "profiles/account note" "Waiting for your browser. Sign in to GitHub there."
+text "profiles/status" "Finish signing in to GitHub in your browser."
 shot {shot}-waits.png
 shot {root}/hold.png
 frames 2
@@ -23,7 +22,7 @@ key escape
 frames 2
 shot {root}/hold.png
 frames 4
-text "profiles/account note" "The sign-in was cancelled."
+text "profiles/status" "Sign-in cancelled."
 expect "profiles/profile author" enabled
 click "profiles/add account"
 frames 3
@@ -31,7 +30,7 @@ click "account menu/sign in"
 frames 3
 shot {root}/hold.png
 frames 4
-text "profiles/account note" "The sign-in was refused in the browser."
+text "profiles/status" "The sign-in was refused in the browser."
 shot {shot}-refused.png
 click "profiles/cancel"
 frames 3

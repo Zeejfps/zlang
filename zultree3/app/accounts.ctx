@@ -1,29 +1,35 @@
 // The accounts of a profile, in Manage profiles: one a server, for its remotes over https. On GitHub's servers they are
 // Git Credential Manager's, which lists them, signs in to another with the browser and has their passwords; on any
 // other server one is a name that is typed, whose password git's credential helper asks for and keeps. The profile has
-// names alone. What is done to the list is done at once, and doesn't wait for Save.
+// names alone.
 //
-//   show_accounts_field     the list, the button that adds to it, and beside that what goes on or went wrong
+//   look_at_accounts        what the manager has, for a frame
+//   show_accounts_field     the list, and the button that adds to it
+//   show_help               in the place of a profile: the way to one, for what was refused without any
 //   show_add_account        the dialog for a server that isn't GitHub's, over the profiles
 //   take_account_report     how a sign-in or a sign-out went
 //   open_accounts           the way here from a fetch, a pull, a push or a clone that wasn't let in: over the
 //                           dialog that did it, which is as it was once this one is closed
+//
+// The dialog's one line of status is the profiles' (profiles_dialog.ctx): set_note says something there.
 
 use std::{heap, list}
 
 namespace zultree3 {
     const GET_MANAGER: []u8 = "https://github.com/git-ecosystem/git-credential-manager/releases/latest"
     const ACCOUNT_MENU: []u8 = "account menu"
-    const HOST_WIDTH: f32 = 150.0
+    const NAME_WIDTH: f32 = 200.0
 
     // How the note in Dialog.gist is meant (Form.step).
     const NOTE_PLAIN: u8 = 0
     const NOTE_GOOD: u8 = 1
     const NOTE_BAD: u8 = 2
+    const NOTE_ASK: u8 = 3
 
     // The GitHub whose accounts are listed: the one the profile has an account on, or else one
-    // that it is for repos on, or else github.com.
+    // that it is for repos on, or else github.com; the one that refused, where no profile is shown.
     fn get_github_host { app: App, profile: u64 } -> []u8 {
+        if profile == 0 and not (app.helping is none) and git::is_github_host{ host = see_text{ text = app.refused } } { return see_text{ text = app.refused } }
         if let p = find_profile{ app, profile } {
             for a in p.accounts { if git::is_github_host{ host = a.host } { return a.host } }
             for m in p.matches { if git::is_github_host{ host = m.host } { return m.host } }
@@ -31,101 +37,122 @@ namespace zultree3 {
         return git::GITHUB
     }
 
-    fn set_account_note { mut app: App, step: u8, text: []u8, words: []u8 } {
+    fn set_note { mut app: App, step: u8, text: []u8, words: []u8 } {
         app.dialog.form.step = step
         set_text{ into = &app.dialog.gist, text }
         set_text{ into = &app.dialog.words, text = words }
         note_change{ &app }
     }
 
-    // `account` null: the one on `host` goes.
-    fn keep_account { mut app: App, profile: u64, host: []u8, account: ?store::Account } {
-        if let a = account { store::set_account{ store = &app.store, profile, account = a } iferr err{ error } { note_trouble{ &app, error } } } else {
-            store::drop_account{ store = &app.store, profile, host } iferr err{ error } { note_trouble{ &app, error } }
-        }
+    // `account` null: the one on `host` goes. `said`: what is said of it, unless another's place is taken.
+    fn keep_account { mut app: App, profile: u64, host: []u8, account: ?store::Account, said: []u8 } {
+        let lang = app.lang
+        let mut words = make_text_of{ heap = app.heap, text = said }
+        defer list::free{ list = &words }
+        if let a = account {
+            if let p = find_profile{ app, profile } { if let old = store::find_account{ profile = p, host } { if not store::is_same_word{ a = old.name, b = a.name } {
+                list::clear{ list = &words }
+                git::push_fmt{ into = &words, text = tr::account_replaced{ lang, name = a.name, host = a.host, old = old.name, _ } } iferr {}
+            } } }
+            store::set_account{ store = &app.store, profile, account = a } iferr err{ error } { note_trouble{ &app, error } }
+        } else { store::drop_account{ store = &app.store, profile, host } iferr err{ error } { note_trouble{ &app, error } } }
         give_profiles{ &app } iferr err{ error } { note_trouble{ &app, error } }
-        set_account_note{ &app, step = NOTE_PLAIN, text = "", words = "" }
+        set_note{ &app, step = NOTE_GOOD, text = see_text{ text = words }, words = "" }
     }
 
-    fn show_accounts_field { mut ui: ui::Ui, mut app: App, profile: u64 } {
-        let lang = ui.lang
-        let mut place = make_text_of{ heap = app.heap, text = get_github_host{ app, profile } }
-        defer list::free{ list = &place }
-        let host = see_text{ text = place }
+    // `known`: the accounts that are signed in on `host`. `lacks`: there is no manager to have any.
+    struct AccountLook { host: []u8, seen: work::Seen(git::Accounts), known: ?*git::Accounts, lacks: bool, busy: bool }
+
+    fn look_at_accounts { mut app: App, host: []u8 } -> AccountLook {
         let seen = work::show_accounts{ work = &app.work, host }
         let known = see_data(git::Accounts){ seen }
-        let lacks = if let a = known { not (a.manager is there) } else { false }
-        let busy = is_busy{ app }
-        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 3.0, .. } }
-        add_form_label{ &ui, label = tr::profile_accounts{ lang } }
-        show_account_rows{ &ui, &app, profile, host, known, enabled = not busy }
-        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 10.0, align_y = ui::Align::center, .. } }
-        add_account_button{ &ui, &app, profile, host, known, busy, lacks }
-        show_account_note{ &ui, &app, seen, lacks, busy }
-        ui::end{ &ui, scope = row }
-        ui::end{ &ui, scope = col }
+        return AccountLook{ host, seen, known, lacks = if let a = known { not (a.manager is there) } else { false }, busy = is_busy{ app } }
     }
 
     // What was pressed is done after the last row, as it takes the profile's texts away.
-    fn show_account_rows { mut ui: ui::Ui, mut app: App, profile: u64, host: []u8, known: ?*git::Accounts, enabled: bool } {
+    fn show_accounts_field { mut ui: ui::Ui, mut app: App, profile: u64, look: AccountLook } {
         let t = ui.theme
         let lang = ui.lang
         let accounts: []store::Account = if let p = find_profile{ app, profile } { p.accounts } else { [] }
+        let enabled = not look.busy
         let mut gone: ?usize = null
         let mut again: ?usize = null
-        let card = begin_rows_card{ &ui }
-        if accounts.len == 0 {
-            let row = begin_account_row{ &ui, id = ui::NO_ID }
-            ui::add_text{ &ui, text = tr::account_none{ lang }, style = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
-            ui::end{ &ui, scope = row }
-        }
+        let col = begin_group{ &ui }
+        let head = begin_section{ &ui, name = "accounts heading", title = tr::profile_accounts{ lang }, tip = tr::profile_accounts_tip{ lang } }
+        let wish = add_account_button{ &ui, &app, profile, look, label = tr::account_add{ lang } }
+        end_section{ &ui, head }
+        if accounts.len == 0 { add_section_note{ &ui, text = tr::account_none{ lang } } }
         for a at i in accounts {
             let key = ui::push_key{ &ui, key = @as(u64, i) }
             let id = ui::make_id{ ui, name = "account" }
             // Of another host than the one that is listed it isn't known.
-            let listed = store::is_same_word{ a = a.host, b = host }
-            let there = if let k = known { listed and git::has_account{ accounts = k.*, name = a.name } } else { false }
-            let out = if let k = known { listed and k.manager is there and not there } else { false }
-            // A tab stop where it has a menu, for the Menu key.
-            let it = ui::press{ &ui, id, opts = ui::PressOpts{ enabled = enabled and there, button = 1, .. } }
+            let out = if let k = look.known { store::is_same_word{ a = a.host, b = look.host } and k.manager is there and not git::has_account{ accounts = k.*, name = a.name } } else { false }
             let row = begin_account_row{ &ui, id }
-            if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
-            add_account_text{ &ui, text = a.host, color = t.text_muted, width = ui::fix{ size = HOST_WIDTH } }
-            add_account_text{ &ui, text = a.name, color = t.text, width = ui::GROW }
+            add_account_text{ &ui, text = a.name, color = t.text, width = ui::fix{ size = NAME_WIDTH } }
+            add_account_text{ &ui, text = a.host, color = t.text_muted, width = ui::GROW }
             if out {
                 ui::add_text{ &ui, text = tr::account_out{ lang }, style = ui::TextStyle{ color = t.warning, size = get_small{ theme = t }, .. }, box = ui::Box{ .. } }
                 if ui::add_button{ &ui, label = tr::notice_sign_in{ lang }, opts = ui::Opts{ id = "sign in again", enabled, box = ui::Box{ height = ui::fix{ size = t.control_height - 4.0 }, .. }, .. } } { again = i }
             }
             if add_flat_button{ &ui, name = "remove account", icon = ui::lucide::x, tip = tr::account_remove{ lang }, enabled } { gone = i }
             ui::end{ &ui, scope = row }
-            ui::write_fmt{ &ui, text = @fmt("{} {}", a.host, a.name) }
-            let said = ui::take_text{ &ui }
-            ui::describe_text{ &ui, id, role = ui::Role::label, label = "account", value = 0.0, flags = 0, text = said }
-            if ui::measure_text{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size }, text = a.host } > ui::to_pixels{ ui, length = HOST_WIDTH } { ui::add_tooltip{ &ui, anchor = id, text = said } }
-            // For every program, and so not beside the cross, which is the profile's alone.
-            if there {
-                let mut buf: [40]u8
-                let menu = ui::begin_context_menu{ &ui, id = write_number{ word = "account menu ", n = @as(u64, i), into = buf[..] }, target = if enabled { id } else { ui::NO_ID }, opts = ui::Opts{ .. } }
-                if menu.open { if ui::add_menu_item{ &ui, label = tr::account_sign_out{ lang }, opts = ui::Opts{ id = "sign out", icon = ui::lucide::log_out, .. } } {
-                    set_text{ into = &app.leaving, text = a.name }
-                    set_text{ into = &app.leaving_host, text = a.host }
-                    app.asking_fresh = true
-                } }
-                ui::end{ &ui, scope = menu }
-            }
+            describe_pair{ &ui, id, label = "account", name = a.name, host = a.host }
             ui::end{ &ui, scope = key }
         }
-        ui::end{ &ui, scope = card }
-        if let i = again { start_sign_in{ &app, host = accounts[i].host, name = accounts[i].name } } else if let i = gone { keep_account{ &app, profile, host = accounts[i].host, account = null } }
+        ui::end{ &ui, scope = col }
+        if let i = again { start_sign_in{ &app, host = accounts[i].host, name = accounts[i].name } } else if let i = gone {
+            // The next row's cross has the place, and the focus, of the one that went.
+            if i + 1 == accounts.len { focus_on{ &ui, name = "add account" } }
+            keep_account{ &app, profile, host = accounts[i].host, account = null, said = tr::profile_saved{ lang } }
+        } else { do_account_wish{ &app, profile, look, wish } }
     }
 
-    fn begin_rows_card { mut ui: ui::Ui } -> ui::Scope {
+    fn focus_on { mut ui: ui::Ui, name: []u8 } {
+        let id = ui::make_id{ ui, name }
+        ui::set_focus{ &ui, id }
+    }
+
+    // A list and its heading in one frame, as the profiles' own beside it.
+    fn begin_group { mut ui: ui::Ui } -> ui::Scope {
         let t = ui.theme
         return ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = t.border_width }, fill = t.field, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, .. } }
     }
 
+    // A group's heading: its name, and at the right what adds to it.
+    fn begin_section { mut ui: ui::Ui, name: []u8, title: []u8, tip: []u8 } -> ui::Scope {
+        let t = ui.theme
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height + 6.0 }, padding = ui::Insets{ left = 10.0, right = 5.0, .. }, gap = 10.0, align_y = ui::Align::center, .. } }
+        let id = ui::make_id{ ui, name }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = title, style = ui::TextStyle{ color = t.text, font = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = el }
+        if tip.len > 0 { ui::add_tooltip{ &ui, anchor = id, text = tip } }
+        ui::add_spacer{ &ui }
+        return row
+    }
+
+    fn end_section { mut ui: ui::Ui, head: ui::Scope } {
+        ui::end{ &ui, scope = head }
+        let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = ui.theme.border_width }, fill = ui.theme.border, .. } }
+        ui::end{ &ui, scope = line }
+    }
+
+    fn add_section_note { mut ui: ui::Ui, text: []u8 } {
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color = ui.theme.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 10.0, right = 10.0, top = 6.0, bottom = 6.0 }, .. } }
+    }
+
     fn begin_account_row { mut ui: ui::Ui, id: ui::Id } -> ui::Scope {
-        return ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = ui.theme.control_height + 2.0 }, padding = ui::Insets{ left = 8.0, right = 3.0, .. }, gap = 8.0, align_y = ui::Align::center, .. } }
+        return ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = ui.theme.control_height + 2.0 }, padding = ui::Insets{ left = 10.0, right = 5.0, .. }, gap = 8.0, align_y = ui::Align::center, .. } }
+    }
+
+    // For a script, and whole for who can't read it all.
+    fn describe_pair { mut ui: ui::Ui, id: ui::Id, label: []u8, name: []u8, host: []u8 } {
+        ui::write_fmt{ &ui, text = @fmt("{} {}", host, name) }
+        let said = ui::take_text{ &ui }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label, value = 0.0, flags = 0, text = said }
+        let size = ui::to_font_size{ ui, size = ui.theme.font_size }
+        let room = ui::to_pixels{ ui, length = NAME_WIDTH }
+        if ui::measure_text{ &ui, font = ui.theme.font, size, text = name } > room or ui::measure_text{ &ui, font = ui.theme.font, size, text = host } > room { ui::add_tooltip{ &ui, anchor = id, text = said } }
     }
 
     // Without an id, or it and not the row would be what is under the pointer.
@@ -136,93 +163,149 @@ namespace zultree3 {
     }
 
     fn start_sign_in { mut app: App, host: []u8, name: []u8 } {
-        set_account_note{ &app, step = NOTE_PLAIN, text = "", words = "" }
+        set_note{ &app, step = NOTE_PLAIN, text = "", words = "" }
         start_dialog_action{ &app, repo = 0, action = work::Action::sign_in{ host, name } }
     }
 
-    // One button, as wide whatever it is: what adds an account, with its menu, or what stops a sign-in.
-    fn add_account_button { mut ui: ui::Ui, mut app: App, profile: u64, host: []u8, known: ?*git::Accounts, busy: bool, lacks: bool } {
+    // What was picked in the menu. `at`: which of the signed-in ones.
+    union AccountWish { none, take{ at: usize }, sign_in, leave{ at: usize } }
+
+    // One button, as wide whatever it is: the menu of this computer's accounts, or what stops a sign-in. Without a
+    // profile it has only what one is made with.
+    fn add_account_button { mut ui: ui::Ui, mut app: App, profile: u64, look: AccountLook, label: []u8 } -> AccountWish {
         let lang = ui.lang
-        let width = @max(get_button_width{ &ui, label = tr::account_add{ lang } }, get_button_width{ &ui, label = tr::button_cancel{ lang } })
-        let box = ui::Box{ width = ui::fix{ size = width }, .. }
-        if busy {
+        let width = @max(get_button_width{ &ui, label }, get_button_width{ &ui, label = tr::button_cancel{ lang } })
+        let box = ui::Box{ width = ui::fix{ size = width }, height = ui::fix{ size = ui.theme.control_height - 4.0 }, .. }
+        let mut wish = AccountWish::none
+        if look.busy {
             if ui::add_button{ &ui, label = tr::button_cancel{ lang }, opts = ui::Opts{ id = "stop sign in", enabled = not app.dialog.stopping, box, .. } } { answer_frame{ &app, pressed = Pressed::stop } }
-            return
+            return wish
         }
         let anchor = ui::make_id{ ui, name = "add account" }
-        let pressed = ui::add_button{ &ui, label = tr::account_add{ lang }, opts = ui::Opts{ id = "add account", box, .. } }
+        let pressed = ui::add_button{ &ui, label, opts = ui::Opts{ id = "add account", box, .. } }
         let menu = ui::begin_button_menu{ &ui, id = ACCOUNT_MENU, anchor, open = pressed, opts = ui::Opts{ .. } }
-        let mut chosen: ?usize = null
         if menu.open {
-            // Those that are signed in, for the profile to take.
-            if let k = known { if profile != 0 and k.names.len > 0 {
-                let own = if let p = find_profile{ app, profile } { store::find_account{ profile = p, host } } else { null }
-                for span at i in list::items{ list = k.names } {
-                    let name = git::view{ text = k.text, span }
-                    let key = ui::push_key{ &ui, key = @as(u64, i) }
-                    ui::write_fmt{ &ui, text = tr::account_on{ lang, name, host, _ } }
-                    let label = ui::take_text{ &ui }
-                    let mut on = if let a = own { store::is_same_word{ a = a.name, b = name } } else { false }
-                    if ui::add_menu_check{ &ui, label, value = &on, opts = ui::Opts{ id = "known", .. } } { chosen = i }
-                    ui::end{ &ui, scope = key }
-                }
-                ui::add_menu_separator{ &ui }
-            } }
-            if lacks {
+            let names: []git::Span = if let k = look.known { list::items{ list = k.names } } else { [] }
+            let own = if let p = find_profile{ app, profile } { store::find_account{ profile = p, host = look.host } } else { null }
+            for i in 0..names.len {
+                let key = ui::push_key{ &ui, key = @as(u64, i) }
+                let on = if let a = own { store::is_same_word{ a = a.name, b = see_known{ look, at = i } } } else { false }
+                let mut value = on
+                if ui::add_menu_check{ &ui, label = write_known{ &ui, look, at = i }, value = &value, opts = ui::Opts{ id = "known", .. } } { if not on { wish = AccountWish::take{ at = i } } }
+                ui::end{ &ui, scope = key }
+            }
+            if names.len > 0 { ui::add_menu_separator{ &ui } }
+            if look.lacks {
                 if ui::add_menu_item{ &ui, label = tr::account_get{ lang }, opts = ui::Opts{ id = "get manager", icon = ui::lucide::download, .. } } { wish_address{ &app, url = GET_MANAGER } }
-            } else if ui::add_menu_item{ &ui, label = tr::account_sign_in{ lang }, opts = ui::Opts{ id = "sign in", icon = ui::lucide::log_in, enabled = known != null, .. } } { start_sign_in{ &app, host, name = "" } }
-            if ui::add_menu_item{ &ui, label = tr::account_other{ lang }, opts = ui::Opts{ id = "other server", icon = ui::lucide::server, enabled = profile != 0, .. } } {
+            } else if ui::add_menu_item{ &ui, label = tr::account_sign_in{ lang }, opts = ui::Opts{ id = "sign in", icon = ui::lucide::log_in, enabled = look.known != null, .. } } { wish = AccountWish::sign_in }
+            if profile != 0 { if ui::add_menu_item{ &ui, label = tr::account_other{ lang }, opts = ui::Opts{ id = "other server", icon = ui::lucide::server, .. } } {
                 for text in [&app.dialog.form.server, &app.dialog.form.account] { list::clear{ list = &text.* } }
                 app.adding = Adding::account
                 app.asking_fresh = true
+            } }
+            // Of the computer and not of the profile, whose rows have a cross for that.
+            if names.len > 0 {
+                ui::add_menu_separator{ &ui }
+                let sub = ui::begin_menu{ &ui, label = tr::account_sign_out_here{ lang }, opts = ui::Opts{ id = "sign out", icon = ui::lucide::log_out, .. } }
+                if sub.open { for i in 0..names.len {
+                    let key = ui::push_key{ &ui, key = @as(u64, i) }
+                    if ui::add_menu_item{ &ui, label = write_known{ &ui, look, at = i }, opts = ui::Opts{ id = "leave", .. } } { wish = AccountWish::leave{ at = i } }
+                    ui::end{ &ui, scope = key }
+                } }
+                ui::end{ &ui, scope = sub }
             }
         }
         ui::end{ &ui, scope = menu }
-        if let i = chosen { if let k = known { keep_account{ &app, profile, host, account = store::Account{ host, name = git::view{ text = k.text, span = list::items{ list = k.names }[i] } } } } }
+        return wish
     }
 
-    // Two small lines' room, whatever is said: what goes on, how it went, or what is missing.
-    fn show_account_note { mut ui: ui::Ui, mut app: App, seen: work::Seen(git::Accounts), lacks: bool, busy: bool } {
+    fn see_known { look: AccountLook, at: usize } -> []u8 {
+        let k = look.known ifnull { return "" }
+        return git::view{ text = k.text, span = list::items{ list = k.names }[at] }
+    }
+
+    fn write_known { mut ui: ui::Ui, look: AccountLook, at: usize } -> []u8 {
+        ui::write_fmt{ &ui, text = tr::account_on{ lang = ui.lang, name = see_known{ look, at }, host = look.host, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    fn do_account_wish { mut app: App, profile: u64, look: AccountLook, wish: AccountWish } {
+        match wish {
+            none => {}
+            take{ at } => {
+                let account = store::Account{ host = look.host, name = see_known{ look, at } }
+                if profile != 0 { keep_account{ &app, profile, host = look.host, account, said = tr::profile_saved{ lang = app.lang } } } else { make_helping_profile{ &app, account } }
+            }
+            sign_in => { start_sign_in{ &app, host = look.host, name = "" } }
+            leave{ at } => {
+                set_text{ into = &app.leaving, text = see_known{ look, at } }
+                set_text{ into = &app.leaving_host, text = look.host }
+                app.asking_fresh = true
+            }
+        }
+    }
+
+    // ---- where no profile was used
+
+    fn show_help { mut ui: ui::Ui, mut app: App, look: AccountLook } {
         let t = ui.theme
         let lang = ui.lang
-        let mut text: []u8 = ""
-        let mut words: []u8 = ""
-        let mut icon: ?ui::Icon = null
-        let mut ink = t.text_muted
-        if busy {
-            text = if app.dialog.stopping { tr::dialog_stopping{ lang } } else if is_signing_out{ app } { tr::account_leaving{ lang } } else { tr::account_waiting{ lang } }
-        } else if app.dialog.gist.len > 0 {
-            text = see_text{ text = app.dialog.gist }
-            words = see_text{ text = app.dialog.words }
-            if app.dialog.form.step == NOTE_GOOD {
-                icon = ui::lucide::circle_check
-                ink = t.success
-            } else if app.dialog.form.step == NOTE_BAD {
-                icon = ui::lucide::circle_alert
-                ink = t.danger
-            }
-        } else if lacks {
-            icon = ui::lucide::triangle_alert
-            ink = t.warning
-            text = tr::account_no_manager{ lang }
-            if let a = see_data(git::Accounts){ seen } { if a.manager is old { text = tr::account_old_manager{ lang } } }
-        } else if seen is failed{ why } {
-            icon = ui::lucide::circle_alert
-            ink = t.danger
-            words = see_text{ text = why.words }
-            text = find_said{ words }
-        }
-        let size = get_small{ theme = t }
-        let line = @as(f32, ui::measure_line{ &ui, font = t.font, size = ui::to_font_size{ ui, size } }.height) / ui::get_scale{ ui }
-        let id = ui::make_id{ ui, name = "account note" }
-        let room = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = @max(2.0 * line, t.control_height) }, gap = 6.0, align_y = ui::Align::center, clip = true, .. } }
-        if busy { ui::add_spinner{ &ui, size = t.font_size + 1.0, color = ink } }
-        if let i = icon { ui::add_icon{ &ui, icon = i, size = t.font_size + 1.0, color = ink } }
-        ui::add_text{ &ui, text, style = ui::TextStyle{ color = ink, size, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-        if words.len > 0 { if ui::add_button{ &ui, label = tr::notice_details{ lang }, opts = ui::Opts{ id = "account details", .. } } { open_details{ &app, title = tr::profile_accounts{ lang }, words } } }
-        ui::end{ &ui, scope = room }
-        ui::describe_text{ &ui, id, role = ui::Role::label, label = "account note", value = 0.0, flags = 0, text }
+        let some = store::count_profiles{ store = app.store } > 0
+        let cloning = app.helping is clone
+        ui::write_fmt{ &ui, text = tr::help_refused{ lang, host = look.host, _ } }
+        let title = ui::take_text{ &ui }
+        ui::add_text{ &ui, text = title, style = ui::TextStyle{ color = t.text, font = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        add_words{ &ui, text = if cloning { tr::help_clone{ lang } } else { tr::help_repo{ lang } } }
+        let wish = add_account_button{ &ui, &app, profile = 0, look, label = tr::help_choose{ lang } }
+        if some { add_words{ &ui, text = if cloning { tr::help_clone_pick{ lang } } else { tr::help_repo_pick{ lang } } } }
+        do_account_wish{ &app, profile = 0, look, wish }
     }
+
+    // A profile of the account and no more, called as it is, for what was refused.
+    fn make_helping_profile { mut app: App, account: store::Account } {
+        let mut name = make_text_of{ heap = app.heap, text = account.name }
+        defer list::free{ list = &name }
+        let mut n: usize = 1
+        while has_profile_called{ app, name = see_text{ text = name } } {
+            n = n + 1
+            list::clear{ list = &name }
+            git::push_fmt{ into = &name, text = @fmt("{} {}", account.name, n) } iferr { return }
+        }
+        let accounts: [1]store::Account = [account]
+        let id = store::add_profile{ store = &app.store, profile = store::Profile{ id = 0, name = see_text{ text = name }, author = "", email = "", accounts = accounts[..], .. } } iferr err{ error } { return note_trouble{ &app, error } }
+        give_profiles{ &app } iferr err{ error } { note_trouble{ &app, error } }
+        use_helping_profile{ &app, profile = id }
+    }
+
+    fn has_profile_called { app: App, name: []u8 } -> bool {
+        for i in 0..store::count_profiles{ store = app.store } { if store::get_profile{ store = app.store, at = i }.name == name { return true } }
+        return false
+    }
+
+    // The profile is the repo's, or the clone's, from here on, and is shown.
+    fn use_helping_profile { mut app: App, profile: u64 } {
+        let lang = app.lang
+        let helping = app.helping
+        load_profile{ &app, profile }
+        let p = find_profile{ app, profile } ifnull { return }
+        let mut said = git::make_text{ heap = app.heap }
+        defer list::free{ list = &said }
+        match helping {
+            none => { return }
+            repo{ repo } => {
+                git::push_fmt{ into = &said, text = tr::help_repo_done{ lang, name = p.name, _ } } iferr {}
+                pin_profile{ &app, repo, profile }
+            }
+            clone => {
+                git::push_fmt{ into = &said, text = tr::help_clone_done{ lang, name = p.name, _ } } iferr {}
+                // The field's first is the one that the address matches.
+                if let at = store::find_profile_at{ store = app.store, profile } { app.under.form.choice = @as(i32, at) + 1 }
+            }
+        }
+        set_note{ &app, step = NOTE_GOOD, text = see_text{ text = said }, words = "" }
+    }
+
+    // ---- what the manager did
 
     fn is_signing_out { app: App } -> bool {
         // It is the only one of its sort that this dialog does, and has no repo.
@@ -233,26 +316,25 @@ namespace zultree3 {
     // An account signed in to is the profile's at once, as that was what it was for.
     fn take_account_report { mut app: App, report: *work::Report, end: End, profile: u64 } {
         let lang = app.lang
-        if end is stopped { return set_account_note{ &app, step = NOTE_PLAIN, text = tr::account_stopped{ lang }, words = "" } }
-        if end is wrong{ line, words } { return set_account_note{ &app, step = NOTE_BAD, text = line, words } }
+        if end is stopped { return set_note{ &app, step = NOTE_PLAIN, text = tr::account_stopped{ lang }, words = "" } }
+        if end is wrong{ line, words } { return set_note{ &app, step = NOTE_BAD, text = line, words } }
         if report.outcome is signed_in{ how == git::SignedIn::no_manager } { return note_change{ &app } }
-        let sign_in{ host } = report.action else { return set_account_note{ &app, step = NOTE_GOOD, text = tr::account_signed_out{ lang }, words = "" } }
+        let sign_in{ host } = report.action else { return set_note{ &app, step = NOTE_PLAIN, text = "", words = "" } }
         let mut name: []u8 = ""
         if report.outcome is signed_in{ how } { if how is done{ name = own } { name = git::view{ text = report.words, span = own } } }
-        if name.len == 0 { return set_account_note{ &app, step = NOTE_GOOD, text = tr::account_again{ lang }, words = "" } }
+        if name.len == 0 { return set_note{ &app, step = NOTE_GOOD, text = tr::account_again{ lang }, words = "" } }
         let mut said = git::make_text{ heap = app.heap }
         defer list::free{ list = &said }
-        if find_profile{ app, profile } != null {
-            keep_account{ &app, profile, host, account = store::Account{ host, name } }
-            git::push_fmt{ into = &said, text = tr::account_signed_in{ lang, name, _ } } iferr {}
-        } else { git::push_fmt{ into = &said, text = tr::account_signed_in_only{ lang, name, _ } } iferr {} }
-        set_account_note{ &app, step = NOTE_GOOD, text = see_text{ text = said }, words = "" }
+        git::push_fmt{ into = &said, text = tr::account_signed_in{ lang, name, _ } } iferr {}
+        if find_profile{ app, profile } != null { return keep_account{ &app, profile, host, account = store::Account{ host, name }, said = see_text{ text = said } } }
+        if not (app.helping is none) { return make_helping_profile{ &app, account = store::Account{ host, name } } }
+        set_note{ &app, step = NOTE_GOOD, text = see_text{ text = said }, words = "" }
     }
 
     fn show_sign_out_question { mut ui: ui::Ui, mut app: App } {
         let lang = ui.lang
         let frame = begin_frame{ &ui, name = "sign out account", title = tr::account_sign_out{ lang }, size = SMALL, busy = false }
-        ui::write_fmt{ &ui, text = tr::account_sign_out_body{ lang, name = see_text{ text = app.leaving }, _ } }
+        ui::write_fmt{ &ui, text = tr::account_sign_out_body{ lang, name = see_text{ text = app.leaving }, host = see_text{ text = app.leaving_host }, _ } }
         let words = ui::take_text{ &ui }
         add_words{ &ui, text = words }
         let fresh = app.asking_fresh
@@ -260,7 +342,7 @@ namespace zultree3 {
         let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_sign_out{ lang }, danger = true, fresh, status = Status::ask{ text = tr::account_sign_out_note{ lang } }, .. } }
         if pressed == Pressed::none { return }
         if pressed == Pressed::go {
-            set_account_note{ &app, step = NOTE_PLAIN, text = "", words = "" }
+            set_note{ &app, step = NOTE_PLAIN, text = "", words = "" }
             start_dialog_action{ &app, repo = 0, action = work::Action::sign_out{ host = see_text{ text = app.leaving_host }, name = see_text{ text = app.leaving } } }
         }
         list::clear{ list = &app.leaving }
@@ -281,8 +363,8 @@ namespace zultree3 {
         let pair = begin_field_pair{ &ui }
         let half = ui::take{ part = 0.5 }
         let bad_host = is_wrong_host{ host = see_name{ text = f.server } }
-        if add_profile_text{ &ui, name = "account server", label = tr::profile_host{ lang }, text = &f.server, example = "codeberg.org", enabled = true, wrong = bad_host, width = half } { entered = true }
-        if add_profile_text{ &ui, name = "account user", label = tr::account_user{ lang }, text = &f.account, example = "jane", enabled = true, wrong = is_wrong_user{ name = see_name{ text = f.account } }, width = half } { entered = true }
+        if add_profile_text{ &ui, name = "account server", label = tr::profile_host{ lang }, text = &f.server, hint = write_example{ &ui, example = "codeberg.org" }, enabled = true, wrong = bad_host, width = half } { entered = true }
+        if add_profile_text{ &ui, name = "account user", label = tr::account_user{ lang }, text = &f.account, hint = write_example{ &ui, example = "jane" }, enabled = true, wrong = is_wrong_user{ name = see_name{ text = f.account } }, width = half } { entered = true }
         ui::end{ &ui, scope = pair }
         let host = see_name{ text = f.server }
         let name = see_name{ text = f.account }
@@ -296,7 +378,7 @@ namespace zultree3 {
         let can_go = host.len > 0 and name.len > 0 and not wrong_host and not wrong_user
         let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_add{ lang }, can_go, entered, status, .. } }
         if pressed == Pressed::none { return }
-        if pressed == Pressed::go { keep_account{ &app, profile, host, account = store::Account{ host, name } } }
+        if pressed == Pressed::go { keep_account{ &app, profile, host, account = store::Account{ host, name }, said = tr::profile_saved{ lang } } }
         app.adding = Adding::none
         note_change{ &app }
     }
@@ -322,13 +404,28 @@ namespace zultree3 {
             store::list_profiles(heap::Heap){ store = app.store, into = &all } iferr { return }
             if f.choice > 0 and @as(usize, f.choice) <= all.len { profile = list::items{ list = all }[f.choice - 1].id } else { profile = store::match_profile{ profiles = list::items{ list = all }, url = see_name{ text = f.name } } ifnull 0 }
         } else if let p = work::get_profile{ work = app.work, repo } { profile = p.id }
+        let helping = if app.dialog.kind is clone { Helping::clone } else { Helping::repo{ repo } }
+        let mut host = make_text_of{ heap = app.heap, text = find_host{ app, repo } }
+        defer list::free{ list = &host }
         if not (app.dialog.kind is none) {
             list::clear{ list = &app.dialog.gist }
             list::clear{ list = &app.dialog.words }
             swap_dialogs{ &app }
             app.over = true
         }
-        open_profiles{ &app, profile }
+        if profile != 0 { return open_profiles{ &app, profile } }
+        if not open_form{ &app, kind = DialogKind::profiles{ profile = 0 }, title = tr::profiles_title{ lang = app.lang } } { return }
+        load_profile{ &app, profile = 0 }
+        app.helping = helping
+        set_text{ into = &app.refused, text = see_text{ text = host } }
+    }
+
+    // The server of the repo's remote, or of the address in the clone's dialog.
+    fn find_host { app: App, repo: u64 } -> []u8 {
+        let mut url: []u8 = ""
+        if app.dialog.kind is clone { url = see_name{ text = app.dialog.form.name } } else if let id = see_data(work::Identity){ seen = work::get_identity{ work = app.work, repo } } { url = see_text{ text = id.url } }
+        let parts = git::part_url{ url } ifnull { return "" }
+        return parts.host
     }
 
     fn swap_dialogs { mut app: App } {

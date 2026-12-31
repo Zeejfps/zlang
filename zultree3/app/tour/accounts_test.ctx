@@ -29,8 +29,8 @@ namespace tour_tests {
         try fake::put{ &fs, f, name = "login", bytes = "now ann-acme" }
         try drive{ &t, &proc, &fs, &b, script = "accounts_fetch.txt", name = "accounts", data = "" }
         let log = try fake::take_log{ &fs, f }
-        // The first fetch leaves it to the manager, the one with the profile names the account.
-        @expect(&t, count_lines{ text = log, line = "get github.com -" } == 1)
+        // Without a profile it is left to the manager, a fetch and a clone; then the profile's account is named.
+        @expect(&t, count_lines{ text = log, line = "get github.com -" } == 2)
         @expect(&t, count_lines{ text = log, line = "get github.com ann-acme" } == 2)
         @expect(&t, count_lines{ text = log, line = "github login --browser" } == 1)
         @expect(&t, count_lines{ text = log, line = "github logout ann" } == 1)

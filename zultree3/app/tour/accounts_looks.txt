@@ -27,23 +27,21 @@ frames 2
 shot {shot}-other.png
 click "new account/go"
 frames 4
-text "profiles/#0/owner" "github.com ann-acme"
-text "profiles/#1/owner" "codeberg.org ann"
+text "profiles/profile repos" "Each account’s own repositories."
+shot {shot}-one.png
 click "profiles/add owner"
 frames 3
 type "harbor-co"
 key enter
 frames 3
-text "profiles/#2/owner" "github.com harbor-co"
+text "profiles/#0/owner" "github.com harbor-co"
+text "profiles/profile repos" "Each account’s own repositories, plus the following."
 shot {shot}.png
 click "profiles/add account"
 frames 3
 click "account menu/sign in"
 frames 5
 shot {shot}-refused.png
-click "profiles/go"
-frames 2
-text "profiles/status" "Saved."
 click "profiles/cancel"
 frames 4
 # It is for its account's own repos, and this one is another's.

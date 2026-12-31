@@ -4,7 +4,8 @@ click "status identity"
 frames 3
 click "identity menu/manage profiles"
 frames 4
-click "add profile"
+shot {shot}-none.png
+click "add first profile"
 frames 3
 expect "profiles/profile name" focused
 key a ctrl
@@ -14,26 +15,23 @@ type "Ann at Work"
 click "profiles/profile email"
 type "ann@work.example"
 frames 2
-text "profiles/status" "Not saved yet."
+# A text is the profile's once its field is left, or on Enter.
 key enter
-frames 2
-expect "profiles/go" disabled
+frames 3
 text "profiles/status" "Saved."
-# Whose repos it is for, which is kept at once. Where that is, is filled in.
+# Whose repos it is for. Where that is, is filled in.
 click "profiles/add owner"
 frames 3
 expect "new owner/owner name" focused
 text "new owner/owner host" "github.com"
+expect "new owner/go" disabled
 type "harbor-co"
 click "new owner/owner host"
 key a ctrl
-key delete
-frames 2
-expect "new owner/go" disabled
-text "new owner/status" "An owner needs a host too, such as github.com."
 type "https://git.example"
 frames 2
-text "new owner/status" "The host is a server’s name alone, such as github.com."
+expect "new owner/go" disabled
+text "new owner/status" "Enter a server name without a protocol or path."
 key a ctrl
 type "git.example"
 frames 2
@@ -50,31 +48,25 @@ key a ctrl
 type "git.example"
 frames 2
 expect "new owner/go" disabled
-text "new owner/status" "The profile is used for these already."
-click "new owner/owner name"
-key a ctrl
-key delete
+text "new owner/status" "Already included in this profile."
+click "new owner/every repo"
 frames 2
-key enter
+expect "new owner/owner name" disabled
+click "new owner/go"
 frames 3
 text "profiles/#1/owner" "git.example *"
 click "profiles/#1/remove owner"
 frames 3
 expect "profiles/#0/remove owner" enabled
-# Without a name it can't be saved, nor left behind.
+# Without a name it keeps the one it had.
 click "profiles/profile name"
 key a ctrl
 key delete
 frames 2
-expect "profiles/go" disabled
-text "profiles/status" "Give the profile a name."
-click "add profile"
+click "profiles/profile author"
 frames 3
-text "profiles/profile author" "Ann at Work"
-click "profiles/profile name"
-type "Work"
-frames 2
-text "profiles/status" "Saved."
+text "profiles/profile name" Work
+text "profiles/status" "A profile needs a name. Kept “Work”."
 click "add profile"
 frames 3
 key a ctrl

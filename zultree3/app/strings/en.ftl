@@ -511,70 +511,87 @@ profile-name-hint = Work
 # In an empty field: what could be in it.
 # @arg example: []u8
 profile-example = e.g. { $example }
-profile-commits = Commits as
-profile-author = Name
-profile-email = Email
-profile-signs-in = Signs in with
-profile-key = SSH key, for SSH remotes (optional)
-profile-accounts = Accounts, for https remotes (optional)
+# In an empty field: git's own setting is in effect.
+profile-gits = Git default
+profile-author = Commit author
+profile-email = Commit email
+profile-key = SSH key
+profile-accounts = Accounts
+profile-accounts-tip = Accounts used for HTTPS remotes.
 # The list is empty.
-account-none = None. Git signs in as it is set up to.
+account-none = Use Git’s default credentials.
 # @arg name: []u8
 # @arg host: []u8
 account-on = { $name } on { $host }
 # Beside an account of the profile's that isn't signed in any more.
 account-out = Signed out
-account-remove = Remove from this profile
+account-remove = Remove from profile
 account-add = Add account…
 account-other = Other server…
 account-new = Add account
 account-user = Username
 account-bad-user = A username has no spaces, slashes or colons.
-account-password = Git asks for the password or token when it is first needed, and your credential helper keeps it.
+account-password = Git will ask for a password or token when needed.
 # There is one account a server.
 # @arg name: []u8
 # @arg host: []u8
 account-replaces = This replaces { $name } on { $host }.
+# Another is the profile's now.
+# @arg name: []u8
+# @arg host: []u8
+# @arg old: []u8
+account-replaced = Now { $name } on { $host }, in place of { $old }.
 account-sign-in = Sign in to GitHub…
+# Beside what says that it is missing.
+account-get-it = Get it…
 account-get = Get Git Credential Manager…
-account-no-manager = Git Credential Manager, which signs in and keeps the passwords, isn’t installed. Git for Windows brings it.
-account-old-manager = This Git Credential Manager is too old to list accounts. A newer Git for Windows brings a newer one.
-account-waiting = Waiting for your browser. Sign in to GitHub there.
+account-no-manager = GitHub sign-in requires Git Credential Manager.
+account-old-manager = Update Git Credential Manager to use GitHub accounts.
+account-waiting = Finish signing in to GitHub in your browser.
 account-leaving = Signing out…
 # @arg name: []u8
-account-signed-in = Signed in as { $name }. This profile uses it now.
-# Where there is no profile yet.
-# @arg name: []u8
-account-signed-in-only = Signed in as { $name }.
-account-again = Signed in. It is an account that was in the list already.
-account-signed-out = Signed out.
-account-stopped = The sign-in was cancelled.
+account-signed-in = Signed in as { $name }.
+account-again = That account was signed in already. Choose it from the list.
+account-stopped = Sign-in cancelled.
 account-refused = The sign-in was refused in the browser.
-account-late = Nothing came from the browser in ten minutes, so the sign-in was given up.
+account-late = GitHub sign-in timed out.
 account-sign-out = Sign out
+account-sign-out-here = Sign out on this computer
 # @arg name: []u8
-account-sign-out-body = Sign out of “{ $name }”?
-account-sign-out-note = Other programs that use Git Credential Manager, such as Git in a terminal, lose it too.
-profile-repos = Used automatically for
-profile-host = Host
-profile-owner = Owner (optional)
-# Of the owners a profile is for, one that its account is.
-profile-from-account = from your account
+# @arg host: []u8
+account-sign-out-body = Sign out of { $name } on { $host }?
+account-sign-out-note = Other applications using Git Credential Manager will lose access too.
+profile-repos = Use automatically for
+profile-host = Server
+profile-owner = Owner
+profile-whole = All repositories on this server
 # In the place of an owner.
-profile-every-repo = Every repo
-profile-remove-owner = Remove from this profile
+profile-every-repo = All repositories
 profile-add-owner = Add owner…
 profile-new-owner = Add owner
-profile-owner-blank = A user or an organization. Leave it blank for every repo on the host.
-profile-has-owner = The profile is used for these already.
-profile-for-none = None. Add an owner, or pick this profile in the status bar.
-profile-no-name = Give the profile a name.
-profile-no-host = An owner needs a host too, such as github.com.
-profile-bad-host = The host is a server’s name alone, such as github.com.
-profile-bad-owner = The owner is one name alone, such as your-org.
-profile-unsaved = Not saved yet.
+profile-has-owner = Already included in this profile.
+profile-for-own = Each account’s own repositories.
+# With rows of owners under it.
+profile-for-both = Each account’s own repositories, plus the following.
+profile-for-none = Add an owner, or choose this profile in the status bar.
+# @arg name: []u8
+profile-no-name = A profile needs a name. Kept “{ $name }”.
+profile-bad-host = Enter a server name without a protocol or path.
+profile-bad-owner = Enter a username or organization name.
 profile-saved = Saved.
-profile-none = Add a profile with + to choose who you commit and sign in as.
+profile-none = Create a profile to choose how you commit and connect to repositories.
+# In the place of a profile, where a remote refused and none was used.
+# @arg host: []u8
+help-refused = Access to { $host } was refused.
+help-choose = Choose account…
+help-repo = Choose an account. A profile named after it will be created and pinned to this repository.
+help-repo-pick = Or select an existing profile on the left to use it for this repository.
+help-clone = Choose an account. A profile named after it will be created and used for this clone.
+help-clone-pick = Or select an existing profile on the left to use it for this clone.
+# @arg name: []u8
+help-repo-done = Profile “{ $name }” pinned to this repository.
+# @arg name: []u8
+help-clone-done = Profile “{ $name }” selected for this clone.
 
 ## A repo's icon.
 icon-title = Customize Icon

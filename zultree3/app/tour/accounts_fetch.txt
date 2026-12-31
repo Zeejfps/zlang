@@ -4,58 +4,43 @@ frames 5
 shot {shot}-fetch.png
 click "help"
 frames 5
-# There is no profile yet, and the accounts are seen all the same.
+# There is no profile yet: the first account makes one, for this repo.
+shot {shot}-help.png
 click "profiles/add account"
 frames 3
 expect "account menu/sign in" enabled
-expect "account menu/other server" disabled
-key escape
-frames 2
-click "add profile"
-frames 3
-key a ctrl
-type "Acme"
-click "profiles/add owner"
-frames 3
-type "acme"
-key enter
-frames 3
-text "profiles/#0/owner" "github.com acme"
-click "profiles/add account"
-frames 3
 click "account menu/sign in"
 frames 5
-text "profiles/account note" "Signed in as ann-acme. This profile uses it now."
+text "profiles/status" "Profile “ann-acme” pinned to this repository."
 text "profiles/#0/account" "github.com ann-acme"
+text "profiles/profile repos" "Each account’s own repositories."
 shot {shot}-in.png
-# What else was typed waits for Save.
-expect "profiles/go" enabled
-click "profiles/go"
-frames 2
-expect "profiles/go" disabled
-# One that is signed in already takes its place, at once.
+click "profiles/profile name"
+key a ctrl
+type "Acme"
+key enter
+frames 3
+text "profiles/status" "Saved."
+# One that is signed in already takes its place.
 click "profiles/add account"
 frames 3
 click "account menu/#0/known"
 frames 3
 text "profiles/#0/account" "github.com ann"
-expect "profiles/go" disabled
-# The row's menu.
-move 700 386
-frames 2
-down 1
-frames 1
-up 1
+text "profiles/status" "Now ann on github.com, in place of ann-acme."
+click "profiles/add account"
 frames 3
-shot {shot}-row-menu.png
-click "account menu 0/sign out"
+click "account menu/sign out"
+frames 4
+shot {shot}-sign-out.png
+click "#0/leave"
 frames 3
 expect "sign out account/cancel" focused
 shot {shot}-leave.png
 click "sign out account/go"
 frames 5
-text "profiles/account note" "Signed out."
-# It isn't there any more, which the profile's row says.
+# It isn't there any more, which the profile's row says and nothing else.
+text "profiles/status" ""
 expect "profiles/#0/sign in again" enabled
 shot {shot}-out.png
 # One on another server is a name that is typed.
@@ -67,7 +52,7 @@ expect "new account/account server" focused
 type "https://codeberg.org"
 frames 2
 expect "new account/go" disabled
-text "new account/status" "The host is a server’s name alone, such as github.com."
+text "new account/status" "Enter a server name without a protocol or path."
 key a ctrl
 type "codeberg.org"
 click "new account/account user"
@@ -85,14 +70,17 @@ text "profiles/#0/account" "github.com ann-acme"
 shot {shot}-two.png
 click "profiles/#1/remove account"
 frames 3
-expect "profiles/go" disabled
-click "profiles/cancel"
+text "profiles/status" "Saved."
+# What is typed is kept as it closes.
+click "profiles/profile author"
+type "Ann Acme"
+key escape
 frames 4
 text "status identity" Acme
 click "repo.fetch"
 frames 5
 expect "help"
-# From a clone and back: what was typed is there still.
+# From a clone that no profile matches and back: what was typed is there still, and the profile is picked.
 click "menu file"
 frames 2
 click "file.clone"
@@ -109,11 +97,21 @@ expect "#2/failed"
 shot {shot}-clone.png
 click "clone/to accounts"
 frames 5
+shot {shot}-clone-help.png
+click "profile list/#0"
+frames 4
+text "profiles/status" "Profile “Acme” selected for this clone."
+text "profiles/profile author" "Ann Acme"
 text "profiles/#0/account" "github.com ann-acme"
 key escape
 frames 4
 text "clone/clone url" "https://github.com/acme/other.git"
 text "clone/clone parent" "{root}/plain"
 text "clone/status" ""
+value "clone/identity" 1
+# As the profile now.
+click "clone/go"
+frames 6
+expect "clone/to accounts" enabled
 key escape
 frames 3

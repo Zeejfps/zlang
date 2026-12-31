@@ -32,8 +32,8 @@ namespace zultree3 {
 
     // `go` empty: there is only Close. `also` is a second button, left of the others. `away`: Cancel by
     // another name. `room`: the longest the main button may say, which it is as wide as. `entered`: Enter was pressed in a field. `fresh`: the dialog has just opened, and has no
-    // field to take the focus.
-    struct Foot { go: []u8 = "", can_go: bool = true, danger: bool = false, status: Status = Status::nothing, also: []u8 = "", plain: bool = false, away: []u8 = "", room: []u8 = "", entered: bool = false, fresh: bool = false }
+    // field to take the focus. `slim`: the status is one line beside the buttons, and Enter is the fields' own.
+    struct Foot { go: []u8 = "", can_go: bool = true, danger: bool = false, status: Status = Status::nothing, also: []u8 = "", plain: bool = false, away: []u8 = "", room: []u8 = "", entered: bool = false, fresh: bool = false, slim: bool = false }
 
     // `close`: Cancel, Close, the cross or Escape; `stop`: the same while it is busy. `details`: git's
     // whole words are asked for. `sign_in`: the way to an account.
@@ -65,10 +65,11 @@ namespace zultree3 {
         let lang = ui.lang
         ui::end{ &ui, scope = frame.body }
         let mut pressed = Pressed::none
-        if not foot.plain { pressed = show_status{ &ui, status = foot.status } }
+        if not foot.plain and not foot.slim { pressed = show_status{ &ui, status = foot.status, slim = false } }
         let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. } }
+        if foot.slim { pressed = show_status{ &ui, status = foot.status, slim = true } }
         if foot.also.len > 0 { if ui::add_button{ &ui, label = foot.also, opts = ui::Opts{ id = "also", enabled = not frame.busy, box = get_button_box{ &ui, label = foot.also }, .. } } { pressed = Pressed::also } }
-        ui::add_spacer{ &ui }
+        if not foot.slim { ui::add_spacer{ &ui } }
         let away = if foot.away.len > 0 { foot.away } else if foot.go.len > 0 { tr::button_cancel{ lang } } else { tr::button_close{ lang } }
         if foot.fresh {
             let id = ui::make_id{ ui, name = if foot.danger or foot.go.len == 0 or not foot.can_go { "cancel" } else { "go" } }
@@ -76,7 +77,7 @@ namespace zultree3 {
             // Which one Enter is.
             ui::set_focus_visible{ &ui, visible = true }
         }
-        let away_pressed = ui::add_button{ &ui, label = away, opts = ui::Opts{ id = "cancel", box = get_button_box{ &ui, label = away }, shortcut = if foot.go.len == 0 or foot.danger { ui::Shortcut{ key = ui::Key::enter, mods = 0 } } else { ui::Shortcut{ .. } }, .. } }
+        let away_pressed = ui::add_button{ &ui, label = away, opts = ui::Opts{ id = "cancel", box = get_button_box{ &ui, label = away }, shortcut = if (foot.go.len == 0 and not foot.slim) or foot.danger { ui::Shortcut{ key = ui::Key::enter, mods = 0 } } else { ui::Shortcut{ .. } }, .. } }
         if foot.go.len > 0 {
             let enabled = foot.can_go and not frame.busy
             let box = get_button_box{ &ui, label = if foot.room.len > 0 { foot.room } else { foot.go } }
@@ -110,8 +111,8 @@ namespace zultree3 {
         return enabled and (it.clicked or (it.focused and ui::take_activation{ &ui, it }))
     }
 
-    // Two lines of a fixed height, whatever they say. Whether git's whole words, or an account, were asked for.
-    fn show_status { mut ui: ui::Ui, status: Status } -> Pressed {
+    // Two lines of a fixed height, or a `slim` one, whatever they say. Whether git's whole words, or an account, were asked for.
+    fn show_status { mut ui: ui::Ui, status: Status, slim: bool } -> Pressed {
         let t = ui.theme
         let mut text: []u8 = ""
         let mut words: []u8 = ""
@@ -158,14 +159,15 @@ namespace zultree3 {
                 ink = t.danger
             }
         }
+        if slim { fill = ui::Color{ a = 0, .. } }
         let id = ui::make_id{ ui, name = "status" }
-        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = get_status_height{ theme = t } }, padding = ui::Insets{ left = if fill.a == 0 { 0.0 } else { 10.0 }, right = 6.0, top = 6.0, bottom = 6.0 }, gap = 8.0, align_y = ui::Align::center, fill, radius = ui::round{ radius = t.radius }, clip = true, .. } }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = if slim { t.control_height } else { get_status_height{ theme = t } } }, padding = ui::Insets{ left = if fill.a == 0 { 0.0 } else { 10.0 }, right = 6.0, top = if slim { 0.0 } else { 6.0 }, bottom = if slim { 0.0 } else { 6.0 } }, gap = 8.0, align_y = ui::Align::center, fill, radius = ui::round{ radius = t.radius }, clip = true, .. } }
         if spins { ui::add_spinner{ &ui, size = t.font_size + 1.0, color = ink } }
         if let i = icon { ui::add_icon{ &ui, icon = i, size = t.font_size + 1.0, color = ink } }
         // Two whole lines of a longer one.
         let line = @as(f32, ui::measure_line{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size } }.height) / ui::get_scale{ ui }
-        let room = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::Size{ kind = ui::SizeKind::fit, max = 2.0 * line, .. }, clip = true, .. } }
-        ui::add_text{ &ui, text, style = ui::TextStyle{ color = ink, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        let room = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::Size{ kind = ui::SizeKind::fit, max = (if slim { 1.0 } else { 2.0 }) * line, .. }, clip = true, .. } }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color = ink, wrap = not slim, overflow = if slim { ui::Overflow::ellipsis } else { ui::Overflow::clip }, .. }, box = ui::Box{ width = ui::GROW, .. } }
         ui::end{ &ui, scope = room }
         if let done = part { ui::add_progress{ &ui, value = done, opts = ui::Opts{ id = "progress", box = ui::Box{ width = ui::fix{ size = 120.0 }, .. }, .. } } }
         let mut asked = Pressed::none
@@ -175,7 +177,7 @@ namespace zultree3 {
         ui::describe_text{ &ui, id, role = ui::Role::label, label = "status", value = 0.0, flags = 0, text }
         // Whole where it may be cut.
         let rect = ui::get_rect{ ui, id } ifnull { return asked }
-        if ui::measure_text{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size }, text } > rect.w * 5 / 4 { ui::add_tooltip{ &ui, anchor = id, text } }
+        if ui::measure_text{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size }, text } > (if slim { rect.w - ui::to_pixels{ ui, length = if words.len > 0 { 110.0 } else { 30.0 } } } else { rect.w * 5 / 4 }) { ui::add_tooltip{ &ui, anchor = id, text } }
         return asked
     }
 }
