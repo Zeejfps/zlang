@@ -10,7 +10,10 @@ namespace zultree3_tests {
     fn a_title_names_the_task { mut t: Test } {
         @expect(&t, read_name{ title = "◐ Write probe.txt file" } == "Write probe.txt file")
         @expect(&t, read_name{ title = "Create probe.txt file" } == "Create probe.txt file")
-        for title in ["✳ Claude Code", "Claude Code", "claude", "", "C:\\Users\\a\\.local\\bin\\claude.exe"] { @expect(&t, read_name{ title } == "") }
+        for title in ["✳ Claude Code", "Claude Code", "claude", ""] { @expect(&t, read_name{ title } == "") }
+        // Only Windows' console has a path for a title.
+        let path: []u8 = "C:\\Users\\a\\.local\\bin\\claude.exe"
+        @expect(&t, read_name{ title = path } == (if std::target::OS == std::Os::windows { "" } else { path }))
         for case in [["⠼ Reply hi | work2", "Reply hi"], ["a | b | work2", "a | b"], ["work2", ""], ["⠼ work2", ""], ["", ""]] {
             @expect(&t, zultree3::read_task{ title = case[0], maker = agents::Maker::codex } == case[1])
         }

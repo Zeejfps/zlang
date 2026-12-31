@@ -20,8 +20,8 @@ namespace zultree3_tests {
                 }
             }
         }
-        // Ctrl+Tab, with Shift, and a new terminal's.
-        @expect(&t, kept == 3 and own == 11)
+        // Ctrl+Tab, with Shift, a new terminal's, and a new agent's.
+        @expect(&t, kept == 4 and own == 11)
     }
 
     #test
