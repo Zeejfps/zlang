@@ -211,7 +211,10 @@ namespace ui_sdl {
         release_windows_title{ &sdl, watch }
     }
 
-    // ---- what a program subclasses a window with (ui/desk's resize loop)
+    // ---- what ui/desk's resize loops need: the library to subclass a window with, and macOS's two
+
+    fn find_run_loop_library { mut sdl: Sdl, host: Host } -> ?*mut u8 { return null }
+    fn fit_native_surface { mut sdl: Sdl, host: Host } {}
 
     // comctl32, which SetWindowSubclass, RemoveWindowSubclass and DefSubclassProc are in, opened
     // with the title bar's calls; null where it is missing, and on the other platforms.

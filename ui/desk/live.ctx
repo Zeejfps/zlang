@@ -1,0 +1,58 @@
+// The loop that goes on drawing while the system sizes a window. Dragging an edge, Windows and macOS keep
+// the thread inside the event pump until the button is let go, so `run`'s loop draws nothing for as
+// long. `run_live` has each window drawn from inside the pump, by what its system offers:
+// resize_windows.ctx, resize_macos.ctx. X11 and Wayland have no such loop: `run` is enough there.
+use std::{Fs, Io, Os, arena, target}
+
+namespace ui_desk {
+    // A bound Program cannot be stored in native callback data. A named redraw
+    // function receives only frame and drawn turns. The regular program owns
+    // events, tasks and ticks, including the resize events queued by SDL.
+    type LiveProgram(S) = fn{ mut session: S, mut desk: Desk, mut sdl: ui_sdl::Sdl,
+        mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: Turn } -> Reply
+    struct LiveSession(S) { session: *mut S, program: LiveProgram(S) }
+    type LiveTurn = fn{ data: *mut u8, mut desk: Desk, mut sdl: ui_sdl::Sdl,
+        mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: Turn } -> Reply
+
+    fn deliver_turn(S) { data: *mut u8, mut desk: Desk, mut sdl: ui_sdl::Sdl,
+        mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: Turn } -> Reply {
+        let link = @cast(*mut LiveSession(S), data)
+        return link.program{ session = link.session, &desk, &sdl, &io, &fs, &ui, turn }
+    }
+
+    fn run_live(S) { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs,
+        mut heap: arena::Arena, uis: []mut ui::Ui, opts: Options, mut session: S, redraw: LiveProgram(S), program: Program } -> u32 {
+        let mut link = LiveSession(S){ session = &session, program = redraw }
+        let data = @cast(*mut u8, &link)
+        let is_live = not desk.headless and not desk.scripted and opts.frames < 0
+        if target::OS == Os::windows and is_live {
+            if let setup = make_resize_loop{ &sdl, &desk, uis, data, deliver = deliver_turn(S) } {
+                let mut live = setup
+                defer stop_resize_loop{ &sdl, &live }
+                return run{ &desk, &sdl, &io, &fs, &heap, uis, opts, program = watch_turn{ &live, program, _ } }
+            }
+        }
+        if target::OS == Os::macos and is_live {
+            let mut live = SizeWatch{ desk = &desk, uis, data, deliver = deliver_turn(S), .. }
+            start_size_watch{ &sdl, watch = &live }
+            defer stop_size_watch{ &sdl, watch = &live }
+            return run{ &desk, &sdl, &io, &fs, &heap, uis, opts, program }
+        }
+        return run{ &desk, &sdl, &io, &fs, &heap, uis, opts, program }
+    }
+
+    // The event pump may already have queued clicks or text for the next normal
+    // frame. Leave the pending buffers and shortcuts for it, advancing only time.
+    fn redraw_size { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, slot: usize, program: Program } -> bool {
+        let saved = ui.input
+        let mut idle: ui::input::Frame
+        ui.input.pending = idle
+        ui.input.shortcut_count = 0
+        ui.input.lost = 0
+        let ok = render_window{ &desk, &sdl, &io, &fs, &ui, slot, program, resizing = true }
+        let time = ui.input.time
+        ui.input = saved
+        ui.input.time = time
+        return ok
+    }
+}

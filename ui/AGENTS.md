@@ -765,7 +765,8 @@ ui/
                                    answer_kept_folder, and a scripted desk keeps its asks), notify.ctx (12.17: notify, Notified,
                                    decide_notice, is_app_focused, take_back_notice, a click's main window brought forward;
                                    Options.notices names the program; Options.hold keeps the main window off the screen
-                                   until its first frames are drawn, reveal_when_ready), dock.ctx
+                                   until its first frames are drawn, reveal_when_ready), live.ctx (run_live: run, and
+                                   windows drawn while the system sizes them, by resize_windows.ctx and resize_macos.ctx), dock.ctx
                                    (12.6: Docks, open_docks, follow_docks, take_docks_event, find_window_root,
                                    is_docks_preview, write_dock_shots: floating dock windows matched to the layout's roots, the
                                    drags between windows and the title bar's, the outline preview)

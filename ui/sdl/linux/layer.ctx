@@ -193,7 +193,10 @@ namespace ui_sdl {
     fn set_title_region { host: Host, ui: ui::Ui, title: ui::TitleBar } {}
     fn extend_title_bar { mut sdl: Sdl, mut host: Host, color: ui::Color } -> bool { return false }
 
-    // ---- what a program subclasses a window with (ui/desk's resize loop): Windows' alone
+    // ---- what ui/desk's resize loops need: Windows' library to subclass a window with, macOS's run loop
+    // and the GL surface made as large as its window is
 
+    fn find_run_loop_library { mut sdl: Sdl, host: Host } -> ?*mut u8 { return null }
+    fn fit_native_surface { mut sdl: Sdl, host: Host } {}
     fn find_subclass_library { mut sdl: Sdl, host: Host } -> ?*mut u8 { return null }
 }

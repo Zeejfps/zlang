@@ -1,0 +1,53 @@
+use std::{Fs, Io, Mem, Test, arena}
+
+type RunMode = extern fn{ mut sdl: ui_sdl::Sdl, mode: *mut u8, seconds: f64, once: u8 } -> i32
+
+fn count_resize { mut session: Seen, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs,
+                  mut ui: ui::Ui, turn: ui_desk::Turn } -> ui_desk::Reply {
+    return count_turn{ seen = &session, &desk, &sdl, &io, &fs, &ui, turn }
+}
+
+// The run loop in the mode AppKit has it in while an edge is dragged, with the pump on the stack as
+// far as the desk knows, and a hidden window's size changed.
+#test
+fn draws_while_an_edge_is_dragged { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_desk{ &t, &sdl, &heap } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    let mut uis: [1]ui::Ui = [try ui::make(arena::Arena){ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }]
+    let mut seen = Seen{ woken = 0, frames = 0, ticks = 0 }
+    let mut session = Seen{ woken = 0, frames = 0, ticks = 0 }
+    let mut link = ui_desk::LiveSession(Seen){ session = &session, program = count_resize }
+    let mut watch = ui_desk::SizeWatch{ desk = &desk, uis = uis[..], data = @cast(*mut u8, &link), deliver = ui_desk::deliver_turn(Seen), .. }
+    ui_desk::start_size_watch{ &sdl, &watch }
+    defer ui_desk::stop_size_watch{ &sdl, &watch }
+    @require(&t, watch.observer != null)
+    let cf = ui_sdl::find_run_loop_library{ &sdl, host = desk.host } ifnull { return ui_sdl::no_window }
+    let run = @cast(RunMode, ui_sdl::SDL_LoadFunction{ &sdl, handle = cf, name = "CFRunLoopRunInMode" } ifnull { return ui_sdl::no_window })
+    let kit = ui_sdl::SDL_LoadObject{ &sdl, file = "/System/Library/Frameworks/AppKit.framework/AppKit" } ifnull { return ui_sdl::no_window }
+    defer ui_sdl::SDL_UnloadObject{ &sdl, handle = kit }
+    let symbol = ui_sdl::SDL_LoadFunction{ &sdl, handle = kit, name = "NSEventTrackingRunLoopMode" } ifnull { return ui_sdl::no_window }
+    let mode = @cast(*mut ?*mut u8, symbol).* ifnull { return ui_sdl::no_window }
+    let window = ui_sdl::MAIN_WINDOW
+    // Read the drawable's real dimensions, keeping the test window hidden.
+    desk.headless = false
+    @require(&t, ui_desk::draw_window{ &desk, &sdl, &io, &fs, ui = &uis[0], slot = 0, program = count_turn{ &seen, _ } })
+    _ = ui_test::tap_key{ ui = &uis[0], key = ui::Key::enter, mods = 0 }
+    for width at i in [430, 610] {
+        ui_sdl::set_window_size{ &sdl, host = desk.host, window, width, height = 300, pointer_scale = 1.0 }
+        desk.polling = true
+        _ = run{ &sdl, mode, seconds = 0.05, once = 0 }
+        let size = ui_sdl::get_sizes{ &sdl, host = desk.host, window, zoom = 1.0 }
+        @expect(&t, desk.polling)
+        // One frame a size, however often the loop turns.
+        @expect(&t, session.frames == @as(u32, i) + 1)
+        @expect(&t, uis[0].draw.width == size.width and uis[0].draw.height == size.height)
+        // What was typed waits for the program's own next frame.
+        @expect(&t, uis[0].input.pending.keys == 1)
+    }
+    // Outside the pump nothing is drawn.
+    desk.polling = false
+    ui_sdl::set_window_size{ &sdl, host = desk.host, window, width = 500, height = 300, pointer_scale = 1.0 }
+    _ = run{ &sdl, mode, seconds = 0.05, once = 0 }
+    @expect(&t, session.frames == 2 and seen.frames == 1 and session.ticks == 0 and ui_desk::is_clean{ desk })
+}
