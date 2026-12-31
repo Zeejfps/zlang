@@ -698,6 +698,27 @@ fn has_no_group_menu_where_it_is_off { mut t: Test, mut mem: Mem } -> ! {
     @expect(&t, split and get_group{ s, tab = 3 } != 1 and d.unclean == 0)
 }
 
+// With DockOpts.own_menu the ⋮ opens the program's menu, of its group, and none of the stock items.
+#test
+fn has_the_programs_own_group_menu { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    s.group_menu = false
+    s.own_menu = true
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    for g in [1, 0] {
+        let opened = ui_test::click{ &d, &ui, path = if g == 1 { "g1/.more" } else { "g0/.more" }, show }
+        ui_test::step_frames{ &d, &ui, show, count = 2 }
+        let stock = ui_test::find_center{ ui, path = "Split down" }
+        let picked = ui_test::click{ &d, &ui, path = "Mine", show }
+        @expect(&t, opened and stock == null and picked and s.picked == g)
+    }
+    @expect(&t, s.changes == 0 and d.unclean == 0)
+}
+
 // ---- keys
 
 #test
