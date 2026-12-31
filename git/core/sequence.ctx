@@ -53,15 +53,16 @@ namespace git {
         if try read_note{ &fs, git_dir, name = "rebase-merge/message-squash", into = &note } and note.len > 0 and list::items{ list = note }[0] == '#' { sign = "core.commentChar=#" }
         try add_args{ &args, more = [KEEP_LINES[0], sign, verb, how] }
         // An operation begun elsewhere has its list of conflicts after another sign, `#` as a rule, and
-        // that would stay in the message.
-        if try read_note{ &fs, git_dir, name = "MERGE_MSG", into = &note } {
+        // that would stay in the message. A rebase has the message twice, and which one is taken is the git's.
+        for name in ["MERGE_MSG", "rebase-merge/message"] {
+            if not try read_note{ &fs, git_dir, name, into = &note } { continue }
             let kept = trim_conflicts{ message = list::items{ list = note } }.len
             if kept < trim_end{ text = list::items{ list = note } }.len and list::items{ list = note }[kept..].len > 0 {
                 note.len = kept
                 _ = try add_text{ text = &note, bytes = "\n" }
                 let mut path = make_text{ heap }
                 defer list::free{ list = &path }
-                try make_note_path{ git_dir, name = "MERGE_MSG", into = &path }
+                try make_note_path{ git_dir, name, into = &path }
                 _ = try fs::write_all{ &fs, path = list::items{ list = path }, bytes = list::items{ list = note } }
             }
         }
