@@ -79,7 +79,7 @@ namespace zultree3 {
         let mut again: ?usize = null
         let col = begin_table{ &ui, name = "accounts heading", title = tr::profile_accounts{ lang }, tip = tr::profile_accounts_tip{ lang } }
         let head = begin_columns{ &ui, first = tr::account_user{ lang }, second = tr::profile_host{ lang } }
-        let wish = add_account_button{ &ui, &app, profile, look, label = tr::account_add{ lang } }
+        let wish = add_account_button{ &ui, &app, profile, look, label = "" }
         end_columns{ &ui, head }
         if accounts.len == 0 { add_section_note{ &ui, text = tr::account_none{ lang } } }
         for a at i in accounts {
@@ -182,8 +182,8 @@ namespace zultree3 {
     // What was picked in the menu. `at`: which of the signed-in ones.
     union AccountWish { none, take{ at: usize }, sign_in, leave{ at: usize } }
 
-    // One button, as wide whatever it is: the menu of this computer's accounts, or what stops a sign-in. Without a
-    // profile it has only what one is made with.
+    // The menu of this computer's accounts, or what stops a sign-in: a button as wide whichever it is, or, without a
+    // `label`, a plus. Without a profile the menu has only what one is made with.
     fn add_account_button { mut ui: ui::Ui, mut app: App, profile: u64, look: AccountLook, label: []u8 } -> AccountWish {
         let lang = ui.lang
         let width = @max(get_button_width{ &ui, label }, get_button_width{ &ui, label = tr::button_cancel{ lang } })
@@ -194,7 +194,7 @@ namespace zultree3 {
             return wish
         }
         let anchor = ui::make_id{ ui, name = "add account" }
-        let pressed = ui::add_button{ &ui, label, opts = ui::Opts{ id = "add account", box, .. } }
+        let pressed = if label.len == 0 { add_flat_button{ &ui, name = "add account", icon = ui::lucide::plus, tip = tr::account_add{ lang }, enabled = true } } else { ui::add_button{ &ui, label, opts = ui::Opts{ id = "add account", box, .. } } }
         let menu = ui::begin_button_menu{ &ui, id = ACCOUNT_MENU, anchor, open = pressed, opts = ui::Opts{ .. } }
         if menu.open {
             let names: []git::Span = if let k = look.known { list::items{ list = k.names } } else { [] }

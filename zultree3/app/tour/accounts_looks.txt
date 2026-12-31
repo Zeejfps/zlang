@@ -27,15 +27,15 @@ frames 2
 shot {shot}-other.png
 click "new account/go"
 frames 4
-text "profiles/profile repos" "Each account’s own repositories."
+text "profiles/#0/owner" "github.com ann-acme"
+text "profiles/#1/owner" "codeberg.org ann"
 shot {shot}-one.png
 click "profiles/add owner"
 frames 3
 type "harbor-co"
 key enter
 frames 3
-text "profiles/#0/owner" "github.com harbor-co"
-text "profiles/profile repos" "Each account’s own repositories, plus the following."
+text "profiles/#2/owner" "github.com harbor-co"
 shot {shot}.png
 click "profiles/add account"
 frames 3

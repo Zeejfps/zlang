@@ -570,9 +570,10 @@ profile-every-repo = All repositories
 profile-add-owner = Add owner…
 profile-new-owner = Add owner
 profile-has-owner = Already included in this profile.
-profile-for-own = Each account’s own repositories.
-# With rows of owners under it.
-profile-for-both = Each account’s own repositories, plus the following.
+# Of an owner that is one of the profile's accounts, and has a lock in the place of a cross.
+# @arg name: []u8
+# @arg host: []u8
+profile-tied = Comes with the account { $name } on { $host }. Remove the account to remove it.
 profile-for-none = Add an owner, or choose this profile in the status bar.
 # @arg name: []u8
 profile-no-name = A profile needs a name. Kept “{ $name }”.

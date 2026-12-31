@@ -1,5 +1,5 @@
-// The repos a profile is used for by itself, in Manage profiles: its accounts' own, which a line says and no row
-// repeats, and those of the owners that are added, or of a whole server. store::match_profile goes by them.
+// The repos a profile is used for by itself, in Manage profiles: its accounts' own, which stay as long as the
+// account does, and those of the owners that are added, or of a whole server. store::match_profile goes by them.
 //
 //   show_repos_field     the list, and the button that adds to it
 //   show_add_owner       the dialog for one more, over the profiles
@@ -14,9 +14,10 @@ namespace zultree3 {
         let accounts: []store::Account = if let own = p { own.accounts } else { [] }
         let matches: []store::Match = if let own = p { own.matches } else { [] }
         let mut gone: ?usize = null
+        let mut held: ?usize = null
         let col = begin_table{ &ui, name = "owners heading", title = tr::profile_repos{ lang }, tip = "" }
         let head = begin_columns{ &ui, first = tr::profile_owner{ lang }, second = tr::profile_host{ lang } }
-        if ui::add_button{ &ui, label = tr::profile_add_owner{ lang }, opts = ui::Opts{ id = "add owner", enabled, box = ui::Box{ height = ui::fix{ size = t.control_height - 4.0 }, .. }, .. } } {
+        if add_flat_button{ &ui, name = "add owner", icon = ui::lucide::plus, tip = tr::profile_add_owner{ lang }, enabled } {
             // Where the profile has an account, or where most repos are.
             set_text{ into = &app.dialog.form.server, text = if accounts.len > 0 { accounts[0].host } else { git::GITHUB } }
             list::clear{ list = &app.dialog.form.account }
@@ -25,29 +26,35 @@ namespace zultree3 {
             app.asking_fresh = true
         }
         end_columns{ &ui, head }
-        let text: []u8 = if accounts.len > 0 { if matches.len > 0 { tr::profile_for_both{ lang } } else { tr::profile_for_own{ lang } } } else if matches.len == 0 { tr::profile_for_none{ lang } } else { "" }
-        let note = ui::make_id{ ui, name = "profile repos" }
-        let el = ui::begin_element{ &ui, id = note, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, .. } }
-        if text.len > 0 { add_section_note{ &ui, text } }
-        ui::end{ &ui, scope = el }
-        ui::describe_text{ &ui, id = note, role = ui::Role::label, label = "profile repos", value = 0.0, flags = 0, text }
-        for m at i in matches {
+        if accounts.len + matches.len == 0 { add_section_note{ &ui, text = tr::profile_for_none{ lang } } }
+        for i in 0..accounts.len + matches.len {
+            let tied = i < accounts.len
+            let m = if tied { store::Match{ host = accounts[i].host, owner = accounts[i].name } } else { matches[i - accounts.len] }
             let key = ui::push_key{ &ui, key = @as(u64, i) }
             let id = ui::make_id{ ui, name = "owner" }
             let row = begin_account_row{ &ui, id }
             add_account_text{ &ui, text = if m.owner.len > 0 { m.owner } else { tr::profile_every_repo{ lang } }, color = t.text, width = ui::fix{ size = NAME_WIDTH } }
             add_account_text{ &ui, text = m.host, color = t.text_muted, width = ui::GROW }
-            if add_flat_button{ &ui, name = "remove owner", icon = ui::lucide::x, tip = tr::account_remove{ lang }, enabled } { gone = i }
+            if tied {
+                // Why it can't be removed is said over it, and where it is pressed.
+                if add_flat_button{ &ui, name = "tied owner", icon = ui::lucide::lock, tip = write_tied{ &ui, account = accounts[i] }, enabled } { held = i }
+            } else if add_flat_button{ &ui, name = "remove owner", icon = ui::lucide::x, tip = tr::account_remove{ lang }, enabled } { gone = i - accounts.len }
             ui::end{ &ui, scope = row }
             describe_pair{ &ui, id, label = "owner", name = if m.owner.len > 0 { m.owner } else { "*" }, host = m.host }
             ui::end{ &ui, scope = key }
         }
         end_table{ &ui, table = col }
+        if let i = held { set_note{ &app, step = NOTE_PLAIN, text = write_tied{ &ui, account = accounts[i] }, words = "" } }
         // After the last row, as it takes the profile's texts away.
         if let at = gone {
             if at + 1 == matches.len { focus_on{ &ui, name = "add owner" } }
             note_repos{ &app, done = store::drop_match{ store = &app.store, profile, at } }
         }
+    }
+
+    fn write_tied { mut ui: ui::Ui, account: store::Account } -> []u8 {
+        ui::write_fmt{ &ui, text = tr::profile_tied{ lang = ui.lang, name = account.name, host = account.host, _ } }
+        return ui::take_text{ &ui }
     }
 
     fn note_repos { mut app: App, done: ! } {

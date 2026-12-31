@@ -121,7 +121,7 @@ namespace zultree3 {
     fn show_profiles { mut ui: ui::Ui, mut app: App, profile: u64 } {
         let lang = ui.lang
         let t = ui.theme
-        let frame = begin_still_frame{ &ui, name = "profiles", title = tr::profiles_title{ lang }, size = FrameSize{ width = 760.0, height = 520.0 }, busy = is_busy{ app } }
+        let frame = begin_still_frame{ &ui, name = "profiles", title = tr::profiles_title{ lang }, size = FrameSize{ width = 760.0, height = 540.0 }, busy = is_busy{ app } }
         let both = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 16.0, .. } }
         // While it signs in, all but that waits.
         let still = not is_busy{ app }

@@ -13,7 +13,13 @@ click "account menu/sign in"
 frames 5
 text "profiles/status" "Profile “ann-acme” pinned to this repository."
 text "profiles/#0/account" "github.com ann-acme"
-text "profiles/profile repos" "Each account’s own repositories."
+# Its own repos are the profile's as long as it is, and a lock says so.
+text "profiles/#0/owner" "github.com ann-acme"
+click "profiles/#0/tied owner"
+frames 3
+text "profiles/#0/owner" "github.com ann-acme"
+text "profiles/status" "Comes with the account ann-acme on github.com. Remove the account to remove it."
+shot {shot}-tied.png
 shot {shot}-in.png
 click "profiles/profile name"
 key a ctrl
