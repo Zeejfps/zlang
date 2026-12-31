@@ -38,6 +38,7 @@ bash kotor/tools/ctxc test git
 bash kotor/tools/ctxc test trash
 bash kotor/tools/ctxc test zultree3/store
 bash kotor/tools/ctxc test zultree3/work
+bash kotor/tools/ctxc test --check-memory zultree3/work quits_in_the_middle
 bash kotor/tools/ctxc test diffview
 bash kotor/tools/ctxc test term/vt
 bash kotor/tools/ctxc test term/session

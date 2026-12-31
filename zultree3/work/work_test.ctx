@@ -661,6 +661,8 @@ namespace work_tests {
 
     // Quit while it reads, acts and clones, at one point after another; and all memory is given back.
     // The system keeps some for each thread it adds, so a leak is what every pass over the points keeps.
+    // On macOS every watch of a folder leaves some in the system's own caches, until its threads have been
+    // idle for seconds: there only `--check-memory`, which counts the program's blocks alone, can tell.
     #test
     fn quits_in_the_middle { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
@@ -709,7 +711,7 @@ namespace work_tests {
                 break
             }
         }
-        @expect(&t, not kept)
+        if std::target::OS != std::Os::macos or std::checked::ON { @expect(&t, not kept) }
     }
 
     fn has_ahead { repo: u64, behind: u32, work: *work::Work } -> bool {
