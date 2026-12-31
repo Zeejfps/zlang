@@ -9,7 +9,7 @@ use std::{ascii, list}
 
 namespace zultree3 {
     // `more` is said beside the name, muted; empty where it would add nothing.
-    struct CheckoutName { name: []u8, more: []u8 = "" }
+    struct CheckoutName { name: []u8, more: []u8 = "", bold: bool = false }
 
     // By its branch, and beside it its folder where that says something else. One the user gave a name has that, and beside it its
     // branch. A submodule goes by its folder. `repo`: its number in the list, 0 for one that wasn't opened.
@@ -25,8 +25,8 @@ namespace zultree3 {
         if head.len == 0 { return CheckoutName{ name = given, .. } }
         // The name of a repo itself is its heading's.
         if let r = own { if r.under == 0 { return CheckoutName{ name = head, .. } } }
-        if given != folder { return CheckoutName{ name = given, more = head } }
-        return CheckoutName{ name = head, more = if is_named_after{ folder, branch = head } { "" } else { folder } }
+        if given != folder { return CheckoutName{ name = given, more = head, .. } }
+        return CheckoutName{ name = head, more = if is_named_after{ folder, branch = head } { "" } else { folder }, .. }
     }
 
     // Whether the folder's name is the branch's, or ends in it: `harbor-feature-tides` for `feature/tides`.
@@ -45,14 +45,11 @@ namespace zultree3 {
         return null
     }
 
-    // The main one, which the others are of and which can't be removed as they can, has a house.
+    // A branch's, for the repo's own folder as for its worktrees: that is what each goes by.
     fn get_checkout_icon { app: App, repo: u64, path: []u8 } -> ui::Icon {
         if let x = find_inside_at{ app, path } { return if x.submodule { ui::lucide::package } else { ui::lucide::git_branch } }
         let r = store::find_repo{ store = app.store, repo } ifnull { return ui::lucide::folder }
-        if r.under != 0 { return ui::lucide::folder }
-        let trees = see_data(git::Worktrees){ seen = work::get_worktrees{ work = app.work, repo } } ifnull { return ui::lucide::git_branch }
-        for w in list::items{ list = trees.all } { if w.main and git::is_same_path{ a = git::view{ text = trees.text, span = w.path }, b = path, windows = app.windows } { return ui::lucide::house } }
-        return ui::lucide::git_branch
+        return if r.under != 0 { ui::lucide::folder } else { ui::lucide::git_branch }
     }
 
     // Which of the folders in a repo its row stands for: none while they have rows of their own.
@@ -83,7 +80,8 @@ namespace zultree3 {
     // The name and what is beside it, over the room there is in a row.
     fn add_checkout_name { mut ui: ui::Ui, own: CheckoutName, ink: ui::Color, muted: ui::Color, size: f32 } {
         let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::center, .. } }
-        ui::add_text{ &ui, text = own.name, style = ui::TextStyle{ size, color = ink, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        let font = if own.bold { ui::get_style_font{ theme = ui.theme, style = ui::FontStyle::bold } } else { ui.theme.font }
+        ui::add_text{ &ui, text = own.name, style = ui::TextStyle{ font, size, color = ink, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
         if own.more.len > 0 { ui::add_text{ &ui, text = own.more, style = ui::TextStyle{ size = get_small{ theme = ui.theme }, color = muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } } }
         ui::end{ &ui, scope = slot }
     }

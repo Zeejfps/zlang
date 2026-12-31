@@ -6,8 +6,9 @@
 //   find_landing    what letting go of a dragged repo or group over a row would do, and where the
 //                   mark of it is; null where it would change nothing
 //   do_move         does it
+//   find_last_checkout, note_checkout     the checkout a repo's heading goes to
 
-use std::{ascii, heap, list}
+use std::{ascii, heap, list, utf8}
 
 namespace zultree3 {
     // How a worktree or a submodule is. `missing`: its folder is gone. `moved`: a submodule at another
@@ -58,6 +59,36 @@ namespace zultree3 {
     const CHECKOUTS_FOLDED: []u8 = "checkouts folded"
 
     fn are_checkouts_folded { store: store::Store, repo: u64 } -> bool { return store::get_note{ store, repo, key = CHECKOUTS_FOLDED } != null }
+
+    // The key that the checkout a repo was left in is under, by its number. Without it that is the repo's own folder.
+    const LAST_CHECKOUT: []u8 = "last checkout"
+
+    // The checkout that `repo` is, or that it is a submodule in, however deep.
+    fn find_checkout { store: store::Store, insides: []Inside, windows: bool, repo: u64 } -> ?store::Repo {
+        let mut at = store::find_repo{ store, repo } ifnull { return null }
+        for _ in 0..DEEPEST {
+            if at.under == 0 or not is_module{ store, insides, windows, repo = at } { return at }
+            at = store::find_repo{ store, repo = at.under } ifnull { return null }
+        }
+        return null
+    }
+
+    // Which of the checkouts of `repo` is the active one, or was when it was left.
+    fn find_last_checkout { store: store::Store, insides: []Inside, windows: bool, repo: u64 } -> u64 {
+        if let now = find_checkout{ store, insides, windows, repo = store.active } { if now.id == repo or now.under == repo { return now.id } }
+        let kept = store::get_note{ store, repo, key = LAST_CHECKOUT } ifnull { return repo }
+        let id = utf8::parse_u64{ s = utf8::from{ bytes = kept } iferr { return repo } } ifnull { return repo }
+        // It may have been removed since.
+        let last = store::find_repo{ store, repo = id } ifnull { return repo }
+        return if last.under == repo { id } else { repo }
+    }
+
+    // Keeps which checkout is active, for when its repo is gone back to.
+    fn note_checkout { mut store: store::Store, insides: []Inside, windows: bool } -> ! {
+        let now = find_checkout{ store, insides, windows, repo = store.active } ifnull { return }
+        let mut word: [24]u8
+        if now.under == 0 { try store::set_note{ &store, repo = now.id, key = LAST_CHECKOUT, value = "" } } else { try store::set_note{ &store, repo = now.under, key = LAST_CHECKOUT, value = write_number{ word = "", n = now.id, into = word[..] } } }
+    }
 
     // Fills `into`: every group's heading, and the repos in it unless it is folded. `all`: as if nothing was.
     fn make_rows { store: store::Store, insides: []Inside, windows: bool, all: bool, mut into: list::List(Row, heap::Heap) } -> ! {

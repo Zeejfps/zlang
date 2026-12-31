@@ -49,6 +49,39 @@ key left
 frames 2
 shot {shot}-folded.png
 text "repos/#6/name" atlas
+# Folded it says which checkout a click goes to: the one that was last, which stays folded away.
+text "repos/#4/checkout" docs
+click "repos/#3"
+frames 3
+text "status repo" orchard
+text "repos/#4/checkout" docs
+click "repos/#4"
+frames 3
+text "status repo" quarry-docs
+text "repos/#6/name" atlas
+# The same unfolded, and by Enter.
+click "repos/#4/fold"
+frames 3
+click "repos/#3"
+frames 3
+click "repos/#4"
+frames 3
+text "status repo" quarry-docs
+shot {shot}-heading.png
+click "repos/#5"
+frames 3
+text "status repo" quarry
+click "repos/#3"
+frames 3
+key down
+frames 1
+key enter
+frames 3
+text "status repo" quarry
+key left
+frames 3
+text "repos/#4/checkout" main
+shot {shot}-heading-folded.png
 # Renamed in place, and left as it was.
 key f2
 frames 3

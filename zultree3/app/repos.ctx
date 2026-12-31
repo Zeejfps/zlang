@@ -1,7 +1,7 @@
 // The Repos tab: the list of groups and repos (repo_rows.ctx), under its title and Add.
 //
 // A repo with worktrees is a heading, and under it all its checkouts, its own folder the first; one without is a single row.
-// A click on a checkout makes it the active one, on a heading folds it. Keys, while the list has
+// A click on a checkout makes it the active one, on a heading the one of its checkouts that was last. Keys, while the list has
 // them: up and down move the cursor, Enter opens what it is on, left and right fold and unfold,
 // F2 renames in place, Delete asks to remove, the Menu key opens the row's menu. A repo or a group
 // is dragged to its place; Escape puts it back.
@@ -235,11 +235,23 @@ namespace zultree3 {
 
     fn open_row { mut app: App, row: Row } {
         match row {
-            group | heading => { toggle_fold{ &app, row } }
+            group => { toggle_fold{ &app, row } }
+            heading{ id } => {
+                pick_repo{ &app, repo = find_heading_target{ app, repo = id } }
+                // The keys stay on what was clicked: Delete is then of the repo, not of the checkout.
+                app.repos.cursor = make_heading_key{ repo = id }
+            }
             repo{ id } => { pick_repo{ &app, repo = id } }
             inside{ inside } => { if is_usable{ inside } { list_folder{ &app, path = inside.path, under = inside.under } } }
         }
         note_change{ &app }
+    }
+
+    // The checkout a repo's heading goes to: the last one, or the repo's own folder where that one's is gone.
+    fn find_heading_target { app: App, repo: u64 } -> u64 {
+        let last = find_last_checkout{ store = app.store, insides = list::items{ list = app.repos.insides }, windows = app.windows, repo }
+        let facts = get_facts{ app, repo = last } ifnull { return repo }
+        return if facts.place is missing | not_repository { repo } else { last }
     }
 
     // ---- a row
@@ -369,7 +381,7 @@ namespace zultree3 {
         }
         let id = ui::make_id{ ui, name = "name" }
         // One with a single checkout has its branch beside its name.
-        let own = if alone { CheckoutName{ name = facts.repo.name, more = if gone { "" } else { get_head_words{ &ui, facts } } } } else { write_checkout{ &ui, app, repo, path = facts.repo.path } }
+        let own = if alone { CheckoutName{ name = facts.repo.name, more = if gone { "" } else { get_head_words{ &ui, facts } }, .. } } else { write_checkout{ &ui, app, repo, path = facts.repo.path } }
         add_checkout_name{ &ui, own, ink = if gone { t.text_disabled } else { t.text }, muted = if gone { t.text_disabled } else { t.text_muted }, size = t.font_size }
         // For scripts, which know a row by its place.
         ui::describe_text{ &ui, id, role = ui::Role::label, label = "name", value = 0.0, flags = if active { ui::NODE_SELECTED } else { 0 }, text = own.name }
@@ -377,16 +389,21 @@ namespace zultree3 {
         return add_terminal_mark{ &ui, app, repo, path = facts.repo.path, within = if folded { Within::modules } else { Within::none } }
     }
 
-    // The row of a repo with worktrees. Folded it stands for all of them: for the worst of their marks, and for what runs in them.
+    // The row of a repo with worktrees, bold while one of them is active. Folded it stands for all of them: for the worst of their
+    // marks, and for what runs in them; and it says which of them a click goes to.
     fn show_repo_heading { mut ui: ui::Ui, mut app: App, list: ui::List, repo: u64, renaming: bool, folded: bool } -> ?u64 {
         let t = ui.theme
         let r = store::find_repo{ store = app.store, repo } ifnull { return null }
-        show_repo_icon{ &ui, &app, repo, size = t.font_size + 1.0, color = if find_top_repo{ app, repo = app.store.active } == repo { t.text } else { t.text_muted }, gone = false }
+        let here = find_top_repo{ app, repo = app.store.active } == repo
+        show_repo_icon{ &ui, &app, repo, size = t.font_size + 1.0, color = if here { t.text } else { t.text_muted }, gone = false }
         if renaming {
             show_rename{ &ui, &app, list }
             return null
         }
-        add_checkout_name{ &ui, own = CheckoutName{ name = r.name, .. }, ink = t.text, muted = t.text_muted, size = t.font_size }
+        let mut more: []u8 = ""
+        if folded { if let to = store::find_repo{ store = app.store, repo = find_heading_target{ app, repo } } { more = write_checkout{ &ui, app, repo = to.id, path = to.path }.name } }
+        add_checkout_name{ &ui, own = CheckoutName{ name = r.name, more, bold = here }, ink = t.text, muted = t.text_muted, size = t.font_size }
+        if folded { ui::describe_text{ &ui, id = ui::make_id{ ui, name = "checkout" }, role = ui::Role::label, label = "checkout", value = 0.0, flags = 0, text = more } }
         let id = ui::make_id{ ui, name = "name" }
         ui::describe_text{ &ui, id, role = ui::Role::label, label = "name", value = 0.0, flags = 0, text = r.name }
         if not folded { return null }

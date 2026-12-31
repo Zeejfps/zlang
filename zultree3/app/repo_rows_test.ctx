@@ -78,6 +78,29 @@ namespace zultree3_tests {
     }
 
     #test
+    fn a_heading_goes_to_the_checkout_that_was_last { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut l = try make_list{ &fs, &mem, heap = &h }
+        let fix = try store::add_repo{ store = &l.store, name = "fix", path = "/r/b-fix", group = 0, under = l.b, windows = false }
+        let sub = try store::add_repo{ store = &l.store, name = "sub", path = "/r/b-fix/sub", group = 0, under = fix, windows = false }
+        let insides: [2]zultree3::Inside = [
+            zultree3::Inside{ under = l.b, submodule = false, path = "/r/b-fix", branch = "fix", .. },
+            zultree3::Inside{ under = fix, submodule = true, path = "/r/b-fix/sub", branch = "", .. },
+        ]
+        // Never left: its own folder.
+        @expect(&t, zultree3::find_last_checkout{ store = l.store, insides = insides[..], windows = false, repo = l.b } == l.b)
+        // While one is active it is that one, and a submodule counts as the worktree it is in.
+        try store::set_active{ store = &l.store, repo = sub }
+        @expect(&t, zultree3::find_last_checkout{ store = l.store, insides = insides[..], windows = false, repo = l.b } == fix)
+        try zultree3::note_checkout{ store = &l.store, insides = insides[..], windows = false }
+        try store::set_active{ store = &l.store, repo = l.a }
+        @expect(&t, zultree3::find_last_checkout{ store = l.store, insides = insides[..], windows = false, repo = l.b } == fix)
+        // One that was removed isn't gone to.
+        try store::remove_repo{ store = &l.store, repo = fix }
+        @expect(&t, zultree3::find_last_checkout{ store = l.store, insides = insides[..], windows = false, repo = l.b } == l.b)
+    }
+
+    #test
     fn a_dragged_repo_lands_by_the_row_under_it { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let mut l = try make_list{ &fs, &mem, heap = &h }

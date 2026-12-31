@@ -197,6 +197,7 @@ namespace zultree3 {
     // Makes the repo the active one.
     fn pick_repo { mut app: App, repo: u64 } {
         if repo == app.store.active or store::find_repo{ store = app.store, repo } == null { return }
+        note_checkout{ store = &app.store, insides = list::items{ list = app.repos.insides }, windows = app.windows } iferr {}
         store::set_active{ store = &app.store, repo } iferr { return }
         work::activate{ work = &app.work, repo }
         app.repos.cursor = make_repo_key{ repo }
