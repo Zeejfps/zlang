@@ -1,0 +1,309 @@
+// The title bar the program draws on macOS (share_title_bar): its content goes up to the window's top edge, under a system
+// title bar that is seen through, and AppKit's own close, minimise and zoom buttons stay over it. They are what a person
+// knows, with their menus and full screen, so they are put in the middle of the program's bar and not drawn again.
+//
+// Two things put AppKit's own title bar back: laying it out again (a new size, a new title), and SDL, which sets the
+// window's style anew as it leaves full screen. So the buttons are looked at each frame and each time the host polls, and
+// the style as it polls alone: AppKit draws frames in the middle of its way into full screen, with sizes that aren't to be kept.
+//
+// The bar's empty room drags the window and is double-clicked as the system's is: SDL asks what is under each press
+// (its hit test), and a press there is handed to AppKit and never reaches the program.
+namespace ui_sdl {
+    const NS_FULL_SIZE_CONTENT: u64 = 0x8000        // NSWindowStyleMaskFullSizeContentView
+    const NS_FULL_SCREEN: u64 = 0x4000              // NSWindowStyleMaskFullScreen
+    const NS_TITLE_HIDDEN: u64 = 1
+    const NS_LEFT_DOWN: u64 = 1
+    const HIT_NORMAL: i32 = 0
+    const HIT_DRAGGABLE: i32 = 1
+    const MOST_TITLE_CONTROLS: usize = 64
+
+    struct NsPoint { x: f64, y: f64 }
+    struct NsRect { x: f64 = 0.0, y: f64 = 0.0, w: f64 = 0.0, h: f64 = 0.0 }
+
+    type SendNumber = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8 } -> u64
+    type SendFloat = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8 } -> f64
+    type SendSetNumber = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8, value: u64 }
+    type SendPoint = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8, point: NsPoint }
+    type SendRect = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8, rect: NsRect }
+    type SendRectFlag = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8, rect: NsRect, flag: i8 }
+    type SendGetValue = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8, mut into: NsRect, size: usize }
+    type ReplaceMethod = extern fn{ mut sdl: Sdl, class: *mut u8, selector: *mut u8, imp: *mut u8, types: cstr } -> ?*mut u8
+    type AnswerNo = extern fn{} -> i8
+    type HitTest = extern fn{ mut sdl: Sdl, window: *mut SdlWindow, point: *Point, data: *mut TitleWatch } -> i32
+    type TitleNotice = extern fn{ mut sdl: Sdl, center: *mut u8, watch: *mut TitleWatch }
+    type AddTitleNotice = extern fn{ mut sdl: Sdl, center: *mut u8, watch: *mut TitleWatch, call: TitleNotice, name: *mut u8, object: ?*mut u8, behavior: i64 }
+    type EndTitleNotices = extern fn{ mut sdl: Sdl, center: *mut u8, watch: *mut TitleWatch }
+    extern fn SDL_SetWindowHitTest { mut sdl: Sdl, window: *mut SdlWindow, test: HitTest, data: *mut TitleWatch } -> i32
+
+    // The hit test runs inside SDL's calls: it has the rectangles, in pixels, and never a pointer to a Ui.
+    struct TitleWatch {
+        window: ?*mut u8 = null, native: MacosWatch = MacosWatch{ .. }, scale: f64 = 1.0,
+        frame: ?NsRect = null,                      // the window's, as it last was with the program's title bar
+        leaving: bool = false,                      // on its way out of full screen: its style and size are AppKit's until it is
+        center: ?*mut u8 = null,                    // this process's notifications, where they are watched
+        bar: ui::Rect = ui::Rect{ .. }, count: usize = 0,
+        controls: [MOST_TITLE_CONTROLS]ui::Rect = [ui::Rect{ .. }; MOST_TITLE_CONTROLS],
+    }
+
+    fn share_title_bar { mut sdl: Sdl, mut host: Host } -> bool {
+        if host.offscreen { return false }
+        let watch = host.title
+        if watch.window != null { return true }
+        let sdl_window = get_sdl_window{ host, window = MAIN_WINDOW } ifnull { return false }
+        let info = get_native_window{ &sdl, host, window = MAIN_WINDOW } ifnull { return false }
+        if info.subsystem != SYSWM_COCOA { return false }
+        let window = info.window ifnull { return false }
+        let native = host.watch.native
+        let send = native.send ifnull { return false }
+        let replace = SDL_LoadFunction{ &sdl, handle = native.objc ifnull { return false }, name = "class_replaceMethod" } ifnull { return false }
+        let class = (native.get_class ifnull { return false }){ &sdl, name = "SDLView" } ifnull { return false }
+        let can_move = get_macos_selector{ &sdl, watch = native, name = "mouseDownCanMoveWindow" } ifnull { return false }
+        let set_clear = get_macos_selector{ &sdl, watch = native, name = "setTitlebarAppearsTransparent:" } ifnull { return false }
+        let set_title = get_macos_selector{ &sdl, watch = native, name = "setTitleVisibility:" } ifnull { return false }
+        if SDL_SetWindowHitTest{ &sdl, window = sdl_window, test = test_title_hit, data = watch } != 0 { return false }
+        // SDL's view says yes, by which AppKit drags the window by whatever is in the title bar's height, buttons too.
+        let answer: AnswerNo = refuse_to_move
+        _ = @cast(ReplaceMethod, replace){ &sdl, class, selector = can_move, imp = @cast(*mut u8, answer), types = "c@:" }
+        @cast(SendFlag, send){ &sdl, receiver = window, selector = set_clear, flag = 1 }
+        @cast(SendSetNumber, send){ &sdl, receiver = window, selector = set_title, value = NS_TITLE_HIDDEN }
+        watch.* = TitleWatch{ window, native, .. }
+        watch_full_screen{ &sdl, watch }
+        follow_title{ &sdl, watch }
+        return true
+    }
+
+    fn watch_full_screen { mut sdl: Sdl, watch: *mut TitleWatch } {
+        let native = watch.native
+        let lib = native.cf ifnull { return }
+        let make_string = native.make_string ifnull { return }
+        let release = native.release ifnull { return }
+        let get_center = SDL_LoadFunction{ &sdl, handle = lib, name = "CFNotificationCenterGetLocalCenter" } ifnull { return }
+        let add = SDL_LoadFunction{ &sdl, handle = lib, name = "CFNotificationCenterAddObserver" } ifnull { return }
+        let center = @cast(CfGetCenter, get_center){ &sdl } ifnull { return }
+        watch.center = center
+        let leaves = make_string{ &sdl, allocator = null, text = "NSWindowWillExitFullScreenNotification", encoding = CF_STRING_ENCODING_UTF8 } ifnull { return }
+        @cast(AddTitleNotice, add){ &sdl, center, watch, call = note_leaving, name = leaves, object = watch.window, behavior = CF_DELIVER_IMMEDIATELY }
+        release{ &sdl, object = leaves }
+        let left = make_string{ &sdl, allocator = null, text = "NSWindowDidExitFullScreenNotification", encoding = CF_STRING_ENCODING_UTF8 } ifnull { return }
+        @cast(AddTitleNotice, add){ &sdl, center, watch, call = note_left, name = left, object = watch.window, behavior = CF_DELIVER_IMMEDIATELY }
+        release{ &sdl, object = left }
+    }
+
+    #c_callback
+    fn note_leaving { watch: *mut TitleWatch } { watch.leaving = true }
+    #c_callback
+    fn note_left { watch: *mut TitleWatch } { watch.leaving = false }
+
+    // Before the window goes, and the library the calls are in.
+    fn drop_title { mut sdl: Sdl, watch: *mut TitleWatch } {
+        if let center = watch.center {
+            if let lib = watch.native.cf {
+                if let end = SDL_LoadFunction{ &sdl, handle = lib, name = "CFNotificationCenterRemoveEveryObserver" } { @cast(EndTitleNotices, end){ &sdl, center, watch } }
+            }
+        }
+        watch.* = TitleWatch{ .. }
+    }
+
+    #c_callback{ any_thread = true }
+    fn refuse_to_move {} -> i8 { return 0 }
+
+    // Read at the start of a frame, which is laid out by the room the buttons take.
+    fn get_title_bar { mut sdl: Sdl, host: Host } -> ui::TitleBar {
+        if host.title.window == null { return ui::TitleBar{ .. } }
+        let room = place_title{ &sdl, watch = host.title }
+        return ui::TitleBar{ enabled = true, focused = host.focused == MAIN_WINDOW, buttons = ui::TitleButtons::system{ room }, .. }
+    }
+
+    // Call after end_frame. The identified row's empty space moves the window, and the buttons are at its middle.
+    fn set_title_region { host: Host, ui: ui::Ui, title: ui::TitleBar } {
+        let watch = host.title
+        if watch.window == null { return }
+        watch.bar = ui::Rect{ .. }
+        watch.count = 0
+        if title.id == ui::NO_ID { return }
+        for &hit in ui.emit.hits[..ui.emit.hit_count] {
+            if hit.id == title.id { watch.bar = hit.drawn; continue }
+            if watch.bar.w == 0 { continue }
+            let part = ui::emit::cut_rect{ a = watch.bar, b = hit.area }
+            if not ui::emit::has_area{ r = part } { continue }
+            // Not known whole: nothing is dragged by, rather than a control.
+            if watch.count == MOST_TITLE_CONTROLS { watch.bar = ui::Rect{ .. }; return }
+            watch.controls[watch.count] = part
+            watch.count = watch.count + 1
+        }
+    }
+
+    // The style and the buttons as they are to be, where they aren't, as the host polls.
+    fn follow_title { mut sdl: Sdl, watch: *mut TitleWatch } {
+        if watch.window == null { return }
+        let pool = open_pool{ &sdl, native = watch.native } ifnull { return }
+        keep_title_style{ &sdl, watch }
+        _ = place_title_buttons{ &sdl, watch }
+        close_pool{ &sdl, native = watch.native, pool }
+    }
+
+    // The pixels from the window's left edge to the last button's right one: 0 in full screen, where the system has them
+    // out of sight.
+    fn place_title { mut sdl: Sdl, watch: *mut TitleWatch } -> i32 {
+        let pool = open_pool{ &sdl, native = watch.native } ifnull { return 0 }
+        let room = place_title_buttons{ &sdl, watch } ifnull 0
+        close_pool{ &sdl, native = watch.native, pool }
+        return room
+    }
+
+    fn open_pool { mut sdl: Sdl, native: MacosWatch } -> ?*mut u8 {
+        let push = SDL_LoadFunction{ &sdl, handle = native.objc ifnull { return null }, name = "objc_autoreleasePoolPush" } ifnull { return null }
+        return @cast(PoolPush, push){ &sdl }
+    }
+    fn close_pool { mut sdl: Sdl, native: MacosWatch, pool: *mut u8 } {
+        let pop = SDL_LoadFunction{ &sdl, handle = native.objc ifnull { return }, name = "objc_autoreleasePoolPop" } ifnull { return }
+        @cast(PoolPop, pop){ &sdl, pool }
+    }
+
+    fn get_style { mut sdl: Sdl, native: MacosWatch, window: *mut u8 } -> ?u64 {
+        let send = native.send ifnull { return null }
+        return @cast(SendNumber, send){ &sdl, receiver = window, selector = get_macos_selector{ &sdl, watch = native, name = "styleMask" } ifnull { return null } }
+    }
+
+    fn keep_title_style { mut sdl: Sdl, watch: *mut TitleWatch } {
+        let native = watch.native
+        let window = watch.window ifnull { return }
+        let style = get_style{ &sdl, native, window } ifnull { return }
+        if (style & NS_FULL_SCREEN) != 0 { watch.leaving = false; return }
+        if watch.leaving { return }
+        if (style & NS_FULL_SIZE_CONTENT) == 0 { extend_content{ &sdl, native, window, style, frame = watch.frame } }
+        watch.frame = get_frame_of{ &sdl, native, of = window }
+    }
+
+    fn place_title_buttons { mut sdl: Sdl, watch: *mut TitleWatch } -> ?i32 {
+        let native = watch.native
+        let window = watch.window ifnull { return null }
+        let send = native.send ifnull { return null }
+        let style = get_style{ &sdl, native, window } ifnull { return null }
+        if (style & NS_FULL_SCREEN) != 0 { return 0 }
+        let whole = get_frame_of{ &sdl, native, of = window } ifnull { return null }
+        watch.scale = @cast(SendFloat, send){ &sdl, receiver = window, selector = get_macos_selector{ &sdl, watch = native, name = "backingScaleFactor" } ifnull { return null } }
+
+        let mut buttons: [3]*mut u8 = [window; 3]
+        let mut places: [3]NsRect = [NsRect{ .. }; 3]
+        let standard = get_macos_selector{ &sdl, watch = native, name = "standardWindowButton:" } ifnull { return null }
+        for kind at i in [NS_WINDOW_CLOSE_BUTTON, NS_WINDOW_MINIATURIZE_BUTTON, NS_WINDOW_ZOOM_BUTTON] {
+            buttons[i] = @cast(SendButtonKind, send){ &sdl, receiver = window, selector = standard, kind } ifnull { return null }
+            places[i] = get_frame_of{ &sdl, native, of = buttons[i] } ifnull { return null }
+        }
+        let first = places[0]
+        // Not known before the first frame: until then they are where AppKit has them.
+        let height = @as(f64, watch.bar.h) / watch.scale
+        let mut left = first.x
+        if height > first.h {
+            // As far from the window's left edge as from its top.
+            left = (height - first.h) / 2.0
+            let bar = ask_object{ &sdl, native, of = buttons[0], name = "superview" } ifnull { return null }
+            let holder = ask_object{ &sdl, native, of = bar, name = "superview" } ifnull { return null }
+            let now = get_frame_of{ &sdl, native, of = holder } ifnull { return null }
+            let set_frame = get_macos_selector{ &sdl, watch = native, name = "setFrame:" } ifnull { return null }
+            let set_origin = get_macos_selector{ &sdl, watch = native, name = "setFrameOrigin:" } ifnull { return null }
+            if is_off{ a = now.h, b = height } or is_off{ a = now.y, b = whole.h - height } {
+                @cast(SendRect, send){ &sdl, receiver = holder, selector = set_frame, rect = NsRect{ x = now.x, y = whole.h - height, w = now.w, h = height } }
+            }
+            for button at i in buttons {
+                let x = left + places[i].x - first.x
+                let was = get_frame_of{ &sdl, native, of = button } ifnull { return null }
+                if is_off{ a = was.x, b = x } or is_off{ a = was.y, b = left } { @cast(SendPoint, send){ &sdl, receiver = button, selector = set_origin, point = NsPoint{ x, y = left } } }
+            }
+        }
+        return @as(i32, (left + places[2].x + places[2].w - first.x) * watch.scale + 0.5)
+    }
+
+    fn is_off { a: f64, b: f64 } -> bool { return a - b > 0.25 or b - a > 0.25 }
+
+    // The content made as high as the window. AppKit keeps the content's size through a change of style, so the window
+    // gains or loses the title bar's height: it is put back to `frame`, or with none to what it was. The content's next responder is SDL's listener, which AppKit
+    // loses as the style is set (SDL's own SetWindowStyle does the same).
+    fn extend_content { mut sdl: Sdl, native: MacosWatch, window: *mut u8, style: u64, frame: ?NsRect } {
+        let send = native.send ifnull { return }
+        let set_style = get_macos_selector{ &sdl, watch = native, name = "setStyleMask:" } ifnull { return }
+        let set_next = get_macos_selector{ &sdl, watch = native, name = "setNextResponder:" } ifnull { return }
+        let set_frame = get_macos_selector{ &sdl, watch = native, name = "setFrame:display:" } ifnull { return }
+        let content = ask_object{ &sdl, native, of = window, name = "contentView" } ifnull { return }
+        let rect = frame ifnull get_frame_of{ &sdl, native, of = window } ifnull { return }
+        let next = ask_object{ &sdl, native, of = content, name = "nextResponder" }
+        let send_arg = @cast(SendObjectArg, send)
+        _ = send_arg{ &sdl, receiver = content, selector = set_next, arg = null }
+        @cast(SendSetNumber, send){ &sdl, receiver = window, selector = set_style, value = style | NS_FULL_SIZE_CONTENT }
+        _ = send_arg{ &sdl, receiver = content, selector = set_next, arg = next }
+        @cast(SendRectFlag, send){ &sdl, receiver = window, selector = set_frame, rect, flag = 1 }
+    }
+
+    fn ask_object { mut sdl: Sdl, native: MacosWatch, of: *mut u8, name: cstr } -> ?*mut u8 {
+        let send = native.send ifnull { return null }
+        let selector = get_macos_selector{ &sdl, watch = native, name } ifnull { return null }
+        return @cast(SendObject, send){ &sdl, receiver = of, selector }
+    }
+
+    // A view's or a window's frame, by its NSValue: a message that returns a rectangle is another call on Intel.
+    fn get_frame_of { mut sdl: Sdl, native: MacosWatch, of: *mut u8 } -> ?NsRect {
+        let send = native.send ifnull { return null }
+        let mut buf: [16]u8
+        let key = make_ns_text{ &sdl, watch = native, text = "frame", buf = buf[..] }
+        let value_for = get_macos_selector{ &sdl, watch = native, name = "valueForKey:" } ifnull { return null }
+        let get_value = get_macos_selector{ &sdl, watch = native, name = "getValue:size:" } ifnull { return null }
+        let value = @cast(SendObjectArg, send){ &sdl, receiver = of, selector = value_for, arg = key } ifnull { return null }
+        let mut rect = NsRect{ .. }
+        @cast(SendGetValue, send){ &sdl, receiver = value, selector = get_value, into = &rect, size = @size_of(NsRect) }
+        return rect
+    }
+
+    fn is_title_room { watch: TitleWatch, point: Point } -> bool {
+        // SDL's point is in the window's coordinates.
+        let x = @as(i32, @as(f64, point.x) * watch.scale)
+        let y = @as(i32, @as(f64, point.y) * watch.scale)
+        if not ui::interact::contains{ r = watch.bar, x, y } { return false }
+        for area in watch.controls[..watch.count] { if ui::interact::contains{ r = area, x, y } { return false } }
+        return true
+    }
+
+    // SDL asks on every move and press. Only a left press is answered, or the program would not hear the pointer leave a
+    // button for the empty room, and would show it lit. SDL drops the press, and what lets it go.
+    #c_callback
+    fn test_title_hit { mut sdl: Sdl, point: *Point, data: *mut TitleWatch } -> i32 {
+        let window = data.window ifnull { return HIT_NORMAL }
+        if not is_title_room{ watch = data.*, point = point.* } { return HIT_NORMAL }
+        let native = data.native
+        let send = native.send ifnull { return HIT_NORMAL }
+        let class = (native.get_class ifnull { return HIT_NORMAL }){ &sdl, name = "NSApplication" } ifnull { return HIT_NORMAL }
+        let app = ask_object{ &sdl, native, of = class, name = "sharedApplication" } ifnull { return HIT_NORMAL }
+        let event = ask_object{ &sdl, native, of = app, name = "currentEvent" } ifnull { return HIT_NORMAL }
+        let get_type = get_macos_selector{ &sdl, watch = native, name = "type" } ifnull { return HIT_NORMAL }
+        let send_number = @cast(SendNumber, send)
+        if send_number{ &sdl, receiver = event, selector = get_type } != NS_LEFT_DOWN { return HIT_NORMAL }
+        let get_clicks = get_macos_selector{ &sdl, watch = native, name = "clickCount" } ifnull { return HIT_NORMAL }
+        if send_number{ &sdl, receiver = event, selector = get_clicks } == 2 {
+            let name = get_double_click_action{ &sdl, native } ifnull { return HIT_DRAGGABLE }
+            let act = get_macos_selector{ &sdl, watch = native, name } ifnull { return HIT_DRAGGABLE }
+            _ = @cast(SendObjectArg, send){ &sdl, receiver = window, selector = act, arg = null }
+            return HIT_DRAGGABLE
+        }
+        let drag = get_macos_selector{ &sdl, watch = native, name = "performWindowDragWithEvent:" } ifnull { return HIT_NORMAL }
+        _ = @cast(SendObjectArg, send){ &sdl, receiver = window, selector = drag, arg = event }
+        return HIT_DRAGGABLE
+    }
+
+    // What the person has a title bar's double click do (System Settings, Desktop & Dock): null for nothing.
+    fn get_double_click_action { mut sdl: Sdl, native: MacosWatch } -> ?cstr {
+        let zoom: cstr = "performZoom:"
+        let send = native.send ifnull { return zoom }
+        let class = (native.get_class ifnull { return zoom }){ &sdl, name = "NSUserDefaults" } ifnull { return zoom }
+        let defaults = ask_object{ &sdl, native, of = class, name = "standardUserDefaults" } ifnull { return zoom }
+        let string_for = get_macos_selector{ &sdl, watch = native, name = "stringForKey:" } ifnull { return zoom }
+        let utf8 = get_macos_selector{ &sdl, watch = native, name = "UTF8String" } ifnull { return zoom }
+        let mut buf: [32]u8
+        let key = make_ns_text{ &sdl, watch = native, text = "AppleActionOnDoubleClick", buf = buf[..] }
+        let value = @cast(SendObjectArg, send){ &sdl, receiver = defaults, selector = string_for, arg = key } ifnull { return zoom }
+        let text = @cast(SendText, send){ &sdl, receiver = value, selector = utf8 } ifnull { return zoom }
+        // Maximize, Fill, Minimize or None.
+        if text.* == 'N' { return null }
+        if text.* == 'M' and (text + 1).* == 'i' { return "performMiniaturize:" }
+        return zoom
+    }
+}

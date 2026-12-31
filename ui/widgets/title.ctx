@@ -3,7 +3,7 @@
 // as window controls, independently of the focus and shortcuts in the Ui.
 namespace ui {
     fn add_caption_buttons { mut ui: Ui, title: TitleBar, width: f32 } {
-        if not title.enabled { return }
+        if not title.enabled or title.buttons is system { return }
         let group = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ height = GROW, gap = 0.0, .. } }
         for button in [CaptionButton::minimize, CaptionButton::maximize, CaptionButton::close] {
             let over = title.hovered == button

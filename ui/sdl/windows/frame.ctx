@@ -145,6 +145,9 @@ namespace ui_sdl {
         return false
     }
 
+    // The program's bar under the system's own buttons is macOS's way: here it draws them (extend_title_bar).
+    fn share_title_bar { mut sdl: Sdl, mut host: Host } -> bool { return false }
+
     fn detach_title_frame { mut sdl: Sdl, watch: *mut TitleWatch } {
         let window = watch.frame.window ifnull { return }
         if let remove = watch.remove_subclass { _ = remove{ &sdl, window, proc = take_frame_message, id = FRAME_SUBCLASS } }

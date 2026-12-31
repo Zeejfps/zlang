@@ -1,0 +1,55 @@
+use std::{Mem, Test, arena, mem}
+
+// The program's title bar under the system's buttons (macos/frame.ctx): the content is as high as the window, the buttons
+// are at the bar's middle, and both are so again once SDL has set the window's style anew. The window is never shown.
+#test
+fn shares_its_title_bar_with_the_systems_buttons { mut t: Test, mut sdl: ui_sdl::Sdl, mut mem: Mem } -> ! {
+    let mut heap = arena::new{ buf = mem::reserve{ &mem, size = 8388608 } ifnull { return std::alloc::out_of_memory } }
+    try ui_sdl::init{ &sdl }
+    defer ui_sdl::quit{ &sdl }
+    let mut host = ui_sdl::open_gl_window{ &sdl, realloc = arena::alloc, &heap, title = "ui title", width = 700, height = 500, hidden = true, resizable = true, clipboard = 64 } iferr { return }
+    defer ui_sdl::close_window{ &sdl, &host }
+    // Hidden all the same, but a window of the desktop's to what follows.
+    host.offscreen = false
+    let main = ui_sdl::MAIN_WINDOW
+    @expect(&t, not ui_sdl::get_title_bar{ &sdl, host }.enabled)
+    @require(&t, ui_sdl::share_title_bar{ &sdl, &host })
+    ui_sdl::set_window_size{ &sdl, host, window = main, width = 640, height = 480, pointer_scale = 1.0 }
+    let sized = ui_sdl::get_window_rect{ &sdl, host, window = main }
+    @expect(&t, sized.w == 640 and sized.h == 480)
+    let was = ui_sdl::get_window_placement{ &sdl, host, window = main }
+    for i in 0..3 {
+        _ = ui_sdl::put_window{ &sdl, host, window = main, placement = was }
+        @expect(&t, ui_sdl::get_window_rect{ &sdl, host, window = main } == sized)
+    }
+
+    let watch = host.title
+    let native = watch.native
+    let window = watch.window ifnull { return ui_sdl::no_window }
+    watch.bar = ui::Rect{ x = 0, y = 0, w = @as(i32, 640.0 * watch.scale), h = @as(i32, 48.0 * watch.scale) }
+    let send = native.send ifnull { return ui_sdl::no_window }
+    let standard = ui_sdl::get_macos_selector{ &sdl, watch = native, name = "standardWindowButton:" } ifnull { return ui_sdl::no_window }
+    let set_style = ui_sdl::get_macos_selector{ &sdl, watch = native, name = "setStyleMask:" } ifnull { return ui_sdl::no_window }
+    for i in 0..3 {
+        ui_sdl::follow_title{ &sdl, watch }
+        let bar = ui_sdl::get_title_bar{ &sdl, host }
+        @expect(&t, bar.enabled and bar.buttons is system)
+        if bar.buttons is system{ room } { @expect(&t, room > 40 and @as(f64, room) < 100.0 * watch.scale) }
+        let close = @cast(ui_sdl::SendButtonKind, send){ &sdl, receiver = window, selector = standard, kind = ui_sdl::NS_WINDOW_CLOSE_BUTTON } ifnull { return ui_sdl::no_window }
+        let place = ui_sdl::get_frame_of{ &sdl, native, of = close } ifnull { return ui_sdl::no_window }
+        @expect(&t, not ui_sdl::is_off{ a = place.y * 2.0 + place.h, b = 48.0 } and not ui_sdl::is_off{ a = place.x, b = place.y })
+        @expect(&t, ui_sdl::get_window_rect{ &sdl, host, window = main } == sized)
+        // As SDL does when the window has left full screen: titled, closable, minimisable, resizable.
+        @cast(ui_sdl::SendSetNumber, send){ &sdl, receiver = window, selector = set_style, value = 15 }
+    }
+}
+
+#test
+fn drags_by_the_room_no_control_takes { mut t: Test } {
+    let mut watch = ui_sdl::TitleWatch{ scale = 2.0, bar = ui::Rect{ x = 0, y = 0, w = 800, h = 96 }, count = 1, .. }
+    watch.controls[0] = ui::Rect{ x = 200, y = 20, w = 100, h = 40 }
+    @expect(&t, ui_sdl::is_title_room{ watch, point = ui_sdl::Point{ x = 50, y = 47 } })
+    @expect(&t, not ui_sdl::is_title_room{ watch, point = ui_sdl::Point{ x = 50, y = 48 } })
+    @expect(&t, not ui_sdl::is_title_room{ watch, point = ui_sdl::Point{ x = 120, y = 20 } })
+    @expect(&t, ui_sdl::is_title_room{ watch, point = ui_sdl::Point{ x = 120, y = 35 } })
+}

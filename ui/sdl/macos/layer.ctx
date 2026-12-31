@@ -26,10 +26,6 @@ namespace ui_sdl {
     type NativePicker = NoNative
     type NativeNoticeSlot = NoNative
 
-    // The window system moves a window by its title bar in the program's loop (common/title.ctx):
-    // nothing to keep, and the main window keeps the title bar macOS draws.
-    type TitleWatch = NoNative
-
     // macOS's changes come as SDL events: the host waits on SDL's queue alone.
     const NATIVE_WATCH_MS: i32 = 0
 
@@ -77,8 +73,10 @@ namespace ui_sdl {
 
     // ---- what the host does as it polls (common/host.ctx)
 
-    // osascript's children that ended, reaped.
+    // osascript's children that ended, reaped; and the main window's title bar as the program has it, where AppKit or
+    // SDL put its own back with no frame due (frame.ctx).
     fn reap_native_children { mut sdl: Sdl, mut host: Host } {
+        follow_title{ &sdl, watch = host.title }
         reap_osascript{ &sdl, notices = &host.notices.native, waiting = false }
     }
 
@@ -172,16 +170,14 @@ namespace ui_sdl {
 
     fn watch_native_title_bar { mut sdl: Sdl, mut host: Host, window: Window } {}
     fn unwatch_native_title_bar { mut sdl: Sdl, mut host: Host, window: Window } {}
-    fn detach_native_title { mut sdl: Sdl, watch: *mut TitleWatch } {}
+    fn detach_native_title { mut sdl: Sdl, watch: *mut TitleWatch } { drop_title{ &sdl, watch } }
     fn close_native_title { mut sdl: Sdl, watch: *mut TitleWatch } {}
     fn take_native_title_press { watch: *mut TitleWatch } -> ?TitlePress { return null }
     fn show_native_move_cursor { mut sdl: Sdl, watch: *mut TitleWatch } {}
     fn release_native_title { mut sdl: Sdl, watch: *mut TitleWatch } {}
 
-    // ---- the title bar a main window draws itself (windows/frame.ctx): macOS keeps its own
+    // ---- the title bar a main window draws itself (frame.ctx): with the system's buttons, never its own
 
-    fn get_title_bar { mut sdl: Sdl, host: Host } -> ui::TitleBar { return ui::TitleBar{ .. } }
-    fn set_title_region { host: Host, ui: ui::Ui, title: ui::TitleBar } {}
     fn extend_title_bar { mut sdl: Sdl, mut host: Host, color: ui::Color } -> bool { return false }
 
     // ---- what ui/desk's resize loops need: Windows' library to subclass a window with, macOS's run loop

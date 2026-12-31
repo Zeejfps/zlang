@@ -4,10 +4,14 @@
 namespace ui {
     enum CaptionButton: u8 { none, minimize, maximize, close }
 
+    // Whose the window's buttons are: the program's to draw (add_caption_buttons), or the system's, which are over the
+    // bar's left end and take `room` pixels of it from the window's edge (macOS; 0 in full screen, which has none).
+    union TitleButtons { drawn, system{ room: i32 } }
+
     struct TitleBar {
         enabled: bool = false, maximized: bool = false, focused: bool = true,
         hovered: CaptionButton = CaptionButton::none, pressed: CaptionButton = CaptionButton::none,
-        id: Id = NO_ID,
+        id: Id = NO_ID, buttons: TitleButtons = TitleButtons::drawn,
     }
 
     fn get_caption_id { bar: Id, button: CaptionButton } -> Id {

@@ -193,6 +193,7 @@ namespace ui_sdl {
     fn get_title_bar { mut sdl: Sdl, host: Host } -> ui::TitleBar { return ui::TitleBar{ .. } }
     fn set_title_region { host: Host, ui: ui::Ui, title: ui::TitleBar } {}
     fn extend_title_bar { mut sdl: Sdl, mut host: Host, color: ui::Color } -> bool { return false }
+    fn share_title_bar { mut sdl: Sdl, mut host: Host } -> bool { return false }
 
     // ---- what ui/desk's resize loops need: Windows' library to subclass a window with, macOS's run loop
     // and the GL surface made as large as its window is
