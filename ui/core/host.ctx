@@ -5,6 +5,8 @@
 // Positions are device pixels (i32), y down, origin at the surface's top left: the host converts
 // whatever its window system reports (ui_sdl does), so the core never scales a pointer. Typed text
 // is in the focused font's encoding.
+use std::{Os, target}
+
 namespace ui {
     // A key, by what it is on a US layout (a host maps the OS's key codes, which follow the layout's
     // letters). `menu` is the context-menu key. `alt` is not a key the host sends: the core makes a
@@ -23,7 +25,7 @@ namespace ui {
     }
 
     // What a shortcut is: a key and exactly the modifiers held with it (MOD_SHIFT, MOD_CTRL,
-    // MOD_ALT). `Key::none` is no shortcut.
+    // MOD_ALT, MOD_CMD). `Key::none` is no shortcut.
     struct Shortcut { key: Key = Key::none, mods: u8 = 0 }
     const MOD_SHIFT: u8 = 1
     const MOD_CTRL: u8 = 2
@@ -31,6 +33,16 @@ namespace ui {
     // Only in an event, with MOD_ALT: the Alt that is held is a Mac's right Option alone. It becomes
     // the stroke's `alt_types`, and nothing else sees it: to a shortcut the two are one.
     const MOD_ALT_TYPES: u8 = 8
+    // A Mac's Command. No other system's host gives it: the Windows key is the system's own.
+    const MOD_CMD: u8 = 16
+    // What a program's own commands are held with: Command on a Mac, Ctrl elsewhere.
+    const MOD_PRIMARY: u8 = if target::OS == Os::macos { MOD_CMD } else { MOD_CTRL }
+
+    // Whether Ctrl or Command is held. The stock widgets take either for copy, select all and the
+    // like, and for a click that adds to what is selected.
+    fn has_command { mods: u8 } -> bool { return mods & (MOD_CTRL | MOD_CMD) != 0 }
+    // The same, with nothing else held.
+    fn is_command_alone { mods: u8 } -> bool { return mods == MOD_CTRL or mods == MOD_CMD }
     union Event {
         pointer_move{ x: i32, y: i32 },                    // device pixels
         pointer_button{ button: u8, down: bool, clicks: u8 },

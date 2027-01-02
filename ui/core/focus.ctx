@@ -215,7 +215,7 @@ namespace ui {
             while i < ui.input.now.keys {
                 let k = ui.input.keys[i]
                 i = i + 1
-                if k.key == Key::tab and (k.mods & (MOD_CTRL | MOD_ALT)) == 0 {
+                if k.key == Key::tab and (k.mods & (MOD_CTRL | MOD_ALT | MOD_CMD)) == 0 {
                     step_focus{ &ui, forward = (k.mods & MOD_SHIFT) == 0 }
                 } else if k.mods == 0 {
                     if k.key == Key::up or k.key == Key::down or k.key == Key::left or k.key == Key::right {

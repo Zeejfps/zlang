@@ -200,14 +200,14 @@ namespace ui {
             while i < get_keys{ ui }.len {
                 let k = get_keys{ ui }[i]
                 let ours = if k.after_press and pressed { after } else { before }
-                if ours and k.mods == MOD_CTRL and k.key == Key::a {
+                if ours and is_command_alone{ k.mods } and k.key == Key::a {
                     select::select_open{ &o, rows }
                     take_key_at{ &ui, index = i }
                     continue
                 }
                 // Ctrl+C with ends apart: taken at end_selection when bytes turn out to be
                 // between them; the keys after it wait, so the copy is of what it saw.
-                if ours and k.mods == MOD_CTRL and k.key == Key::c and o.placed and o.anchor.spot != o.caret.spot {
+                if ours and is_command_alone{ k.mods } and k.key == Key::c and o.placed and o.anchor.spot != o.caret.spot {
                     o.copy_asked = true
                     break
                 }
@@ -242,7 +242,7 @@ namespace ui {
         select.empty = o.placed and o.bytes == 0 and (not o.by_rows or (o.anchor_seen and o.caret_seen))
         if not o.copy_asked or not has_selection{ select } { return false }
         for k at i in get_keys{ ui } {
-            if k.mods == MOD_CTRL and k.key == Key::c {
+            if is_command_alone{ k.mods } and k.key == Key::c {
                 take_key_at{ &ui, index = i }
                 return true
             }

@@ -168,7 +168,7 @@ namespace ui {
         // A key's move is in the selection already (take_select_keys).
         if r.clicked and list.picked != @as(i64, index) {
             let mods = get_mods{ ui }
-            let ctrl = (mods & MOD_CTRL) != 0
+            let ctrl = has_command{ mods }
             if (mods & MOD_SHIFT) != 0 {
                 select_row_range{ &select, keys, at = index, add = ctrl }
             } else if ctrl {
@@ -198,7 +198,7 @@ namespace ui {
             let at = if let c = select.cursor { @as(i64, c.at) } else { -1 }
             let plain = k.mods == 0
             let shift = k.mods == MOD_SHIFT
-            let ctrl = k.mods == MOD_CTRL
+            let ctrl = is_command_alone{ k.mods }
             let mut to: ?i64 = null
             if plain or shift or ctrl {
                 match k.key {

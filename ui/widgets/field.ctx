@@ -65,7 +65,7 @@
 // on its step), Enter ends the typing, Escape ends it and puts back the value it had, and focus
 // leaving ends it. Up and Down step the value while it has the focus.
 
-use std::{math as libm, slice}
+use std::{Os, math as libm, slice, target}
 
 namespace ui {
     // A text field's text: the application's bytes, of which the first `len` are the text. The field
@@ -566,7 +566,7 @@ namespace ui {
                     continue
                 }
                 if before.len > 0 { _ = insert_text{ &ui, &f, &text, history, input = before, rules, kind = Kind::typing } }
-                let took = keys{ &ui, &f, &text, k, &submitted, &values }
+                let took = keys{ &ui, &f, &text, k = read_mac_stroke{ k }, &submitted, &values }
                 if took { take_key_at{ &ui, index = i } } else { i = i + 1 }
                 if f.stopped {
                     f.stop_at = i
@@ -656,10 +656,29 @@ namespace ui {
             return to
         }
 
+        // A Mac's strokes that move the caret, as the strokes that do the same elsewhere: Option goes by
+        // words, Command and an arrow to the line's ends and the text's. Any other stroke is as it was.
+        fn read_mac_stroke { k: KeyStroke } -> KeyStroke {
+            if target::OS != Os::macos { return k }
+            let shift = k.mods & MOD_SHIFT
+            let mut out = k
+            if k.mods ^ shift == MOD_ALT and (k.key == Key::left or k.key == Key::right or k.key == Key::backspace or k.key == Key::delete) { out.mods = shift | MOD_CTRL }
+            if k.mods ^ shift == MOD_CMD {
+                match k.key {
+                    left => { out.key = Key::home; out.mods = shift }
+                    right => { out.key = Key::end; out.mods = shift }
+                    up => { out.key = Key::home; out.mods = shift | MOD_CTRL }
+                    down => { out.key = Key::end; out.mods = shift | MOD_CTRL }
+                    else => {}
+                }
+            }
+            return out
+        }
+
         // One key stroke; true when the field took it.
         fn apply_key { mut ui: Ui, mut f: Field, mut text: TextBuf, history: []mut u8, k: KeyStroke, rules: TextRules, mut submitted: bool, mut values: Values } -> bool {
             let shift = (k.mods & MOD_SHIFT) != 0
-            let ctrl = (k.mods & MOD_CTRL) != 0
+            let ctrl = has_command{ k.mods }
             let alt = (k.mods & MOD_ALT) != 0
             if alt { return false }
             let len = get_len{ text }
@@ -687,7 +706,7 @@ namespace ui {
                     if selected {
                         delete_range{ &f, &text, history, lo = get_lo{ f }, hi = get_hi{ f }, kind = Kind::other }
                     } else if f.caret > 0 {
-                        let from = if ctrl { step_word{ &ui, f = f, text = view, forward = false } } else { step_stop{ &ui, f = f, text = view, index = f.caret, forward = false } }
+                        let from = if k.mods & MOD_CMD != 0 { 0 } else if ctrl { step_word{ &ui, f = f, text = view, forward = false } } else { step_stop{ &ui, f = f, text = view, index = f.caret, forward = false } }
                         delete_range{ &f, &text, history, lo = from, hi = f.caret, kind = if ctrl { Kind::other } else { Kind::backspace } }
                     }
                     return true

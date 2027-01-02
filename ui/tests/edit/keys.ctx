@@ -120,6 +120,39 @@ fn goes_home_and_end_by_line_then_paragraph { mut t: Test, mut io: Io, mut mem: 
     @expect(&t, is_clean_rig{ r })
 }
 
+// A Mac's keys: Command and an arrow go to the line's ends and the text's, Option goes by words, and
+// Command and Backspace takes the line up to the caret. Command copies, undoes and selects all.
+#test
+fn goes_by_a_macs_keys { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    if std::target::OS != std::Os::macos { return }
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "one two\nthree four" }
+    ui::select_edit_text{ edit = &s.edit, anchor = 13, caret = 13 }
+    press_key{ &r, &s, key = ui::Key::left, mods = ui::MOD_CMD }
+    @expect(&t, is_sel{ s = &s, anchor = 8, caret = 8 })
+    press_key{ &r, &s, key = ui::Key::right, mods = ui::MOD_CMD | ui::MOD_SHIFT }
+    @expect(&t, is_sel{ s = &s, anchor = 8, caret = 18 })
+    press_key{ &r, &s, key = ui::Key::up, mods = ui::MOD_CMD }
+    @expect(&t, is_sel{ s = &s, anchor = 0, caret = 0 })
+    press_key{ &r, &s, key = ui::Key::down, mods = ui::MOD_CMD }
+    @expect(&t, is_sel{ s = &s, anchor = 18, caret = 18 })
+    press_key{ &r, &s, key = ui::Key::left, mods = ui::MOD_ALT }
+    @expect(&t, is_sel{ s = &s, anchor = 14, caret = 14 })
+    press_key{ &r, &s, key = ui::Key::backspace, mods = ui::MOD_CMD }
+    @expect(&t, std::slice::eq_bytes{ a = std::list::items{ list = s.edit.bytes }, b = "one two\nfour" } and s.edit.caret == 8)
+    press_key{ &r, &s, key = ui::Key::backspace, mods = ui::MOD_CMD }
+    @expect(&t, std::slice::eq_bytes{ a = std::list::items{ list = s.edit.bytes }, b = "one twofour" })
+    press_key{ &r, &s, key = ui::Key::z, mods = ui::MOD_CMD }
+    press_key{ &r, &s, key = ui::Key::z, mods = ui::MOD_CMD }
+    @expect(&t, std::slice::eq_bytes{ a = std::list::items{ list = s.edit.bytes }, b = "one two\nthree four" })
+    press_key{ &r, &s, key = ui::Key::a, mods = ui::MOD_CMD }
+    @expect(&t, is_sel{ s = &s, anchor = 0, caret = 18 })
+    @expect(&t, is_clean_rig{ r })
+}
+
 // Page Up and Page Down move by the view's lines less one, stop at the first and last line, and
 // from there go to the text's ends.
 #test

@@ -843,6 +843,25 @@ fn leaves_strokes_for_shortcuts { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     // shortcuts are written Ctrl+Shift+N, F2, Ctrl+=, Alt+Up, Del
     @expect(&t, slice::eq_bytes{ a = written, b = "Ctrl+Shift+N|F2|Ctrl+=|Alt+Up|Del" })
 
+    // One with a Mac's Command is written as its menus do.
+    ui::begin_frame{ &ui, frame = d.info }
+    ui::write_fmt{ &ui, text = @fmt("{}|{}", ui::write_shortcut{ lang = ui.lang, shortcut = ui::Shortcut{ key = ui::Key::z, mods = ui::MOD_CMD }, _ },
+        ui::write_shortcut{ lang = ui.lang, shortcut = ui::Shortcut{ key = ui::Key::z, mods = ui::MOD_CMD | ui::MOD_SHIFT }, _ }) }
+    let on_mac = ui::take_text{ &ui }
+    ui::end_frame{ &ui }
+    @expect(&t, slice::eq_bytes{ a = on_mac, b = "⌘Z|⇧⌘Z" })
+
+    // Command is no part of what the plain key is for, and is told from Ctrl.
+    _ = ui_test::tap_key{ &ui, key = ui::Key::z, mods = ui::MOD_CMD }
+    ui::begin_frame{ &ui, frame = d.info }
+    ui::end_frame{ &ui }
+    ui::begin_frame{ &ui, frame = d.info }
+    let as_plain = ui::take_shortcut{ &ui, shortcut = ui::Shortcut{ key = ui::Key::z, .. } }
+    let as_ctrl = ui::take_shortcut{ &ui, shortcut = ui::Shortcut{ key = ui::Key::z, mods = ui::MOD_CTRL } }
+    let as_command = ui::take_shortcut{ &ui, shortcut = ui::Shortcut{ key = ui::Key::z, mods = ui::MOD_CMD } }
+    ui::end_frame{ &ui }
+    @expect(&t, not as_plain and not as_ctrl and as_command)
+
     // In the test language (ui/strings/en.ftl turned by its rule): each shortcut one message, a
     // key's name a message inside it.
     ui_check::set_test_language{ &ui }

@@ -78,7 +78,7 @@ namespace ui {
                 return input::is_pointer_taken{ ui }
             }
             key{ key, down, repeat, mods = held } => {
-                let mods = held & (MOD_SHIFT | MOD_CTRL | MOD_ALT)
+                let mods = held & (MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_CMD)
                 ui.input.pending.mods = mods
                 // Key::none only says which modifiers are held (a host sends it for Shift itself).
                 // Alt going down alone and coming up with nothing between is a stroke of its own,
@@ -169,8 +169,8 @@ namespace ui {
         return Point{ x = ui.input.now.x, y = ui.input.now.y }
     }
 
-    // The modifiers held in this frame's input (MOD_SHIFT, MOD_CTRL, MOD_ALT), as the last key event
-    // before the frame gave them: what a Shift+click reads.
+    // The modifiers held in this frame's input (MOD_SHIFT, MOD_CTRL, MOD_ALT, MOD_CMD), as the last key
+    // event before the frame gave them: what a Shift+click reads.
     fn get_mods { ui: Ui } -> u8 {
         return ui.input.now.mods
     }
@@ -391,14 +391,19 @@ namespace ui {
 
     // A shortcut as a menu shows it, in the Ui's language, in an @fmt hole: `Ctrl+Shift+N`, `F2`,
     // `Alt+Up` (`@fmt("{}", ui::write_shortcut{ lang = ui.lang, shortcut, _ })`). One message a set
-    // of modifiers (ui/strings/en.ftl), the key's name its variable. Nothing for `Key::none`. A
-    // writer, which fails only as its put does.
+    // of modifiers (ui/strings/en.ftl), the key's name its variable. One with Command is written as a
+    // Mac's menus do in every language, `⇧⌘N`. Nothing for `Key::none`. A writer, which fails only as
+    // its put does.
     fn write_shortcut(E: error) { put: fmt::Put(E), lang: l10n::Lang, shortcut: Shortcut } -> E! {
         if shortcut.key == Key::none { return }
         let key = get_key_name{ lang, key = shortcut.key }
         let ctrl = (shortcut.mods & MOD_CTRL) != 0
         let alt = (shortcut.mods & MOD_ALT) != 0
         let shift = (shortcut.mods & MOD_SHIFT) != 0
+        if (shortcut.mods & MOD_CMD) != 0 {
+            try put{ bytes = get_mac_signs{ mods = shortcut.mods } }
+            return put{ bytes = key }
+        }
         if ctrl and alt and shift { return tr::shortcut_ctrl_alt_shift{ put, lang, key } }
         if ctrl and alt { return tr::shortcut_ctrl_alt{ put, lang, key } }
         if ctrl and shift { return tr::shortcut_ctrl_shift{ put, lang, key } }
@@ -407,6 +412,14 @@ namespace ui {
         if alt { return tr::shortcut_alt{ put, lang, key } }
         if shift { return tr::shortcut_shift{ put, lang, key } }
         return put{ bytes = key }
+    }
+
+    // By MOD_SHIFT, MOD_CTRL and MOD_ALT, then the same with Command.
+    const MAC_SIGNS: [16][]u8 = ["", "⇧", "⌃", "⌃⇧", "⌥", "⌥⇧", "⌃⌥", "⌃⌥⇧", "⌘", "⇧⌘", "⌃⌘", "⌃⇧⌘", "⌥⌘", "⌥⇧⌘", "⌃⌥⌘", "⌃⌥⇧⌘"]
+    // The modifiers by the signs a Mac's menus write before a key, in their order: Control, Option,
+    // Shift, Command.
+    fn get_mac_signs { mods: u8 } -> []u8 {
+        return MAC_SIGNS[@as(usize, mods & (MOD_SHIFT | MOD_CTRL | MOD_ALT)) + (if mods & MOD_CMD != 0 { 8 } else { 0 })]
     }
 
     // Whether the last frame left strokes that a shortcut may take: what a menu that is not shown
@@ -671,7 +684,7 @@ namespace ui {
         fn keep_shortcuts { mut ui: Ui } {
             let mut n: usize = 0
             for k in ui.input.keys[..@as(usize, ui.input.now.keys)] {
-                if k.key == Key::tab and (k.mods & (MOD_CTRL | MOD_ALT)) == 0 { continue }
+                if k.key == Key::tab and (k.mods & (MOD_CTRL | MOD_ALT | MOD_CMD)) == 0 { continue }
                 if k.mods == 0 and (k.key == Key::up or k.key == Key::down or k.key == Key::left or k.key == Key::right) { continue }
                 if n >= ui.input.shortcuts.len { break }
                 ui.input.shortcuts[n] = k

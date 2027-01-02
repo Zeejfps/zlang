@@ -18,7 +18,8 @@
 //   key NAME [MOD ...]       a key going down and up, by its name in ui::Key: tab, enter, escape,
 //                            the letters a to z, digit_0 to digit_9, f1 to f12, minus, equals, ...;
 //                            `key alt` is Alt pressed and released alone (as a host sends it);
-//                            modifiers shift, ctrl, alt
+//                            modifiers shift, ctrl, alt, cmd, and primary: cmd
+//                            on a Mac, ctrl elsewhere
 //   hold [MOD ...]           the modifiers held from here on (none: let go), for the clicks after it
 //   type TEXT                typed text
 //   wheel DY                 the wheel turned DY notches (positive is away from the user)
@@ -132,7 +133,7 @@ namespace ui_test {
         if is_word{ a = verb, b = "hold" } {
             let mut mods: u8 = 0
             for w in words[1..] {
-                mods = mods | (if is_word{ a = w, b = "shift" } { ui::MOD_SHIFT } else if is_word{ a = w, b = "ctrl" } { ui::MOD_CTRL } else if is_word{ a = w, b = "alt" } { ui::MOD_ALT } else { return false })
+                mods = mods | (find_mod{ name = w } ifnull { return false })
             }
             _ = ui::push_event{ &ui, event = ui::Event::key{ key = ui::Key::none, down = mods != 0, repeat = false, mods } }
             return true
@@ -141,15 +142,7 @@ namespace ui_test {
             let key = find_key{ name = words[1] } ifnull { return false }
             let mut mods: u8 = 0
             for w in words[2..] {
-                if is_word{ a = w, b = "shift" } {
-                    mods = mods | ui::MOD_SHIFT
-                } else if is_word{ a = w, b = "ctrl" } {
-                    mods = mods | ui::MOD_CTRL
-                } else if is_word{ a = w, b = "alt" } {
-                    mods = mods | ui::MOD_ALT
-                } else {
-                    return false
-                }
+                mods = mods | (find_mod{ name = w } ifnull { return false })
             }
             _ = tap_key{ &ui, key, mods }
             return true
@@ -320,6 +313,15 @@ namespace ui_test {
         ui::Key::backslash, ui::Key::semicolon, ui::Key::apostrophe, ui::Key::grave,
         ui::Key::left_bracket, ui::Key::right_bracket, ui::Key::alt,
     ]
+
+    fn find_mod { name: []u8 } -> ?u8 {
+        if is_word{ a = name, b = "shift" } { return ui::MOD_SHIFT }
+        if is_word{ a = name, b = "ctrl" } { return ui::MOD_CTRL }
+        if is_word{ a = name, b = "alt" } { return ui::MOD_ALT }
+        if is_word{ a = name, b = "cmd" } { return ui::MOD_CMD }
+        if is_word{ a = name, b = "primary" } { return ui::MOD_PRIMARY }
+        return null
+    }
 
     fn find_key { name: []u8 } -> ?ui::Key {
         for n at i in KEY_NAMES {

@@ -402,7 +402,7 @@ namespace ui {
                 if k.key == Key::tab { bytes = bytes + wide }
             }
             for k in keys {
-                if (k.mods & MOD_CTRL) != 0 and (k.key == Key::z or k.key == Key::y) {
+                if has_command{ k.mods } and (k.key == Key::z or k.key == Key::y) {
                     bytes = bytes + get_history_bytes{ edit }
                     break
                 }
@@ -564,7 +564,7 @@ namespace ui {
             edit.bytes.len = field::get_len{ text }
             tell_lines_between_keys{ &ui, &f, &edit, look }
             let shift = (k.mods & MOD_SHIFT) != 0
-            let ctrl = (k.mods & MOD_CTRL) != 0
+            let ctrl = has_command{ k.mods }
             if (k.mods & MOD_ALT) != 0 { return false }
             let vertical = k.key == Key::up or k.key == Key::down or k.key == Key::page_up or k.key == Key::page_down
             if vertical {
@@ -579,6 +579,19 @@ namespace ui {
                 move_home_end{ &f, &edit, end = k.key == Key::end, whole = ctrl, extend = shift }
                 field::set_kind{ history, kind = field::Kind::none, after = 0 }
                 return true
+            }
+            // A Mac's Command and Backspace: the line as drawn, up to the caret. At its start the field
+            // takes the character before, which joins it to the line before.
+            if k.key == Key::backspace and k.mods & MOD_CMD != 0 and f.caret == f.anchor {
+                let all = list::items{ list = edit.lines.lines }
+                let start = if all.len == 0 { 0 } else { @as(usize, all[find_text_line{ lines = edit.lines, at = f.caret, up = f.up }].start) }
+                if start < f.caret {
+                    field::delete_range{ &f, &text, history, lo = start, hi = f.caret, kind = field::Kind::other }
+                    return true
+                }
+                let mut plain = k
+                plain.mods = 0
+                return field::apply_key{ &ui, &f, &text, history, k = plain, rules = TextRules{ .. }, &submitted, &values }
             }
             if k.key == Key::enter {
                 if ctrl { return false }

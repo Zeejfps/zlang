@@ -909,6 +909,7 @@ namespace ui_sdl {
         if (mods & KMOD_CTRL) != 0 { m = m | ui::MOD_CTRL }
         if (mods & KMOD_ALT) != 0 { m = m | ui::MOD_ALT }
         if target::OS == Os::macos and mods & KMOD_ALT == KMOD_RALT { m = m | ui::MOD_ALT_TYPES }
+        if target::OS == Os::macos and (mods & KMOD_GUI) != 0 { m = m | ui::MOD_CMD }
         return m
     }
 
