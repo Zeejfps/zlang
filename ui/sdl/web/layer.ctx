@@ -56,6 +56,7 @@ namespace ui_sdl {
     fn set_native_title_bar { mut sdl: Sdl, watch: NativeWatch, info: WmInfo, dark: bool } {}
     fn cloak_native { mut sdl: Sdl, watch: NativeWatch, info: WmInfo, cloak: bool } -> bool { return false }
     fn is_native_theme_event { watch: NativeWatch, raw: RawEvent } -> bool { return false }
+    fn read_native_gesture { watch: NativeWatch, raw: RawEvent } -> ?NativeGesture { return null }
 
     // The page is told of a change outside SDL's queue.
     fn take_native_change { mut sdl: Sdl, mut host: Host } -> bool { return ui_web_take_theme_change{ &sdl } != 0 }

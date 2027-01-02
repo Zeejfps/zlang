@@ -23,6 +23,8 @@
 //   hold [MOD ...]           the modifiers held from here on (none: let go), for the clicks after it
 //   type TEXT                typed text
 //   wheel DY                 the wheel turned DY notches (positive is away from the user)
+//   slide X Y                two fingers slid on a trackpad: what is under them goes X right and Y down, in pixels
+//   pinch BY                 two fingers pinched: what is under them grows BY times
 //   drop X Y PATH ...        files dropped at the pixel (X, Y), as a host sends them (plan section
 //                            12.16): the paths as written (the program reads them from its own
 //                            working directory)
@@ -154,6 +156,17 @@ namespace ui_test {
         if is_word{ a = verb, b = "wheel" } and words.len == 2 {
             let dy = parse_decimal{ s = words[1] } ifnull { return false }
             _ = turn_wheel{ &ui, dx = 0.0, dy }
+            return true
+        }
+        if is_word{ a = verb, b = "slide" } and words.len == 3 {
+            let x = parse_decimal{ s = words[1] } ifnull { return false }
+            let y = parse_decimal{ s = words[2] } ifnull { return false }
+            _ = slide_fingers{ &ui, x, y }
+            return true
+        }
+        if is_word{ a = verb, b = "pinch" } and words.len == 2 {
+            let by = parse_decimal{ s = words[1] } ifnull { return false }
+            _ = pinch_fingers{ &ui, by }
             return true
         }
         if is_word{ a = verb, b = "drop" } and words.len >= 4 {

@@ -995,6 +995,53 @@ fn gives_the_wheel_to_the_widget_under_the_pointer { mut t: Test, mut io: Io, mu
     @expect(&t, is_clean{ ui })
 }
 
+// Two fingers are a wheel to what asks for no more, and pixels to what asks for a slide, never both; a pinch is its own.
+#test
+fn gives_a_slide_and_a_pinch_to_the_widget_under_the_pointer { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap }
+    let mut d = try make_driver{ &heap }
+    let mut app = make_app{}
+    app.holder = "list"
+    add_spot{ &app, spot = make_spot{ name = "row", x = 10.0, y = 10.0, w = 100.0, h = 40.0 } }
+    add_spot{ &app, spot = make_spot{ name = "other", x = 300.0, y = 10.0, w = 100.0, h = 40.0 } }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }
+    move_to{ &ui, x = 60, y = 30 }
+    let zero: f32 = 0.0
+    for asks_slide in [true, false] {
+        ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }
+        _ = ui_test::slide_fingers{ &ui, x = 30.0, y = -20.0 }
+        _ = ui_test::slide_fingers{ &ui, x = 10.0, y = 0.0 }
+        _ = ui::push_event{ &ui, event = ui::Event::slide{ dx = 0.0, dy = 0.0, x = zero / zero, y = 0.0 } }
+        _ = ui_test::pinch_fingers{ &ui, by = 1.5 }
+        _ = ui_test::pinch_fingers{ &ui, by = 2.0 }
+        ui::begin_frame{ &ui, frame = d.info }
+        let other = find_id{ ui, name = "other" }
+        let list = find_id{ ui, name = "list" }
+        @expect(&t, ui::take_slide{ &ui, id = other } == ui::Slide{ .. } and ui::take_pinch{ &ui, id = other } == 1.0)
+        if asks_slide {
+            @expect(&t, ui::take_slide{ &ui, id = list } == ui::Slide{ x = 40.0, y = -20.0 })
+            @expect(&t, ui::take_wheel{ &ui, id = list } == 0.0 and ui::take_wheel_x{ &ui, id = list } == 0.0)
+        } else {
+            @expect(&t, ui::take_wheel{ &ui, id = list } == -2.0)
+            @expect(&t, ui::take_slide{ &ui, id = list } == ui::Slide{ .. })
+        }
+        @expect(&t, ui::take_pinch{ &ui, id = list } == 3.0)
+        @expect(&t, ui::take_pinch{ &ui, id = list } == 1.0)
+        ui::end_frame{ &ui }
+    }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }
+    _ = ui_test::slide_fingers{ &ui, x = 5.0, y = 5.0 }
+    _ = ui_test::pinch_fingers{ &ui, by = 2.0 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }
+    // Neither stays for the next frame.
+    ui::begin_frame{ &ui, frame = d.info }
+    let list = find_id{ ui, name = "list" }
+    @expect(&t, ui::take_slide{ &ui, id = list } == ui::Slide{ .. } and ui::take_pinch{ &ui, id = list } == 1.0)
+    ui::end_frame{ &ui }
+    @expect(&t, is_clean{ ui })
+}
+
 // ---- focus
 
 fn add_focus_spots { mut app: App } {

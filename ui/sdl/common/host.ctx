@@ -319,6 +319,19 @@ namespace ui_sdl {
         return info
     }
 
+    // What a platform's layer made of an event of its own (read_native_gesture), and the system's window it came to.
+    struct NativeGesture { window: *mut u8, event: Event }
+
+    fn find_native_window { mut sdl: Sdl, host: Host, native: *mut u8 } -> ?Window {
+        for slot in 0..host.windows.len {
+            if host.windows[slot].sdl == null { continue }
+            let window = make_handle{ host, slot }
+            let info = get_native_window{ &sdl, host, window } ifnull { continue }
+            if info.window == native { return window }
+        }
+        return null
+    }
+
     // The theme's event for a raw event that says the system's colours may have changed: the
     // system is asked again, and `theme_changed` comes when its answer differs from the last one,
     // `other` when it does not. Null for any other raw event.
@@ -552,6 +565,10 @@ namespace ui_sdl {
         motion{ x: i32, y: i32 },                  // window coordinates
         button{ down: bool, button: u8, clicks: u8, x: i32, y: i32 },
         wheel{ dx: f32, dy: f32 },                 // system scroll direction, positive dx right and dy up
+        // Two fingers on a trackpad, where the system tells them from a wheel (macOS): `dx` and `dy` as a wheel's, and
+        // how far what is under them goes right and down, in window coordinates; and a pinch, by how many times.
+        slide{ dx: f32, dy: f32, x: f32, y: f32 },
+        pinch{ by: f32 },
         paste{ text: []u8 },                       // the clipboard, answering Requests.paste; the host's bytes, valid until the next apply_requests
         paste_image{ bytes: []u8, dib: bool },     // the clipboard's picture, answering Requests.paste with paste_image; valid until the next apply_requests
         // Files dropped on the window (SDL_DROPBEGIN, SDL_DROPFILE, SDL_DROPCOMPLETE), the begin and
@@ -663,6 +680,10 @@ namespace ui_sdl {
         let mut event = decode{ &sdl, raw }
         let id = get_event_window_id{ raw }
         let mut window = find_window{ host, id }
+        if let g = read_native_gesture{ watch = host.watch.native, raw } {
+            window = find_native_window{ &sdl, host, native = g.window }
+            event = if window == null { Event::other{ kind = raw.kind } } else { g.event }
+        }
         if is_drop_event{ event } {
             if raw.kind == DROPFILE { host.dropped = raw.drop.file }
             // A drop names its window from SDL 2.0.5: a window since closed takes it nowhere (never
@@ -713,7 +734,7 @@ namespace ui_sdl {
                 if not gained { return null }
                 forward = true
             }
-            key | text | motion | wheel | close | drop_begin | drop_file | drop_end => {}
+            key | text | motion | wheel | slide | pinch | close | drop_begin | drop_file | drop_end => {}
             else => { return null }
         }
         if forward { bring_window_forward{ &sdl, &host, window = modal } }
@@ -836,6 +857,8 @@ namespace ui_sdl {
             button{ down, button, clicks } => { return ui::Event::pointer_button{ button = to_button{ button }, down, clicks } }
             leave => { return ui::Event::pointer_leave }
             wheel{ dx, dy } => { return ui::Event::wheel{ dx, dy } }
+            slide{ dx, dy, x, y } => { return ui::Event::slide{ dx, dy, x = x * s, y = y * s } }
+            pinch{ by } => { return ui::Event::pinch{ by } }
             key{ down, repeat, keycode, mods } => {
                 // A key the core has no name for (Shift itself among them) still says which
                 // modifiers are held, for a Shift+click.

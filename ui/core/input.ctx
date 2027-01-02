@@ -77,6 +77,16 @@ namespace ui {
                 if input::is_finite{ x = dy } { ui.input.pending.wheel_y = ui.input.pending.wheel_y + dy }
                 return input::is_pointer_taken{ ui }
             }
+            slide{ dx, dy, x, y } => {
+                if input::is_finite{ x } { ui.input.pending.slide_x = ui.input.pending.slide_x + x }
+                if input::is_finite{ x = y } { ui.input.pending.slide_y = ui.input.pending.slide_y + y }
+                return push_event{ &ui, event = Event::wheel{ dx, dy } }
+            }
+            pinch{ by } => {
+                // Nothing shrinks to nothing, however fast the fingers close.
+                if input::is_finite{ x = by } { ui.input.pending.pinch = @clamp(ui.input.pending.pinch * @clamp(by, 0.1, 10.0), 0.01, 100.0) }
+                return input::is_pointer_taken{ ui }
+            }
             key{ key, down, repeat, mods = held } => {
                 let mods = held & (MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_CMD)
                 ui.input.pending.mods = mods
@@ -555,6 +565,8 @@ namespace ui {
             release_x: [5]i32, release_y: [5]i32,       // where each last came up
             clicks: [5]u8,                              // which click of a series that press was
             wheel_x: f32, wheel_y: f32,
+            slide_x: f32, slide_y: f32,                 // of the wheel's movement, what two fingers slid, in device pixels
+            pinch: f32,                                 // how many times larger two fingers made it: 1 for none
             mods: u8,                                   // the modifiers of the last key event
             keys: u32, typed: u32, paste: u32,
             up_count: u32,                              // the keys that came up, in `State.ups`
@@ -605,6 +617,8 @@ namespace ui {
             let shortcuts = try alloc::make(KeyStroke, S){ realloc, &heap, count = KEYS }
             let mut pending: Frame
             let mut now: Frame
+            pending.pinch = 1.0
+            now.pinch = 1.0
             return State{
                 pending, now, pending_keys, keys, pending_ups, ups, pending_typed, typed, pending_paste, paste, pending_owned = false, paste_owned = false,
                 lost = 0, time = 0.0, asked = Requests{ .. }, requests = Requests{ .. },
@@ -646,6 +660,9 @@ namespace ui {
             }
             ui.input.pending.wheel_x = 0.0
             ui.input.pending.wheel_y = 0.0
+            ui.input.pending.slide_x = 0.0
+            ui.input.pending.slide_y = 0.0
+            ui.input.pending.pinch = 1.0
             ui.input.pending.keys = 0
             ui.input.pending.up_count = 0
             ui.input.pending.typed = 0

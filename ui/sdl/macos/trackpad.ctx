@@ -1,0 +1,110 @@
+// ui_sdl: two fingers on a Mac's trackpad. SDL 2 makes a mouse's wheel of their slide and says nothing of their pinch,
+// so both are taken from AppKit before SDL has them: a local monitor sees each event the program is about to handle, and
+// what it answers null for goes no further. A wheel that turns by notches is let by, and is SDL's as ever.
+//
+// AppKit calls the monitor on the main thread, inside SDL's pump. It queues an SDL event of a type the host registered,
+// so that a slide keeps its place among the other events. A Magic Mouse's surface says the same as a trackpad.
+namespace ui_sdl {
+    const NS_SCROLL_WHEEL: u64 = 22
+    const NS_MAGNIFY: u64 = 30
+    const TRACKPAD_SLIDE: i32 = 1
+    const TRACKPAD_PINCH: i32 = 2
+
+    // The monitor's block, with what it calls kept after what the runtime lays out.
+    struct TrackpadBlock {
+        isa: ?*mut u8, flags: i32, reserved: i32, invoke: *mut u8, descriptor: ?*BlockDescriptor,
+        kind: u32, send: *mut u8, view_class: *mut u8,
+        get_type: *mut u8, get_window: *mut u8, get_content: *mut u8, is_kind: *mut u8, is_precise: *mut u8,
+        delta_x: *mut u8, delta_y: *mut u8, points_x: *mut u8, points_y: *mut u8, magnification: *mut u8,
+    }
+    struct TrackpadMemory { block: TrackpadBlock, descriptor: BlockDescriptor }
+
+    // `window`: the NSWindow, which is only compared.
+    struct TrackpadEvent { kind: u32, timestamp: u32, window_id: u32, code: i32, window: ?*mut u8, a: f32, b: f32, c: f32, d: f32 }
+
+    type TrackpadCall = extern fn{ mut sdl: Sdl, block: *mut TrackpadBlock, event: *mut u8 } -> ?*mut u8
+    type SendMonitor = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8, mask: u64, block: *mut TrackpadBlock } -> ?*mut u8
+    type SendFlagAnswer = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8 } -> i8
+
+    // Without what it needs there is no monitor, and a slide is SDL's wheel.
+    fn start_trackpad { mut sdl: Sdl, mut watch: MacosWatch } {
+        let objc = watch.objc ifnull { return }
+        let send = watch.send ifnull { return }
+        let get_class = watch.get_class ifnull { return }
+        let view_class = get_class{ &sdl, name = "SDLView" } ifnull { return }
+        let event_class = get_class{ &sdl, name = "NSEvent" } ifnull { return }
+        let add = get_macos_selector{ &sdl, watch, name = "addLocalMonitorForEventsMatchingMask:handler:" } ifnull { return }
+        let isa = SDL_LoadFunction{ &sdl, handle = objc, name = "_NSConcreteGlobalBlock" } ifnull { return }
+        let call: TrackpadCall = take_trackpad
+        let mut block = TrackpadBlock{
+            isa, flags = BLOCK_IS_GLOBAL, reserved = 0, invoke = @cast(*mut u8, call), descriptor = null, kind = 0, send, view_class,
+            get_type = get_macos_selector{ &sdl, watch, name = "type" } ifnull { return },
+            get_window = get_macos_selector{ &sdl, watch, name = "window" } ifnull { return },
+            get_content = get_macos_selector{ &sdl, watch, name = "contentView" } ifnull { return },
+            is_kind = get_macos_selector{ &sdl, watch, name = "isKindOfClass:" } ifnull { return },
+            is_precise = get_macos_selector{ &sdl, watch, name = "hasPreciseScrollingDeltas" } ifnull { return },
+            delta_x = get_macos_selector{ &sdl, watch, name = "deltaX" } ifnull { return },
+            delta_y = get_macos_selector{ &sdl, watch, name = "deltaY" } ifnull { return },
+            points_x = get_macos_selector{ &sdl, watch, name = "scrollingDeltaX" } ifnull { return },
+            points_y = get_macos_selector{ &sdl, watch, name = "scrollingDeltaY" } ifnull { return },
+            magnification = get_macos_selector{ &sdl, watch, name = "magnification" } ifnull { return },
+        }
+        block.kind = SDL_RegisterEvents{ &sdl, count = 1 }
+        if block.kind == 0xFFFFFFFF { return }
+        // Never freed: AppKit may let go of the block after the monitor is taken away.
+        let memory = @cast(*mut TrackpadMemory, SDL_malloc{ &sdl, size = @size_of(TrackpadMemory) } ifnull { return })
+        memory.* = TrackpadMemory{ block, descriptor = BlockDescriptor{ reserved = 0, size = @size_of(TrackpadBlock) } }
+        memory.block.descriptor = &memory.descriptor
+        watch.trackpad = @cast(SendMonitor, send){ &sdl, receiver = event_class, selector = add, mask = (1 << NS_SCROLL_WHEEL) | (1 << NS_MAGNIFY), block = &memory.block }
+        watch.trackpad_kind = block.kind
+    }
+
+    fn stop_trackpad { mut sdl: Sdl, mut watch: MacosWatch } {
+        let monitor = watch.trackpad ifnull { return }
+        watch.trackpad = null
+        let send = watch.send ifnull { return }
+        let class = (watch.get_class ifnull { return }){ &sdl, name = "NSEvent" } ifnull { return }
+        let remove = get_macos_selector{ &sdl, watch, name = "removeMonitor:" } ifnull { return }
+        _ = @cast(SendObjectArg, send){ &sdl, receiver = class, selector = remove, arg = monitor }
+    }
+
+    // Answers the event for AppKit to go on with, or null where it was taken. A system panel's own are left alone.
+    #c_callback
+    fn take_trackpad { mut sdl: Sdl, block: *mut TrackpadBlock, event: *mut u8 } -> ?*mut u8 {
+        let b = block.*
+        let send_object = @cast(SendObject, b.send)
+        let send_float = @cast(SendFloat, b.send)
+        let window = send_object{ &sdl, receiver = event, selector = b.get_window } ifnull { return event }
+        let content = send_object{ &sdl, receiver = window, selector = b.get_content } ifnull { return event }
+        if @cast(SendAnswers, b.send){ &sdl, receiver = content, selector = b.is_kind, asked = b.view_class } == 0 { return event }
+        let mut out = TrackpadEvent{ kind = b.kind, timestamp = 0, window_id = 0, code = TRACKPAD_PINCH, window, a = 0.0, b = 0.0, c = 0.0, d = 0.0 }
+        if @cast(SendNumber, b.send){ &sdl, receiver = event, selector = b.get_type } == NS_MAGNIFY {
+            out.a = @as(f32, send_float{ &sdl, receiver = event, selector = b.magnification })
+        } else {
+            if @cast(SendFlagAnswer, b.send){ &sdl, receiver = event, selector = b.is_precise } == 0 { return event }
+            out.code = TRACKPAD_SLIDE
+            // As SDL has them, whose wheel across is the other way round.
+            out.a = @as(f32, -send_float{ &sdl, receiver = event, selector = b.delta_x })
+            out.b = @as(f32, send_float{ &sdl, receiver = event, selector = b.delta_y })
+            out.c = @as(f32, send_float{ &sdl, receiver = event, selector = b.points_x })
+            out.d = @as(f32, send_float{ &sdl, receiver = event, selector = b.points_y })
+        }
+        // Fingers that were only put down or lifted.
+        if out.a == 0.0 and out.b == 0.0 and out.c == 0.0 and out.d == 0.0 { return null }
+        let mut raw: RawEvent
+        raw.padding = [0; 56]
+        @cast(*mut TrackpadEvent, &raw).* = out
+        _ = push_event{ waking = &sdl, raw, coalesce = false }
+        return null
+    }
+
+    fn read_trackpad_event { watch: MacosWatch, raw: RawEvent } -> ?NativeGesture {
+        if watch.trackpad_kind == 0 or raw.kind != watch.trackpad_kind { return null }
+        let mut copy = raw
+        let e = @cast(*mut TrackpadEvent, &copy).*
+        let window = e.window ifnull { return null }
+        // A pinch is told as what it adds to 1.
+        if e.code == TRACKPAD_PINCH { return NativeGesture{ window, event = Event::pinch{ by = 1.0 + e.a } } }
+        return NativeGesture{ window, event = Event::slide{ dx = e.a, dy = e.b, x = e.c, y = e.d } }
+    }
+}

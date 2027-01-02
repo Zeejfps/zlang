@@ -40,6 +40,7 @@ namespace ui_sdl {
         get_center: ?CfGetCenter = null, make_string: ?CfMakeString = null, add_observer: ?CfAddObserver = null,
         remove_observer: ?CfRemoveObserver = null, release: ?CfRelease = null,
         center: ?*mut u8 = null, name: ?*mut u8 = null, cell: ?*mut u32 = null,
+        trackpad: ?*mut u8 = null, trackpad_kind: u32 = 0,        // the monitor and its event type (trackpad.ctx)
     }
 
     // Opens the libraries, registers the event type the notification queues (into `cell`), and

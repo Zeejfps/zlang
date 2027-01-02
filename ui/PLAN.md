@@ -563,7 +563,8 @@ ordered list of key strokes, typed text.
 - `Interaction` also reports `entered` (hover began this frame, for a hover sound), `clicks` (multi-click
   count), and `drag_x`, `drag_y` (pointer movement since the press, for sliders, thumbs and splitters).
 - `ui::take_wheel{ &ui, id }` gives the wheel to a widget only while the pointer is over it or inside
-  it. `ui::take_key{ &ui, key, mods }` consumes a key stroke so later code does not see it.
+  it. Two fingers on a Mac's trackpad are a wheel to whatever asks for no more; a canvas asks
+  `take_slide` first (pixels to move by, both ways) and `take_pinch` (times to zoom by). `ui::take_key{ &ui, key, mods }` consumes a key stroke so later code does not see it.
 
 **Focus.**
 
@@ -1179,6 +1180,11 @@ namespace ui {
         pointer_button{ button: u8, down: bool, clicks: u8 },
         pointer_leave,
         wheel{ dx: f32, dy: f32 },                         // notches, fractional on a smooth wheel
+        // Two fingers slid on a trackpad, where the host can tell them from a wheel: `dx` and `dy` are the same
+        // movement in a wheel's notches, for what takes only a wheel; what is under the fingers goes `x` right and
+        // `y` down, in device pixels. And two fingers pinched: what is under them grows `by` times.
+        slide{ dx: f32, dy: f32, x: f32, y: f32 },
+        pinch{ by: f32 },
         key{ key: Key, down: bool, repeat: bool, mods: u8 },
         text{ bytes: [32]u8, len: u8 },                    // committed text, in the focused font's encoding
         paste{ text: []u8 },                               // the host's answer to Requests.paste; copied at the push
@@ -1704,6 +1710,9 @@ fn set_links { mut ui: Ui, id: Id, links: Links }
 fn set_focus { mut ui: Ui, id: Id }
 fn is_focused { ui: Ui, id: Id } -> bool
 fn take_wheel { mut ui: Ui, id: Id } -> f32
+struct Slide { x: f32 = 0.0, y: f32 = 0.0 }
+fn take_slide { mut ui: Ui, id: Id } -> Slide
+fn take_pinch { mut ui: Ui, id: Id } -> f32
 fn take_key { mut ui: Ui, key: Key, mods: u8 } -> bool
 fn get_pointer { ui: Ui } -> Point                                                 // Point{ x: i32, y: i32 }: device pixels
 fn get_time { ui: Ui } -> f32

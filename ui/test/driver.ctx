@@ -123,6 +123,13 @@ namespace ui_test {
         return ui::push_event{ &ui, event = ui::Event::wheel{ dx, dy } }
     }
 
+    // Two fingers slid on a trackpad by (x, y) device pixels, as a host at scale 1 sends it: 10 to a notch.
+    fn slide_fingers { mut ui: ui::Ui, x: f32, y: f32 } -> bool {
+        return ui::push_event{ &ui, event = ui::Event::slide{ dx = -x / 10.0, dy = y / 10.0, x, y } }
+    }
+
+    fn pinch_fingers { mut ui: ui::Ui, by: f32 } -> bool { return ui::push_event{ &ui, event = ui::Event::pinch{ by } } }
+
     // A key going down and coming up. `Key::alt` is the Alt key alone, sent as a host sends it:
     // `none` going down with Alt held and coming up with it let go (and `mods` added to both).
     fn tap_key { mut ui: ui::Ui, key: ui::Key, mods: u8 } -> bool {

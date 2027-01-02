@@ -65,6 +65,7 @@ namespace ui_sdl {
     fn is_native_theme_event { watch: NativeWatch, raw: RawEvent } -> bool {
         return raw.kind == SYSWMEVENT
     }
+    fn read_native_gesture { watch: NativeWatch, raw: RawEvent } -> ?NativeGesture { return null }
 
     fn take_native_change { mut sdl: Sdl, mut host: Host } -> bool { return false }
 

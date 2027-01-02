@@ -1,0 +1,105 @@
+use std::{Mem, Test, arena, mem}
+
+// Two fingers on the trackpad (macos/trackpad.ctx), as AppKit has them: events made with CoreGraphics and posted to the
+// program go through SDL's own pump. The window is never shown.
+type CgMakeEvent = extern fn{ mut sdl: ui_sdl::Sdl, source: ?*mut u8 } -> ?*mut u8
+type CgSetType = extern fn{ mut sdl: ui_sdl::Sdl, event: *mut u8, kind: u32 }
+type CgSetNumber = extern fn{ mut sdl: ui_sdl::Sdl, event: *mut u8, field: u32, value: i64 }
+type CgSetFloat = extern fn{ mut sdl: ui_sdl::Sdl, event: *mut u8, field: u32, value: f64 }
+type PostEvent = extern fn{ mut sdl: ui_sdl::Sdl, receiver: *mut u8, selector: *mut u8, event: *mut u8, at_start: i8 }
+
+const CG_SCROLL: u32 = 22
+const CG_GESTURE: u32 = 29
+const GESTURE_ZOOM: i64 = 8
+
+struct Posting { cg: *mut u8, native: ui_sdl::MacosWatch, app: *mut u8, number: i64 }
+
+fn find_cg { mut sdl: ui_sdl::Sdl, p: Posting, name: cstr } -> !*mut u8 {
+    return ui_sdl::SDL_LoadFunction{ &sdl, handle = p.cg, name } ifnull { return ui_sdl::no_window }
+}
+
+fn make_event { mut sdl: ui_sdl::Sdl, p: Posting, kind: u32 } -> !*mut u8 {
+    let event = @cast(CgMakeEvent, try find_cg{ &sdl, p, name = "CGEventCreate" }){ &sdl, source = null } ifnull { return ui_sdl::no_window }
+    @cast(CgSetType, try find_cg{ &sdl, p, name = "CGEventSetType" }){ &sdl, event, kind }
+    try set_number{ &sdl, p, event, field = 51, value = p.number }           // the window's number
+    return event
+}
+fn set_number { mut sdl: ui_sdl::Sdl, p: Posting, event: *mut u8, field: u32, value: i64 } -> ! {
+    @cast(CgSetNumber, try find_cg{ &sdl, p, name = "CGEventSetIntegerValueField" }){ &sdl, event, field, value }
+}
+fn set_float { mut sdl: ui_sdl::Sdl, p: Posting, event: *mut u8, field: u32, value: f64 } -> ! {
+    @cast(CgSetFloat, try find_cg{ &sdl, p, name = "CGEventSetDoubleValueField" }){ &sdl, event, field, value }
+}
+
+fn post { mut sdl: ui_sdl::Sdl, p: Posting, event: *mut u8 } -> ! {
+    let send = p.native.send ifnull { return ui_sdl::no_window }
+    let class = (p.native.get_class ifnull { return ui_sdl::no_window }){ &sdl, name = "NSEvent" } ifnull { return ui_sdl::no_window }
+    let make = ui_sdl::get_macos_selector{ &sdl, watch = p.native, name = "eventWithCGEvent:" } ifnull { return ui_sdl::no_window }
+    let to_app = ui_sdl::get_macos_selector{ &sdl, watch = p.native, name = "postEvent:atStart:" } ifnull { return ui_sdl::no_window }
+    let ns = @cast(ui_sdl::SendObjectArg, send){ &sdl, receiver = class, selector = make, arg = event } ifnull { return ui_sdl::no_window }
+    @cast(PostEvent, send){ &sdl, receiver = p.app, selector = to_app, event = ns, at_start = 0 }
+    (p.native.release ifnull { return }){ &sdl, object = event }
+}
+
+fn post_scroll { mut sdl: ui_sdl::Sdl, p: Posting, precise: bool, x: f64, y: f64 } -> ! {
+    let event = try make_event{ &sdl, p, kind = CG_SCROLL }
+    try set_number{ &sdl, p, event, field = 88, value = if precise { 1 } else { 0 } }        // continuous
+    try set_float{ &sdl, p, event, field = 93, value = y / 10.0 }                            // in lines, down and across
+    try set_float{ &sdl, p, event, field = 94, value = x / 10.0 }
+    try set_float{ &sdl, p, event, field = 96, value = y }                                   // in points
+    try set_float{ &sdl, p, event, field = 97, value = x }
+    try post{ &sdl, p, event }
+}
+
+fn is_about { a: f32, b: f32 } -> bool { return a - b < 0.01 and b - a < 0.01 }
+
+#test
+fn tells_two_fingers_from_a_wheel { mut t: Test, mut sdl: ui_sdl::Sdl, mut mem: Mem } -> ! {
+    let mut heap = arena::new{ buf = mem::reserve{ &mem, size = 8388608 } ifnull { return std::alloc::out_of_memory } }
+    try ui_sdl::init{ &sdl }
+    defer ui_sdl::quit{ &sdl }
+    let mut host = ui_sdl::open_gl_window{ &sdl, realloc = arena::alloc, &heap, title = "ui trackpad", width = 300, height = 200, hidden = true, resizable = true, clipboard = 64 } iferr { return }
+    defer ui_sdl::close_window{ &sdl, &host }
+    let native = host.watch.native
+    @require(&t, native.trackpad != null)
+    let cg = ui_sdl::SDL_LoadObject{ &sdl, file = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics" } ifnull { return ui_sdl::no_window }
+    defer ui_sdl::SDL_UnloadObject{ &sdl, handle = cg }
+    let window = (ui_sdl::get_native_window{ &sdl, host, window = ui_sdl::MAIN_WINDOW } ifnull { return ui_sdl::no_window }).window ifnull { return ui_sdl::no_window }
+    let class = (native.get_class ifnull { return ui_sdl::no_window }){ &sdl, name = "NSApplication" } ifnull { return ui_sdl::no_window }
+    let app = ui_sdl::ask_object{ &sdl, native, of = class, name = "sharedApplication" } ifnull { return ui_sdl::no_window }
+    let get_number = ui_sdl::get_macos_selector{ &sdl, watch = native, name = "windowNumber" } ifnull { return ui_sdl::no_window }
+    let number = @cast(ui_sdl::SendNumber, native.send ifnull { return ui_sdl::no_window }){ &sdl, receiver = window, selector = get_number }
+    let p = Posting{ cg, native, app, number = @as(i64, number) }
+    while ui_sdl::poll{ &sdl, &host } != null {}
+
+    try post_scroll{ &sdl, p, precise = true, x = 30.0, y = -20.0 }
+    let pinch = try make_event{ &sdl, p, kind = CG_GESTURE }
+    try set_number{ &sdl, p, event = pinch, field = 110, value = GESTURE_ZOOM }
+    try set_number{ &sdl, p, event = pinch, field = 132, value = 2 }                         // it goes on
+    try set_float{ &sdl, p, event = pinch, field = 113, value = 0.25 }
+    try post{ &sdl, p, event = pinch }
+    try post_scroll{ &sdl, p, precise = false, x = 0.0, y = 10.0 }
+
+    let mut slides: usize = 0
+    let mut pinches: usize = 0
+    for _ in 0..50 {
+        let routed = ui_sdl::wait_event{ &sdl, &host, timeout = 10 } ifnull { continue }
+        match routed.event {
+            slide{ dx, dy, x, y } => {
+                slides = slides + 1
+                @expect(&t, routed.window == ui_sdl::MAIN_WINDOW and pinches == 0)
+                // It goes with the fingers, and the wheel's own way across is the other one.
+                @expect(&t, is_about{ a = x, b = 30.0 } and is_about{ a = y, b = -20.0 })
+                @expect(&t, is_about{ a = dx, b = -3.0 } and is_about{ a = dy, b = -2.0 })
+            }
+            pinch{ by } => {
+                pinches = pinches + 1
+                @expect(&t, routed.window == ui_sdl::MAIN_WINDOW and is_about{ a = by, b = 1.25 })
+            }
+            else => {}
+        }
+    }
+    // The wheel that turns by notches is not among them. (AppKit gives it to no view of a hidden window, so SDL says nothing of it here.)
+    @expect(&t, slides == 1)
+    @expect(&t, pinches == 1)
+}

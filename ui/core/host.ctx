@@ -48,6 +48,11 @@ namespace ui {
         pointer_button{ button: u8, down: bool, clicks: u8 },
         pointer_leave,
         wheel{ dx: f32, dy: f32 },                         // notches, fractional on a smooth wheel
+        // Two fingers slid on a trackpad, where the host can tell them from a wheel: `dx` and `dy` are the same
+        // movement in a wheel's notches, for what takes only a wheel; what is under the fingers goes `x` right and
+        // `y` down, in device pixels. And two fingers pinched: what is under them grows `by` times.
+        slide{ dx: f32, dy: f32, x: f32, y: f32 },
+        pinch{ by: f32 },
         key{ key: Key, down: bool, repeat: bool, mods: u8 },
         text{ bytes: [32]u8, len: u8 },                    // committed text, in the focused font's encoding
         paste{ text: []u8 },                               // the host's answer to Requests.paste; copied at the push

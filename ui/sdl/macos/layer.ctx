@@ -38,10 +38,13 @@ namespace ui_sdl {
     // ---- the system's theme and the title bar's colour (common/host.ctx)
 
     fn start_native_watch { mut sdl: Sdl, cell: *mut u32, folders: *mut Folders } -> NativeWatch {
-        return start_macos_watch{ &sdl, cell }
+        let mut watch = start_macos_watch{ &sdl, cell }
+        start_trackpad{ &sdl, &watch }
+        return watch
     }
 
     fn stop_native_watch { mut sdl: Sdl, mut watch: NativeWatch } {
+        stop_trackpad{ &sdl, &watch }
         stop_macos_watch{ &sdl, &watch }
     }
 
@@ -60,6 +63,8 @@ namespace ui_sdl {
     fn is_native_theme_event { watch: NativeWatch, raw: RawEvent } -> bool {
         return is_macos_theme_event{ watch, raw }
     }
+
+    fn read_native_gesture { watch: NativeWatch, raw: RawEvent } -> ?NativeGesture { return read_trackpad_event{ watch, raw } }
 
     fn take_native_change { mut sdl: Sdl, mut host: Host } -> bool { return false }
 

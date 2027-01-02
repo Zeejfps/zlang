@@ -146,6 +146,8 @@ namespace ui {
         if ui.input.now.wheel_y == 0.0 or not interact::is_under_pointer{ ui, id } { return 0.0 }
         let dy = ui.input.now.wheel_y
         ui.input.now.wheel_y = 0.0
+        ui.input.now.slide_x = 0.0
+        ui.input.now.slide_y = 0.0
         return dy
     }
 
@@ -162,7 +164,31 @@ namespace ui {
         if ui.input.now.wheel_x == 0.0 or not interact::is_under_pointer{ ui, id } { return 0.0 }
         let dx = ui.input.now.wheel_x
         ui.input.now.wheel_x = 0.0
+        ui.input.now.slide_x = 0.0
+        ui.input.now.slide_y = 0.0
         return dx
+    }
+
+    // How far two fingers slid on a trackpad, in device pixels: what is under them goes that much right and down.
+    // Given as `take_wheel` gives the wheel, and instead of it: ask for this first. Nothing where the host can't tell
+    // a slide from a wheel, and where a region that scrolls took it.
+    struct Slide { x: f32 = 0.0, y: f32 = 0.0 }
+    fn take_slide { mut ui: Ui, id: Id } -> Slide {
+        let slide = Slide{ x = ui.input.now.slide_x, y = ui.input.now.slide_y }
+        if (slide.x == 0.0 and slide.y == 0.0) or not interact::is_under_pointer{ ui, id } { return Slide{ .. } }
+        ui.input.now.slide_x = 0.0
+        ui.input.now.slide_y = 0.0
+        ui.input.now.wheel_x = 0.0
+        ui.input.now.wheel_y = 0.0
+        return slide
+    }
+
+    // How many times larger two fingers pinched what is under them, given as `take_wheel` gives the wheel: 1 for none.
+    fn take_pinch { mut ui: Ui, id: Id } -> f32 {
+        if ui.input.now.pinch == 1.0 or not interact::is_under_pointer{ ui, id } { return 1.0 }
+        let by = ui.input.now.pinch
+        ui.input.now.pinch = 1.0
+        return by
     }
 
     namespace interact {

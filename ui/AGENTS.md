@@ -339,7 +339,7 @@ script, then stop), `--frames N` (headless without a script: 2), `--headless` (a
 of a hidden window), `--shot PATH` (the last frame as a PNG when it stops). It exits 1 when a
 frame was not well formed, GL reported an error, the font library refused something or a script
 line failed. A script (`ui/test/script.ctx` has the commands: frames, wait, move, down, up, click,
-drag, key, type, wheel, drop, shot, folder, expect, value, text, wake, resize, idle) is how a screenshot shows a menu
+drag, key, type, wheel, slide, pinch, drop, shot, folder, expect, value, text, wake, resize, idle) is how a screenshot shows a menu
 open, a combo open, a tooltip or a drag in progress. `resize` and `idle` are asked of the host, and
 every program on ui/desk has both (`idle 2 0 0`: two seconds of its event loop draw no frame).
 
@@ -563,7 +563,7 @@ ui/
     interact.ctx PressOpts, Interaction, press, press_over, get_hit_at (the topmost region at a point: a press or a release
                 judged where it came) (a widget that says itself whether the pointer is over
                 it: a selection over its texts, the editor over its parts), get_hover, get_hot, get_hover_time, take_wheel,
-                take_wheel_x, is_pointer_over
+                take_wheel_x, take_slide and take_pinch (two fingers on a Mac's trackpad; to all else a slide is a wheel), is_pointer_over
     focus.ctx   Links, set_links, set_focus (waits up to two frames for a widget not recorded yet), get_focus, ask_first_focus
                 (a dialog's first tab stop), claim_focus (a press's focus, for a widget's part), is_focused,
                 is_focus_visible and set_focus_visible (the focus came by keys or by hover-focus: draw the ring;

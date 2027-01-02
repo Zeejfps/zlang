@@ -70,6 +70,7 @@ namespace ui_sdl {
 
     // The portal's changes come on the bus, not as SDL events (`take_native_change`).
     fn is_native_theme_event { watch: NativeWatch, raw: RawEvent } -> bool { return false }
+    fn read_native_gesture { watch: NativeWatch, raw: RawEvent } -> ?NativeGesture { return null }
 
     // A change the portal signalled since the last look.
     fn take_native_change { mut sdl: Sdl, mut host: Host } -> bool {

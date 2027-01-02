@@ -1032,6 +1032,7 @@ namespace ui {
         // to its region, added to the wheel's own when it went there too.
         fn route_wheel { mut ui: Ui } {
             route_pointer_wheel{ &ui }
+            if ui.scroll.wheel_x_to != NO_ID or ui.scroll.wheel_y_to != NO_ID { ui.input.now.slide_x = 0.0; ui.input.now.slide_y = 0.0 }
             let to = ui.scroll.nudge_to
             let pixels = ui.scroll.nudge_y
             ui.scroll.nudge_to = NO_ID
